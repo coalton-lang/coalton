@@ -403,7 +403,7 @@ Key its specialization by that binding, dictionaries and type, not the fresh x's
                  (cons (node-type node) dicts)
                  (alexandria:ensure-gethash fn wrappers (make-hash-table :test #'equalp))
                  (make-node-abstraction :type (node-type node) :vars vars
-                                        :subexpr (inline-code-from-application call fn)))))))))))
+                                        :subexpr (inline-code-from-application call fn env)))))))))))
 
 (defun callback-candidate (name args manager)
   "Key on lambda identity, not EQUALP on bodies containing user literals."

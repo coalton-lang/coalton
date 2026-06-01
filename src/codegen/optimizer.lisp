@@ -414,10 +414,10 @@ caller's dictionary. Try only small positional expressions, inline only leaf
 bodies, and commit only a small result with no remaining Coalton calls."
   (let ((body (node-abstraction-subexpr fn)))
     (cond
-      ((small-default-p body) (inline-code-from-application call fn))
+      ((small-default-p body) (inline-code-from-application call fn env))
       ((and (small-default-p body :allow-calls t)
             (every (lambda (n) (typep n '(or node-variable node-literal))) (node-rands call)))
-       (loop :with expr := (inline-code-from-application call fn)
+       (loop :with expr := (inline-code-from-application call fn env)
              :repeat 3
              :while (small-default-p expr :allow-calls t)
              :do (setf expr (propagate-constants expr env)
