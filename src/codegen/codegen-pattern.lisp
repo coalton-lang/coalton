@@ -140,7 +140,7 @@ EXPR-TYPE, returning (VALUES PREDICATE BINDINGS BINDING-TYPES).")
                                     (tc:fresh-inst
                                      (tc:lookup-value-type env ctor-name))))
                 (ctor-type (tc:apply-substitution
-                            (tc:match (tc:function-return-type generic-ctor-type) expr-type)
+                            (tc:unify nil (tc:function-return-type generic-ctor-type) expr-type)
                             generic-ctor-type))
                 (classname (tc:constructor-entry-classname ctor))
                 (package (symbol-package classname)))
