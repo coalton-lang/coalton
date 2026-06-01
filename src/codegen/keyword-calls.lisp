@@ -168,7 +168,7 @@ and default expressions, but not a copy of the user's function body."
                                                      params inputs nil))
               worker (nreverse helpers)))))
 
-(defun static-keyword-call (call template &optional declared-inline)
+(defun static-keyword-call (call template env &optional declared-inline)
   "Select defaults before inlining the wrapper. No absent value, supplied-p
 flag, or runtime keyword test is passed to the positional worker."
   (let* ((params (node-abstraction-keyword-params template))
@@ -261,7 +261,7 @@ flag, or runtime keyword test is passed to the positional worker."
           (inline-code-from-application
            (make-node-application :type (node-type call) :rator fn :properties (node-properties call)
                                   :rands (append (node-rands call) (nreverse args)))
-           fn :forwarded-variables forwarded))))))
+           fn env :forwarded-variables forwarded))))))
 
 (defun keyword-abstraction-p (node)
   (and (node-abstraction-p node) (node-abstraction-keyword-params node)))
@@ -452,7 +452,7 @@ value initializers: their effects and capture time belong to the factory."
                                  env)
                                 expanding locals)))
                    (alexandria:when-let ((result (static-keyword-call
-                                                  call template
+                                                  call template env
                                                   (and owner (not (assoc owner locals))
                                                        (function-declared-inline-p owner env)))))
                      (setf changed t)
