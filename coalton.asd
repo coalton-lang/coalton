@@ -87,6 +87,27 @@
                (:ct-file "result")
                (:ct-file "lisparray")
                (:ct-file "list")
+               (:module "internal-random"
+                :pathname "internal/random/"
+                :serial t
+                :components ((:file "package")
+                             (:file "sbcl"
+                              :if-feature (:and :sbcl :64-bit))
+                             (:file "portable"
+                              :if-feature (:not (:and :sbcl :64-bit)))
+                             (:file "entropy-sbcl-unix"
+                              :if-feature (:and :sbcl :unix))
+                             (:file "entropy-sbcl-win32"
+                              :if-feature (:and :sbcl :win32))
+                             (:file "entropy-portable"
+                              :if-feature (:not :sbcl))))
+               (:module "random"
+                :serial t
+                :components ((:ct-file "source")
+                             (:ct-file "distribution")
+                             (:ct-file "ziggurat-tables")
+                             (:ct-file "ziggurat")
+                             (:ct-file "sequence")))
                (:module "experimental"
                 :serial t
                 :components ((:ct-file "loops")
@@ -385,6 +406,7 @@
                (:file "type-alias-tests")
                (:file "list-tests")
                (:file "lisparray-tests")
+               (:file "random-tests")
                (:file "seq-tests")
                (:file "pattern-matching-tests")
                (:file "looping-native-tests")

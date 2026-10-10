@@ -33,6 +33,12 @@ test-safe:
 test-release:
 	env COALTON_ENV=release $(ASDF) $(TEST_FORMS)
 
+.PHONY: ziggurat-tables
+ziggurat-tables:
+	$(ASDF) \
+		--eval '(asdf:load-system "coalton/xmath")' \
+		--load scripts/generate-ziggurat-tables.lisp
+
 .PHONY: docs
 docs:
 	$(ASDF) \

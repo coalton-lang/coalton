@@ -48,6 +48,7 @@
    (#:exception #:coalton/exception)
    (#:seq #:coalton/seq)
    (#:file #:coalton/file)
+   (#:rand #:coalton/random)
    (#:creal #:coalton/computable-reals)
    (#:experimental #:coalton/experimental)
    (#:st #:coalton/monad/state)

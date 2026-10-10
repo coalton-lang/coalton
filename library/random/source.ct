@@ -1,0 +1,647 @@
+;;;; source.ct
+;;;;
+;;;; Random sources: the RandomSource, SeedableSource, and CryptoSource
+;;;; classes, the SplitMix64 and xoshiro256++ generators, and the
+;;;; operating system's entropy source.
+
+(coalton/utils:defstdlib-package #:coalton/random
+  (:documentation "Random number generation: sources of random bits, and probability distributions that turn those bits into values such as integers, floats, and Booleans.
+
+## Getting started
+
+The examples here are written in the package `coalton-user`, where this package is available as `rand`.
+
+To draw random values, make a *generator* and *draw* from *distributions* with it:
+
+```
+(let ((gen (rand:make-default-generator)))
+  (rand:draw! gen (rand:uniform-inclusive 1 6))     ; a die roll
+  (rand:draw! gen (rand:normal 0d0 1d0))           ; a standard normal F64
+  (rand:draw! gen (rand:bernoulli 0.25d0))         ; True one time in four
+  (the F64 (rand:draw! gen rand:standard)))        ; an F64 uniform on [0, 1)
+```
+
+`make-default-generator` makes a fast generator seeded unpredictably by the operating system. `uniform-inclusive`, `normal`, `bernoulli`, and `standard` make distributions, which are ordinary values that describe a probability law. `draw!` draws one value from a distribution, using bits from the generator. The `!` is a reminder that drawing changes the generator: drawing again gives another value.
+
+The type of a drawn value usually follows from how it is used, and determines the type of the distribution's parameters. In this function, the dice are `UFix` values because the function returns their sum as a `UFix`:
+
+```
+(declare roll-dice (rand:DefaultGenerator * UFix -> UFix))
+(define (roll-dice gen n)
+  \"The sum of `n` six-sided dice.\"
+  (let die = (rand:uniform-inclusive 1 6))
+  (for ((i 0 (+ i 1))
+        (total 0 (+ total (rand:draw! gen die))))
+    :returns total
+    :until (== i n)))
+```
+
+A distribution can be made once and drawn from any number of times, as `die` is here, or made in the call to `draw!`. In release mode the two are equally fast.
+
+To get the same values every time a program runs, for example in a simulation or a test, seed a generator with a number instead:
+
+```
+(let ((gen (the rand:Xoshiro256 (rand:seed-from-u64 2026))))
+  (rand:draw! gen (rand:uniform 0 100)))      ; the same value on every run
+```
+
+Which source to use:
+
+- For simulations, games, randomized algorithms, and tests, use a generator: `make-default-generator`, or `Xoshiro256` seeded with `seed-from-u64` to reproduce results.
+- For keys, passwords, tokens, and other secrets, use `make-os-entropy`, never a generator.
+
+## Terminology
+
+- A *random source*, or *source*, is an object that produces random 64-bit integers, called *words*, which are independent and uniformly distributed. It is a value of a type with a `RandomSource` instance.
+- A *generator*, or pseudo-random number generator, is a source that computes its words deterministically from its *state*, a small amount of memory that changes with each word. A generator's words look random but are a function of its initial state. Generators are the sources with a `SeedableSource` instance.
+- A *seed* is a value from which a generator's initial state is made, such as the 64-bit integer given to `seed-from-u64`. The same seed always gives the same words.
+- A generator's *stream* is the sequence of words it produces from a given state. Its *period* is the length of the stream before it repeats.
+- *Entropy* is unpredictability gathered from physical events by the operating system. `OsEntropy` is a source of words derived from it. It has no state that a program can see, so its words cannot be reproduced or predicted.
+- A *cryptographically secure* source is one whose future words cannot be predicted even from all of its past words. Only such a source is suitable for secrets. These are the sources with a `CryptoSource` instance.
+- A *distribution* is an immutable description of a probability law over the values of a type, such as the normal distribution with a given mean and standard deviation. It is a value of a type with a `Distribution` instance.
+- To *draw* a value from a distribution is to compute a value with that law from words drawn from a source, with `draw!`.
+
+## The object model
+
+There are two kinds of objects: sources, which are mutable, and distributions, which are not. `draw!` combines them.
+
+**Sources are mutable objects.** A source is like a `Vector` or a `Cell`: it has identity, and drawing from it changes it in place. Passing a source to a function passes the object itself, so words drawn in the function are not drawn again by the caller. There is no global source: every function that consumes randomness takes a source as an argument, conventionally its first, and its name ends in `!`. To duplicate a generator rather than share it, use `copy`; to save and restore a `Xoshiro256`, use `xoshiro256-state` and `xoshiro256-from-state`. A source does no locking, so it must not be used by more than one thread at a time.
+
+**Distributions are immutable values.** A distribution is like a number or a string: it has no identity and never changes, so it can be stored, shared between threads, and used with any number of sources. Each distribution is made by a function that checks its parameters, so an invalid parameter is reported where the distribution is made, not where it is used. Their types are named for the laws they describe, such as `Normal` or `(Uniform I32)`, and their constructors are not exported.
+
+**Drawing connects the two.** `(rand:draw! src dist)` takes as many words from `src` as `dist` needs, usually one, and returns one value.
+
+These are the classes, from the bottom up:
+
+- `RandomSource :src`, with `draw-u64!` and `fill-bytes!`: the types of sources. `SplitMix64`, `Xoshiro256`, `DefaultGenerator`, and `OsEntropy` are instances.
+- `SeedableSource :src`, a subclass of `RandomSource`, with `seed-from-u64`, `seed-from-source!`, and `copy`: the types of generators, which can be made from seeds and copied. `SplitMix64`, `Xoshiro256`, and `DefaultGenerator` are instances. Its methods return new generators, so the type to make is usually given with `the` or a declaration.
+- `CryptoSource :src`, a subclass of `RandomSource` with no methods: the types of cryptographically secure sources. `OsEntropy` is the only instance.
+- `Distribution :dist :value`, with `draw!`: the types of distributions. All values drawn from a distribution of type `:dist` have type `:value`. `(Standard :t)`, `(Uniform :t)`, `Bernoulli`, `(Normal :t)`, and `(Exponential :t)` are instances.
+- `UniformRange :t`, with `uniform` and `uniform-inclusive`: the types `:t` with uniform distributions on intervals, which are the integer types, `Integer`, `F32`, and `F64`.
+- `RandomReal :t`, with `normal` and `exponential`: the float types `F32` and `F64`, which have normal and exponential distributions.
+
+Users can define new sources and new distributions with instances of `RandomSource`, `SeedableSource`, and `Distribution`, as in the examples below. `UniformRange` and `RandomReal` are only for constraints: their distributions' types have no public constructors, so their instances are those of this package.
+
+The type of a distribution determines the type of the values drawn from it: a `Normal` gives an `F64`. For the distributions that are generic in a type `:t`, such as `standard`, `(Uniform :t)`, and `(Normal :t)`, it also works the other way: the type of the drawn value determines `:t`. This is why `(the F64 (rand:draw! gen rand:standard))` draws an `F64`, why the literals in `(rand:draw! gen (rand:uniform-inclusive 1 6))` take the type of the value that the context requires, and why `(rand:normal 0 1)` can make a distribution of `F32` or `F64` values. When nothing determines the type, give it with `the`, as in `(rand:uniform (the I8 -3) 3)`.
+
+Most code should name a concrete type of source, such as `DefaultGenerator`, both for clarity and because drawing from a source of known type is much faster. Code that must work with sources of different types, for example with both a generator and `OsEntropy`, can be generic in the source with a `RandomSource :src` constraint. Code that produces secrets can require `CryptoSource :src`, so that passing it a generator is a type error.
+
+## Examples
+
+A reproducible Monte Carlo estimate of $\\pi$, from the fraction of random points in a square that fall within its inscribed circle. With the same seed, it gives the same estimate on every run:
+
+```
+(declare estimate-pi (rand:Xoshiro256 * UFix -> F64))
+(define (estimate-pi gen n)
+  (let square = (rand:uniform -1d0 1d0))
+  (let inside = (for ((i 0 (+ i 1))
+                      (count 0d0 (let* ((x (rand:draw! gen square))
+                                        (y (rand:draw! gen square)))
+                                   (if (<= (+ (* x x) (* y y)) 1)
+                                       (+ count 1)
+                                       count))))
+                  :returns count
+                  :until (== i n)))
+  (* 4 (math:/ inside (math:integral->num n))))
+
+(estimate-pi (rand:seed-from-u64 2026) 1000000)    ; about 3.14, always the same
+```
+
+`let*` makes `x` drawn before `y`. In a block `let`, bindings that do not depend on each other may be evaluated in any order, which would make the values depend on the compiler.
+
+Shuffling a deck of cards and dealing one:
+
+```
+(let ((gen (rand:make-default-generator))
+      (deck (the (Vector UFix) [card :for card :below 52])))
+  (rand:shuffle! gen deck)
+  (rand:draw-element! gen deck))      ; Some card
+```
+
+A secret key. The constraint makes `(make-key (rand:make-default-generator))` a type error:
+
+```
+(declare make-key (rand:CryptoSource :src => :src -> coalton/lisparray:LispArray U8))
+(define (make-key src)
+  (let key = (coalton/lisparray:make 32 0))
+  (rand:fill-bytes! src key)
+  key)
+
+(make-key (rand:make-os-entropy))
+```
+
+A function that works with any source:
+
+```
+(declare random-point (rand:RandomSource :src => :src -> Tuple F64 F64))
+(define (random-point src)
+  (let* ((x (rand:draw! src rand:standard))
+         (y (rand:draw! src rand:standard)))
+    (Tuple x y)))
+```
+
+Independent streams for two threads from a `Xoshiro256` named `gen`, which can each draw $2^{128}$ words without overlapping:
+
+```
+(let ((stream1 (rand:copy gen)))
+  (rand:xoshiro256-jump! gen)
+  (let ((stream2 (rand:copy gen)))
+    (rand:xoshiro256-jump! gen)
+    ...))
+```
+
+Saving the state of a `Xoshiro256`, for example to resume a long simulation later. The state is four words:
+
+```
+(let ((saved (rand:xoshiro256-state gen)))
+  ...
+  (match (rand:xoshiro256-from-state saved)
+    ((Some restored) ...)        ; draws the same words that gen drew after saving
+    ((None) ...)))
+```
+
+A new distribution: the sum of a number of dice, each with a given number of sides. It is drawn from with `draw!` like any other distribution, and works with any source:
+
+```
+(define-type Dice (Dice UFix UFix))    ; the number of dice and their sides
+
+(define-instance (rand:Distribution Dice UFix)
+  (define (rand:draw! src dice)
+    (match dice
+      ((Dice count sides)
+       (let die = (rand:uniform-inclusive 1 sides))
+       (for ((i 0 (+ i 1))
+             (total 0 (+ total (rand:draw! src die))))
+         :returns total
+         :until (== i count))))))
+
+(rand:draw! gen (Dice 3 6))
+```
+
+A new source, which cycles through fixed words, for example to test code that consumes randomness. `fill-bytes-from-words!` implements `fill-bytes!` with `draw-u64!`:
+
+```
+(define-type Replay (Replay (Vector U64) (Cell UFix)))   ; nonempty words, and the next index
+
+(define-instance (rand:RandomSource Replay)
+  (define (rand:draw-u64! src)
+    (match src
+      ((Replay words position)
+       (let i = (cell:read position))
+       (cell:write! position (math:mod (+ i 1) (vector:length words)))
+       (vector:index-unsafe i words))))
+  (define (rand:fill-bytes! src octets)
+    (rand:fill-bytes-from-words! src octets)))
+```
+
+## Sources
+
+- `Xoshiro256` is the xoshiro256++ generator of Blackman and Vigna. It is fast (about a nanosecond per word), has 256 bits of state and a period of $2^{256}-1$, and passes all common statistical tests. Use it for simulations, randomized algorithms, testing, and games. It is not cryptographically secure: its outputs can be predicted from a few of its earlier outputs.
+- `SplitMix64` is a minimal generator with 64 bits of state, mainly used to expand a 64-bit seed into the state of a larger generator.
+- `OsEntropy` is the operating system's cryptographically secure generator: `getentropy` on Unix and `BCryptGenRandom` on Windows, or `/dev/urandom` on Lisps other than SBCL. Each draw is a system call, so it is much slower than the others.
+- `DefaultGenerator` is the recommended general-purpose generator, currently xoshiro256++, and `make-default-generator` makes one seeded from `OsEntropy`. It is a distinct type from `Xoshiro256`, so that its algorithm can change in a future release without breaking programs. It has only the operations of `SeedableSource`; to jump ahead or to save and restore a state, use `Xoshiro256`.
+
+`seed-from-u64` seeds a generator from a 64-bit integer, `seed-from-source!` seeds one with words drawn from another source, `seed-from-entropy` seeds one from `OsEntropy`, `copy` copies one, and `split!` derives a new generator from an existing one without a guarantee that their streams differ.
+
+## Distributions
+
+- `standard` is the natural distribution of a type, a value of type `Standard`: every value of a fixed-width integer type equally likely, `True` and `False` equally likely, or a float uniform on $[0, 1)$.
+- `uniform` and `uniform-inclusive` make uniform distributions on the intervals $[\\mathtt{lo}, \\mathtt{hi})$ and $[\\mathtt{lo}, \\mathtt{hi}]$ of an integer or float type. Integer intervals are sampled with no bias. Intervals of up to $2^{64}$ values use the method of Lemire, which usually takes one word and no division; larger `Integer` intervals draw random bits as long as the number of values and reject values outside the interval, which takes a few words per draw. A float interval gives evenly spaced values, $2^{24}$ or $2^{53}$ of them for `F32` or `F64`, scaled to the interval and rounded; see `UniformRange`.
+- `bernoulli` makes the distribution of a `Boolean` that is `True` with a given probability, which is exact for every `F64`.
+- `normal` and `exponential` make normal and exponential distributions of `F32` or `F64` values, sampled with the 256-layer ziggurat method of Marsaglia and Tsang, which usually takes one word and no transcendental functions.
+
+`shuffle!` permutes a sequence uniformly in place, and `draw-element!` draws a uniform element of it. Both work on any `RandomAccess` sequence, such as a `Vector` or a `LispArray`.
+
+## Performance
+
+`draw!`, the distribution constructors, and the source methods are inlined. When the types of the source and the distribution are known at compile time, for example because the source is declared as a `DefaultGenerator` or a `Xoshiro256`, drawing compiles to straight-line code that allocates nothing. In release mode, with a `Xoshiro256` or `DefaultGenerator`, a word, a standard value, or a value from an interval of a fixed-width integer or float type then takes one or two nanoseconds, and a Bernoulli, normal, or exponential value a few nanoseconds, whether the distribution is stored in a variable or made in the call to `draw!`, as in `(rand:draw! gen (rand:uniform 0 n))`. Development mode, which favors redefinition over speed, reads the parameters of a distribution stored in a variable through function calls, which makes drawing from it several times slower.
+
+Code that is generic in the type of its source or distribution calls their methods through their dictionaries, which is also several times slower.
+
+## Threads
+
+Drawing changes a source's state, and sources do no locking, so a source must not be used by more than one thread at a time. Give each thread its own. To make non-overlapping streams from one generator, copy it and jump the original ahead by $2^{128}$ draws with `xoshiro256-jump!`, once for each stream, as in the example above. Each stream can produce $2^{128}$ words before reaching the next. `xoshiro256-long-jump!` jumps $2^{192}$ draws, to divide the period into up to $2^{64}$ parts, each of which can be divided further with `xoshiro256-jump!`. `split!` also derives generators, but without a guarantee that their streams differ. `OsEntropy` is the exception to all of this: it is safe to use from several threads at once.
+
+Distributions are immutable, so they can be shared freely.
+
+## Reproducibility
+
+A `Xoshiro256` or `SplitMix64` seeded with `seed-from-u64`, or a `Xoshiro256` made with `xoshiro256-from-state` from a given state, always produces the same words. `xoshiro256-state` returns the state of a `Xoshiro256` so that a long computation can be saved and resumed. A seeded `DefaultGenerator` produces the same words within a release, but its algorithm may change in a future one, so programs that must reproduce their results across releases should name `Xoshiro256`:
+
+```
+(let ((gen (the rand:Xoshiro256 (rand:seed-from-u64 2026))))
+  ...)
+```
+
+The values drawn from a distribution depend only on the words drawn from the source, so a seeded generator produces the same values on every platform and Lisp implementation, with two exceptions:
+
+- `normal` and `exponential` distributions occasionally call `exp` or `log`, whose results may differ in the last bit between platforms. Such a difference can change the value drawn, and also whether a candidate value is rejected and so how many words are drawn, which changes every later value drawn from the same source.
+- The `standard` distributions of `UFix` and `IFix` cover the whole range of the type, which depends on the Lisp implementation's fixnum size. Their `uniform` distributions are portable.
+
+A change to the values drawn from a seeded generator is treated as an incompatible change.
+
+Different distributions draw different numbers of words, and some draw a variable number. Giving each independent purpose its own source keeps a change in one part of a program from changing the values drawn in another.
+
+## Security
+
+Only `OsEntropy` is suitable for secrets, and it is the only source in this package with a `CryptoSource` instance, so that functions which produce secrets can require one. The integer distributions are exactly uniform, so, for example, `(rand:draw! (rand:make-os-entropy) (rand:uniform 0 n))` is a secure way to choose among $n$ possibilities, and `fill-bytes!` makes a secure random key. The floating-point distributions are not designed for use with secrets.")
+  (:use
+   #:coalton
+   #:coalton/builtin
+   #:coalton/classes)
+  (:local-nicknames
+   (#:array #:coalton/lisparray)
+   (#:bits #:coalton/bits)
+   (#:math #:coalton/math)
+   (#:ram #:coalton/randomaccess)
+   (#:iter #:coalton/iterator)
+   (#:tuple #:coalton/tuple)
+   (#:impl #:coalton/internal/random))
+  (:export
+   #:RandomSource
+   #:draw-u64!
+   #:fill-bytes!
+   #:fill-bytes-from-words!
+   #:SeedableSource
+   #:seed-from-u64
+   #:seed-from-source!
+   #:copy
+   #:seed-from-entropy
+   #:split!
+   #:CryptoSource
+
+   #:SplitMix64
+
+   #:Xoshiro256
+   #:xoshiro256-from-state
+   #:xoshiro256-state
+   #:xoshiro256-jump!
+   #:xoshiro256-long-jump!
+
+   #:OsEntropy
+   #:make-os-entropy
+
+   #:DefaultGenerator
+   #:make-default-generator
+
+   #:Distribution
+   #:draw!
+   #:Standard
+   #:UniformRange
+   #:Uniform
+   #:uniform-inclusive
+   #:Bernoulli
+   #:RandomReal
+   #:Normal
+   #:Exponential
+
+   #:shuffle!
+   #:draw-element!))
+
+(in-package #:coalton/random)
+
+#+coalton-release
+(cl:declaim #.coalton-impl/settings:*coalton-optimize-library*)
+
+;;;
+;;; Integer casts
+;;;
+
+(coalton-toplevel
+  (inline)
+  (declare %cast (forall (:from :to) (:from -> :to)))
+  (define (%cast x)
+    "Return the integer `x` as a value of the integer type `:to`, which must be able to represent it. The standard library has no exported unchecked conversion between integer types, which the inner loops here need."
+    (coalton++:unsafe
+      (lisp (:clonable t :flushable t) (-> :to) (x) x)))
+
+  ;; These conversions do not branch in Coalton: after inlining, a
+  ;; branch on the sign could pass a constant of the wrong sign to a
+  ;; cast that the Lisp compiler cannot prove unreachable, which it
+  ;; reports as a type conflict.
+  (inline)
+  (declare %u64->i64 (U64 -> I64))
+  (define (%u64->i64 x)
+    "Reinterpret the bits of `x` as a two's-complement integer."
+    (lisp (:clonable t :flushable t) (-> I64) (x)
+      (cl:if (cl:logbitp 63 x) (cl:- x 18446744073709551616) x)))
+
+  (inline)
+  (declare %i64->u64 (I64 -> U64))
+  (define (%i64->u64 x)
+    "Reinterpret the two's-complement bits of `x` as an unsigned integer."
+    (lisp (:clonable t :flushable t) (-> U64) (x)
+      (cl:ldb (cl:byte 64 0) x)))
+
+  ;; The library has no rounding conversion from F64 to F32.
+  (inline)
+  (declare %f64->f32 (F64 -> F32))
+  (define (%f64->f32 x)
+    "Round `x`, which must be finite and within the range of `F32`, to the nearest `F32`."
+    (lisp (:clonable t :flushable t) (-> F32) (x)
+      (cl:coerce x 'cl:single-float)))
+
+  (inline)
+  (declare %rotate-left (UFix * U64 -> U64))
+  (define (%rotate-left k x)
+    "Rotate `x` left by `k` bits, where $0 < k < 64$."
+    (let ((count (the Integer (into k))))
+      (bits:or (bits:shift count x) (bits:shift (- count 64) x)))))
+
+;;;
+;;; Source classes
+;;;
+
+(coalton-toplevel
+  (define-class (RandomSource :src)
+    "A mutable source of independent, uniformly distributed 64-bit words.
+
+Drawing from a source changes its state, so a source must not be used by more than one thread at a time unless its documentation says otherwise."
+    (draw-u64!
+     "Draw a uniformly distributed 64-bit word from `src`."
+     (:src -> U64))
+    (fill-bytes!
+     "Fill `octets` with uniformly distributed bytes drawn from `src`.
+
+The generators in this package fill the array with the bytes of successive words from `draw-u64!`, least significant byte first, so the result is reproducible."
+     (:src * array:LispArray U8 -> Void)))
+
+  (define-class (RandomSource :src => SeedableSource :src)
+    "Deterministic sources, or *generators*, whose output is a function of their state, which is made from a seed. Each method returns a new generator."
+    (seed-from-u64
+     "Make a generator seeded with `seed`. Different seeds give unrelated streams, and the stream for a given seed never changes."
+     (U64 -> :src))
+    (seed-from-source!
+     "Make a generator whose whole state is drawn from `source`, advancing `source`. This seeds a generator with more than 64 bits of state completely, for example from `OsEntropy`."
+     (RandomSource :other => :other -> :src))
+    (copy
+     "Return a new generator with the state of `src`. The two then produce the same words independently."
+     (:src -> :src)))
+
+  (define-class (RandomSource :src => CryptoSource :src)
+    "Sources whose output is unpredictable even to an adversary who has seen any amount of earlier output, so that they are suitable for keys, tokens, and other secrets. Functions that produce secrets can require this class.")
+
+  (inline)
+  (declare fill-bytes-from-words! (RandomSource :src => :src * array:LispArray U8 -> Void))
+  (define (fill-bytes-from-words! src octets)
+    "Fill `octets` with the bytes of successive words from `src`, least significant byte first. If the length of `octets` is not a multiple of 8, the last word's low bytes are used and the rest of it is discarded.
+
+This is how the generators in this package implement `fill-bytes!`, and it is a correct implementation of `fill-bytes!` for any source whose `draw-u64!` is."
+    (let n = (array:length octets))
+    (for ((start 0 (+ start 8)))
+      :until (>= start n)
+      (let end = (min n (+ start 8)))
+      (for ((i start (+ i 1))
+            (word (draw-u64! src) (bits:shift -8 word)))
+        :until (== i end)
+        (array:set! octets i (%cast (bits:and word 255)))))))
+
+;;;
+;;; SplitMix64
+;;;
+
+(coalton-toplevel
+  (repr :transparent)
+  (define-type SplitMix64
+    "The SplitMix64 generator of Steele, Lea, and Flood, in the version published by Vigna. It has 64 bits of state, passes common statistical tests, and is mainly used to expand a 64-bit seed into the state of a larger generator. Prefer `Xoshiro256` for general use.
+
+`(seed-from-u64 seed)` makes a generator whose state is `seed`."
+    ;; The state, in an array of one word so that it can be updated
+    ;; without boxing.
+    (%SplitMix64 (array:LispArray U64)))
+
+  (define-instance (RandomSource SplitMix64)
+    (inline)
+    (define (draw-u64! src)
+      (match src
+        ((%SplitMix64 state)
+         (let z = (+ (array:aref state 0) #x9E3779B97F4A7C15))
+         (array:set! state 0 z)
+         (let z1 = (* (bits:xor z (bits:shift -30 z)) #xBF58476D1CE4E5B9))
+         (let z2 = (* (bits:xor z1 (bits:shift -27 z1)) #x94D049BB133111EB))
+         (bits:xor z2 (bits:shift -31 z2)))))
+
+    (define (fill-bytes! src octets)
+      (fill-bytes-from-words! src octets)))
+
+  (define-instance (SeedableSource SplitMix64)
+    (define (seed-from-u64 seed)
+      (%SplitMix64 (array:make 1 seed)))
+
+    (define (seed-from-source! source)
+      (%SplitMix64 (array:make 1 (draw-u64! source))))
+
+    (define (copy src)
+      (match src
+        ((%SplitMix64 state)
+         (%SplitMix64 (array:copy state)))))))
+
+;;;
+;;; xoshiro256++
+;;;
+
+(coalton-toplevel
+  (repr :transparent)
+  (define-type Xoshiro256
+    "The xoshiro256++ generator of Blackman and Vigna. It has 256 bits of state and a period of $2^{256}-1$, passes all common statistical tests, and is very fast. It is not cryptographically secure: its future and past outputs can be computed from a few of its outputs.
+
+`(seed-from-u64 seed)` makes a generator whose state is the first four words drawn from a `SplitMix64` generator seeded with `seed`, as the authors of xoshiro256++ recommend. `xoshiro256-jump!` and `xoshiro256-long-jump!` divide its period into non-overlapping streams for parallel computations."
+    ;; The state words s0, s1, s2, and s3, which are not all zero.
+    (%Xoshiro256 (array:LispArray U64)))
+
+  (declare %xoshiro256-from-words (U64 * U64 * U64 * U64 -> Optional Xoshiro256))
+  (define (%xoshiro256-from-words s0 s1 s2 s3)
+    "A generator with the state words `s0`, `s1`, `s2`, and `s3`, unless they are all zero."
+    (if (and (== s0 0) (== s1 0) (== s2 0) (== s3 0))
+        None
+        (Some (%Xoshiro256 [s0 s1 s2 s3]))))
+
+  (declare xoshiro256-from-state (#[U64 U64 U64 U64] -> Optional Xoshiro256))
+  (define (xoshiro256-from-state words)
+    "Make a `Xoshiro256` generator with the exact state `words`, as returned by `xoshiro256-state`. Return `None` if the four words are all zero, which is not a valid state."
+    (match words
+      ((tuple:Tuple4 s0 s1 s2 s3)
+       (%xoshiro256-from-words s0 s1 s2 s3))))
+
+  (declare xoshiro256-state (Xoshiro256 -> #[U64 U64 U64 U64]))
+  (define (xoshiro256-state src)
+    "Return the state of `src` as four words, from which `xoshiro256-from-state` makes a generator that produces the same words, for example to save and resume a computation."
+    (match src
+      ((%Xoshiro256 state)
+       (tuple:Tuple4 (array:aref state 0) (array:aref state 1)
+                     (array:aref state 2) (array:aref state 3)))))
+
+  (define-instance (RandomSource Xoshiro256)
+    (inline)
+    (define (draw-u64! src)
+      (match src
+        ((%Xoshiro256 state)
+         (let s0 = (array:aref state 0))
+         (let s1 = (array:aref state 1))
+         (let s2 = (array:aref state 2))
+         (let s3 = (array:aref state 3))
+         (let result = (+ (%rotate-left 23 (+ s0 s3)) s0))
+         (let shifted = (bits:shift 17 s1))
+         (let s2* = (bits:xor s2 s0))
+         (let s3* = (bits:xor s3 s1))
+         (array:set! state 0 (bits:xor s0 s3*))
+         (array:set! state 1 (bits:xor s1 s2*))
+         (array:set! state 2 (bits:xor s2* shifted))
+         (array:set! state 3 (%rotate-left 45 s3*))
+         result)))
+
+    (define (fill-bytes! src octets)
+      (fill-bytes-from-words! src octets)))
+
+  (define-instance (SeedableSource Xoshiro256)
+    (define (seed-from-u64 seed)
+      ;; SplitMix64's outputs are distinct, so the state is never zero.
+      (let seeder = (the SplitMix64 (seed-from-u64 seed)))
+      (%Xoshiro256 [(draw-u64! seeder) :for _ :below 4]))
+
+    (define (seed-from-source! source)
+      (let s0 = (draw-u64! source))
+      (let s1 = (draw-u64! source))
+      (let s2 = (draw-u64! source))
+      (let s3 = (draw-u64! source))
+      (match (%xoshiro256-from-words s0 s1 s2 s3)
+        ((Some src) src)
+        ;; All zero, as from a degenerate source, or with probability
+        ;; 2^-256 from a good one.
+        ((None) (seed-from-u64 0))))
+
+    (define (copy src)
+      (match src
+        ((%Xoshiro256 state)
+         (%Xoshiro256 (array:copy state))))))
+
+  (declare %xoshiro256-jump! (Xoshiro256 * List U64 -> Void))
+  (define (%xoshiro256-jump! src polynomial)
+    "Replace the state of `src` with its image under the jump `polynomial`, given as four words of coefficients, as in the reference implementation."
+    (match src
+      ((%Xoshiro256 state)
+       (let jumped = (the (array:LispArray U64) (array:make 4 0)))
+       (iter:for-each!
+        (fn (word)
+          (for ((b 0 (+ b 1)))
+            :until (== b 64)
+            (when (== 1 (bits:and 1 (bits:shift (math:negate b) word)))
+              (for ((i 0 (+ i 1)))
+                :until (== i 4)
+                (array:set! jumped i (bits:xor (array:aref jumped i) (array:aref state i)))))
+            (draw-u64! src)
+            Unit))
+        (iter:into-iter polynomial))
+       (for ((i 0 (+ i 1)))
+         :until (== i 4)
+         (array:set! state i (array:aref jumped i))))))
+
+  (declare xoshiro256-jump! (Xoshiro256 -> Void))
+  (define (xoshiro256-jump! src)
+    "Advance `src` by $2^{128}$ steps, as if by that many calls to `draw-u64!`.
+
+To make non-overlapping streams of $2^{128}$ words, for example one for each thread, repeatedly copy a generator and jump the original. The period of $2^{256}-1$ words has room for $2^{128}-1$ such streams.
+
+```
+(let ((stream1 (copy gen)))
+  (xoshiro256-jump! gen)
+  (let ((stream2 (copy gen)))
+    (xoshiro256-jump! gen)
+    ...))
+```"
+    (%xoshiro256-jump! src [#x180EC6D33CFD0ABA #xD5A61266F0C9392C
+                            #xA9582618E03FC9AA #x39ABDC4529B1661C]))
+
+  (declare xoshiro256-long-jump! (Xoshiro256 -> Void))
+  (define (xoshiro256-long-jump! src)
+    "Advance `src` by $2^{192}$ steps, as if by that many calls to `draw-u64!`. This divides the period into $2^{64}$ parts (the last one word short), each of which can be divided further with `xoshiro256-jump!`."
+    (%xoshiro256-jump! src [#x76E15D3EFEFDCBBF #xC5004E441C522FB3
+                            #x77710069854EE241 #x39109BB02ACBE635])))
+
+;;;
+;;; Operating-system entropy
+;;;
+
+(coalton-toplevel
+  (define-type OsEntropy
+    "The operating system's cryptographically secure random number generator: `getentropy` on Unix and `BCryptGenRandom` on Windows, or `/dev/urandom` on Lisps other than SBCL. The operating system seeds it from hardware sources of entropy, so its output is unpredictable and cannot be reproduced.
+
+Use it for secrets such as keys and tokens, and to seed other generators. Each draw is a system call, so it is much slower than `Xoshiro256`. Unlike the other sources, it may be used by several threads at once."
+    %OsEntropy)
+
+  (inline)
+  (declare make-os-entropy (Void -> OsEntropy))
+  (define (make-os-entropy)
+    "Return a source of operating-system entropy."
+    %OsEntropy)
+
+  (declare %os-entropy-fill! (array:LispArray U8 -> Void))
+  (define (%os-entropy-fill! octets)
+    (lisp (:clonable t) (-> Void) (octets)
+      (impl:os-entropy-fill octets)))
+
+  (define-instance (RandomSource OsEntropy)
+    (define (draw-u64! _)
+      (let octets = (the (array:LispArray U8) (array:make 8 0)))
+      (%os-entropy-fill! octets)
+      (for ((i 8 (- i 1))
+            (word 0 (bits:or (bits:shift 8 word)
+                             (into (array:aref octets (- i 1))))))
+        :returns word
+        :until (== i 0)))
+
+    (define (fill-bytes! _ octets)
+      (%os-entropy-fill! octets)))
+
+  (define-instance (CryptoSource OsEntropy)))
+
+;;;
+;;; Seeding from entropy and other generators, and the default
+;;; generator
+;;;
+
+(coalton-toplevel
+  (declare seed-from-entropy (SeedableSource :src => Void -> :src))
+  (define (seed-from-entropy)
+    "Make a generator seeded from `OsEntropy`, so that each call starts an unpredictable, unrelated stream."
+    (seed-from-source! (make-os-entropy)))
+
+  (declare split! (SeedableSource :src => :src -> :src))
+  (define (split! src)
+    "Advance `src` and return a new generator seeded with words drawn from it.
+
+This is a convenient way to derive generators, but nothing guarantees that the new generator's stream differs from the rest of `src`'s: for some states it overlaps with it, and for a few it is the same. For example, a `SplitMix64` seeded with `#x61C8864680B583EB` advances to the state 0, draws 0, and so seeds the new generator with its own state. To divide a `Xoshiro256` into streams that are guaranteed not to overlap, use `xoshiro256-jump!`."
+    (seed-from-source! src))
+
+  (repr :transparent)
+  (define-type DefaultGenerator
+    "The recommended general-purpose generator, which is currently xoshiro256++, like `Xoshiro256`. It is a distinct type, so that it can change to another algorithm in a future release without breaking programs that use it; only the words it produces will change.
+
+To reproduce a stream of words across releases, use a specific generator such as `Xoshiro256` instead."
+    (%DefaultGenerator Xoshiro256))
+
+  (define-instance (RandomSource DefaultGenerator)
+    (inline)
+    (define (draw-u64! src)
+      (match src
+        ((%DefaultGenerator gen) (draw-u64! gen))))
+
+    (define (fill-bytes! src octets)
+      (match src
+        ((%DefaultGenerator gen) (fill-bytes! gen octets)))))
+
+  (define-instance (SeedableSource DefaultGenerator)
+    (define (seed-from-u64 seed)
+      (%DefaultGenerator (seed-from-u64 seed)))
+
+    (define (seed-from-source! source)
+      (%DefaultGenerator (seed-from-source! source)))
+
+    (define (copy src)
+      (match src
+        ((%DefaultGenerator gen) (%DefaultGenerator (copy gen))))))
+
+  (declare make-default-generator (Void -> DefaultGenerator))
+  (define (make-default-generator)
+    "Make a `DefaultGenerator` seeded from `OsEntropy`, so that each call starts an unpredictable, unrelated stream."
+    (seed-from-entropy)))
