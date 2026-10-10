@@ -1,0 +1,363 @@
+;;;; distribution.ct
+;;;;
+;;;; The Distribution class, and the standard, uniform, and Bernoulli
+;;;; distributions.
+
+(in-package #:coalton/random)
+
+#+coalton-release
+(cl:declaim #.coalton-impl/settings:*coalton-optimize-library*)
+
+(coalton-toplevel
+  (define-class (Distribution :dist :value (:dist -> :value))
+    "Probability distributions of values of type `:value`, from which `draw!` draws values.
+
+A distribution is an immutable description of a probability law, made by a constructor such as `uniform` or `normal` that checks its parameters. It can be made once and used to draw any number of values from any source.
+
+To define a distribution, define a type for its parameters and an instance of this class whose `draw!` computes a value from words drawn from the source, usually by drawing from other distributions."
+    (draw!
+     "Draw a value from the distribution `dist`, using as many words from `src` as it needs."
+     (RandomSource :src => :src * :dist -> :value)))
+
+  (define-type (Standard :t)
+    "The natural distribution of the type `:t`:
+
+- For integer types other than `Integer`, every value of the type is equally likely.
+- For `Boolean` and `Bit`, both values are equally likely.
+- For `F32` and `F64`, values are uniform on $[0, 1)$: a draw is a random multiple of $2^{-24}$ or $2^{-53}$, respectively.
+
+`Integer` has no standard distribution; use `uniform`. The value `standard` is the standard distribution of each type."
+    %Standard)
+
+  (inline)
+  (declare standard (Distribution (Standard :t) :t => Standard :t))
+  (define standard
+    "The natural distribution of a type, as described for `Standard`: for example, `(the F64 (draw! src standard))` is uniform on $[0, 1)$. The constraint lets the type of the drawn value determine which standard distribution this is."
+    %Standard)
+
+  (define-type (Uniform :t)
+    "A uniform distribution on an interval of an integer or float type `:t`, made by `uniform` or `uniform-inclusive`."
+    ;; The lower bound, the upper bound or the number of values, and a
+    ;; word whose meaning depends on the type. See the instances.
+    (%Uniform :t :t U64))
+
+  (define-class (Distribution (Uniform :t) :t => UniformRange :t)
+    "Types with uniform distributions on intervals: the integer types, `Integer`, `F32`, and `F64`.
+
+For integer types, every value in the interval is equally likely, with no bias.
+
+For `F32` and `F64`, the values are evenly spaced. A value is computed as $\\mathtt{lo} + u(\\mathtt{hi} - \\mathtt{lo})$, rounded to the float type, from a $u$ drawn uniformly from the $2^{p}$ multiples of $2^{-p}$ in $[0, 1)$ for `uniform`, or from the $2^{p}+1$ multiples of $2^{-p}$ in $[0, 1]$ for `uniform-inclusive`, where $p$ is 24 for `F32` and 53 for `F64`. A value that rounds up to `hi` is drawn again for `uniform`. So values are no closer together than $2^{-p}$ times the width of the interval: for example, `(uniform 0d0 1d0)` draws no positive value below $2^{-53}$.
+
+The superclass lets the type of a drawn value determine the type of its interval, so that, for example, the literals in `(draw! src (uniform 1 7))` take the type of the value that the context requires. The instances are those of this package; types cannot add their own, because `Uniform` has no public constructor."
+    (uniform
+     "The uniform distribution on $[\\mathtt{lo}, \\mathtt{hi})$, the interval that includes `lo` but not `hi`. Signal an error unless $\\mathtt{lo} < \\mathtt{hi}$, or if the width of the interval is not finite."
+     (:t * :t -> Uniform :t))
+    (uniform-inclusive
+     "The uniform distribution on $[\\mathtt{lo}, \\mathtt{hi}]$, the interval that includes both `lo` and `hi`. Signal an error unless $\\mathtt{lo} \\le \\mathtt{hi}$, or if the width of the interval is not finite."
+     (:t * :t -> Uniform :t))))
+
+;;;
+;;; Integers below a bound
+;;;
+;;; This is the method of D. Lemire, "Fast Random Integer Generation in
+;;; an Interval", ACM Transactions on Modeling and Computer Simulation
+;;; 29(1), 2019. The high word of the 128-bit product of a random word
+;;; and the bound is uniform on [0, bound) once the draws whose low
+;;; words fall below (2^64 - bound) mod bound are rejected. That
+;;; threshold is only computed when a low word is below the bound, so
+;;; that the draw might be rejected, which is rare unless the bound is
+;;; huge. A distribution therefore needs to store only its bound.
+;;;
+
+(coalton-toplevel
+  (inline)
+  (declare %multiply-high (U64 * U64 -> U64))
+  (define (%multiply-high a b)
+    "The high word of the 128-bit product of `a` and `b`."
+    (lisp (:clonable t :flushable t) (-> U64) (a b)
+      (impl:multiply-high-64 a b)))
+
+  (declare %draw-below-u64-slow! (RandomSource :src => :src * U64 * U64 -> U64))
+  (define (%draw-below-u64-slow! src bound first)
+    "Finish `%draw-below-u64!` when the low word of the first draw, `first`, is small enough that the draw might be rejected."
+    (let threshold = (math:mod (- 0 bound) bound))
+    (for ((x first (draw-u64! src)))
+      :returns (%multiply-high x bound)
+      :until (>= (* x bound) threshold)))
+
+  ;; This function and the instances that call it are inlined so that,
+  ;; where the type of the source is known, the source's words are not
+  ;; passed through generic calls, which box them.
+  (inline)
+  (declare %draw-below-u64! (RandomSource :src => :src * U64 -> U64))
+  (define (%draw-below-u64! src bound)
+    "Draw an integer uniformly from $[0, \\mathtt{bound})$, where `bound` is positive."
+    (let x = (draw-u64! src))
+    (if (>= (* x bound) bound)
+        (%multiply-high x bound)
+        (%draw-below-u64-slow! src bound x)))
+
+  (inline)
+  (declare %draw-count-u64! (RandomSource :src => :src * U64 -> U64))
+  (define (%draw-count-u64! src count)
+    "Draw an integer uniformly from $[0, \\mathtt{count})$, where a `count` of 0 stands for $2^{64}$."
+    (if (== count 0)
+        (draw-u64! src)
+        (%draw-below-u64! src count)))
+
+  (declare %draw-bits! (RandomSource :src => :src * UFix -> Integer))
+  (define (%draw-bits! src size)
+    "Draw an integer uniformly from $[0, 2^{\\mathtt{size}})$."
+    (let words = (math:div (+ size 63) 64))
+    (let n = (for ((i 0 (+ i 1))
+                   (n 0 (+ (* n 18446744073709551616) (into (draw-u64! src)))))
+               :returns n
+               :until (== i words)))
+    (bits:ldb size 0 n))
+
+  (declare %draw-below-integer! (RandomSource :src => :src * Integer * U64 -> Integer))
+  (define (%draw-below-integer! src bound size)
+    "Draw an integer uniformly from $[0, \\mathtt{bound})$, where `bound` is positive and, if it exceeds $2^{64}$, `size` is the length of $\\mathtt{bound} - 1$ in bits."
+    (cond
+      ((< bound 18446744073709551616)
+       (into (%draw-below-u64! src (%cast bound))))
+      ((== bound 18446744073709551616)
+       (into (draw-u64! src)))
+      (True
+       ;; Draw integers as long as the bound until one is below it,
+       ;; which takes fewer than two tries on average.
+       (let bits = (the UFix (%cast size)))
+       (for ((n (%draw-bits! src bits) (%draw-bits! src bits)))
+         :returns n
+         :until (< n bound))))))
+
+;;;
+;;; Integer instances
+;;;
+
+(cl:defmacro define-random-integer (type width signed)
+  "Define the standard and uniform distributions of TYPE, the SIGNED or unsigned integers of WIDTH bits, where WIDTH is at most 64.
+
+A standard value is the top WIDTH bits of a word, which the authors of xoshiro256++ recommend over the bottom bits. A uniform distribution stores the number of values in its interval modulo 2^64. A value is an offset drawn below that number added to `lo` in two's-complement arithmetic modulo 2^64, which gives the right value because the result is in the interval."
+  (cl:let* ((shift (cl:- width 64))
+            (from-top-bits
+              (cl:cond
+                ((cl:and signed (cl:= width 64)) '(%u64->i64 x))
+                (signed `(%cast (bits:shift ,shift (%u64->i64 x))))
+                ((cl:= width 64) 'x)
+                (cl:t `(%cast (bits:shift ,shift x)))))
+            (to-word
+              (cl:lambda (form)
+                (cl:cond
+                  ((cl:and signed (cl:= width 64)) `(%i64->u64 ,form))
+                  (signed `(%i64->u64 (the I64 (%cast ,form))))
+                  ((cl:= width 64) form)
+                  (cl:t `(the U64 (%cast ,form))))))
+            (from-word
+              (cl:lambda (form)
+                (cl:cond
+                  ((cl:and signed (cl:= width 64)) `(%u64->i64 ,form))
+                  (signed `(%cast (%u64->i64 ,form)))
+                  ((cl:= width 64) form)
+                  (cl:t `(%cast ,form)))))
+            (range-error (cl:format cl:nil "uniform requires lo < hi for ~A." type))
+            (inclusive-error (cl:format cl:nil "uniform-inclusive requires lo <= hi for ~A." type)))
+    `(coalton-toplevel
+       (define-instance (Distribution (Standard ,type) ,type)
+         (inline)
+         (define (draw! src _)
+           (let ((x (draw-u64! src)))
+             ,from-top-bits)))
+
+       (define-instance (UniformRange ,type)
+         (inline)
+         (define (uniform lo hi)
+           (unless (< lo hi)
+             (error ,range-error))
+           (%Uniform lo hi (- ,(cl:funcall to-word 'hi) ,(cl:funcall to-word 'lo))))
+
+         (inline)
+         (define (uniform-inclusive lo hi)
+           (unless (<= lo hi)
+             (error ,inclusive-error))
+           ;; The count wraps to 0 for the whole range of a 64-bit type.
+           (%Uniform lo hi (+ 1 (- ,(cl:funcall to-word 'hi) ,(cl:funcall to-word 'lo))))))
+
+       (define-instance (Distribution (Uniform ,type) ,type)
+         (inline)
+         (define (draw! src dist)
+           (match dist
+             ((%Uniform lo _ count)
+              ,(cl:funcall from-word
+                           `(+ ,(cl:funcall to-word 'lo) (%draw-count-u64! src count))))))))))
+
+(define-random-integer U8 8 cl:nil)
+(define-random-integer U16 16 cl:nil)
+(define-random-integer U32 32 cl:nil)
+(define-random-integer U64 64 cl:nil)
+(define-random-integer I8 8 cl:t)
+(define-random-integer I16 16 cl:t)
+(define-random-integer I32 32 cl:t)
+(define-random-integer I64 64 cl:t)
+(define-random-integer UFix #.(cl:integer-length cl:most-positive-fixnum) cl:nil)
+(define-random-integer IFix #.(cl:1+ (cl:integer-length cl:most-positive-fixnum)) cl:t)
+(define-random-integer Bit 1 cl:nil)
+
+(coalton-toplevel
+  (define-instance (Distribution (Standard Boolean) Boolean)
+    (inline)
+    (define (draw! src _)
+      (>= (draw-u64! src) 9223372036854775808)))
+
+  ;; The second field is the number of values in the interval, and the
+  ;; word is the length in bits of one less than that number.
+  (define-instance (UniformRange Integer)
+    (define (uniform lo hi)
+      (unless (< lo hi)
+        (error "uniform requires lo < hi for INTEGER."))
+      (%uniform-integer lo (- hi lo)))
+
+    (define (uniform-inclusive lo hi)
+      (unless (<= lo hi)
+        (error "uniform-inclusive requires lo <= hi for INTEGER."))
+      (%uniform-integer lo (+ 1 (- hi lo)))))
+
+  (declare %uniform-integer (Integer * Integer -> Uniform Integer))
+  (define (%uniform-integer lo count)
+    (%Uniform lo count (into (bits:bit-length (- count 1)))))
+
+  (define-instance (Distribution (Uniform Integer) Integer)
+    (define (draw! src dist)
+      (match dist
+        ((%Uniform lo count size)
+         (+ lo (%draw-below-integer! src count size)))))))
+
+;;;
+;;; Floating-point instances
+;;;
+
+(coalton-toplevel
+  (inline)
+  (declare %u53->f64 (U64 -> F64))
+  (define (%u53->f64 m)
+    "Convert `m`, which is below $2^{53}$, to the float with the same value."
+    (+ (* 4294967296d0 (into (the U32 (%cast (bits:shift -32 m)))))
+       (into (the U32 (%cast (bits:and m #xFFFFFFFF))))))
+
+  (inline)
+  (declare %u24->f32 (U64 -> F32))
+  (define (%u24->f32 m)
+    "Convert `m`, which is below $2^{24}$, to the float with the same value."
+    (+ (* 65536f0 (into (the U16 (%cast (bits:shift -16 m)))))
+       (into (the U16 (%cast (bits:and m #xFFFF)))))))
+
+(cl:defmacro define-random-float (type bits to-float)
+  "Define the standard and uniform distributions of the float TYPE with BITS bits of precision, including the hidden bit. TO-FLOAT converts an integer below 2^BITS to TYPE.
+
+A standard value is the top BITS bits of a word times 2^-BITS. A value on [0, 1] is drawn the same way from the 2^BITS + 1 multiples of 2^-BITS in [0, 1]. The word of a uniform distribution is 1 if the interval is closed and 0 if it is half-open."
+  (cl:let ((ulp (cl:scale-float (cl:ecase type (F32 1f0) (F64 1d0)) (cl:- bits)))
+           (range-error (cl:format cl:nil "uniform requires lo < hi with a finite difference for ~A." type))
+           (inclusive-error (cl:format cl:nil "uniform-inclusive requires lo <= hi with a finite difference for ~A." type)))
+    `(coalton-toplevel
+       (define-instance (Distribution (Standard ,type) ,type)
+         (inline)
+         (define (draw! src _)
+           (* (,to-float (bits:shift ,(cl:- bits 64) (draw-u64! src))) ,ulp)))
+
+       (define-instance (UniformRange ,type)
+         (inline)
+         (define (uniform lo hi)
+           ;; The width is not finite if either bound is infinite or NaN,
+           ;; which rules them out before the comparison.
+           (unless (and (math:finite? (- hi lo)) (< lo hi))
+             (error ,range-error))
+           (%Uniform lo hi 0))
+
+         (inline)
+         (define (uniform-inclusive lo hi)
+           (unless (and (math:finite? (- hi lo)) (not (< hi lo)))
+             (error ,inclusive-error))
+           (%Uniform lo hi 1)))
+
+       (define-instance (Distribution (Uniform ,type) ,type)
+         (inline)
+         (define (draw! src dist)
+           (match dist
+             ((%Uniform lo hi closed)
+              (let ((width (- hi lo)))
+                (if (== closed 0)
+                    ;; Rounding can carry lo + u * width up to hi, so redraw.
+                    (for ((x (+ lo (* width (draw! src standard)))
+                             (+ lo (* width (draw! src standard)))))
+                      :returns x
+                      :until (< x hi))
+                    (let ((m (%draw-below-u64! src ,(cl:1+ (cl:ash 1 bits)))))
+                      (if (== m ,(cl:ash 1 bits))
+                          hi
+                          (let ((x (+ lo (* width (* (,to-float m) ,ulp)))))
+                            (if (< hi x) hi x)))))))))))))
+
+(define-random-float F32 24 %u24->f32)
+(define-random-float F64 53 %u53->f64)
+
+;;;
+;;; Bernoulli distributions
+;;;
+;;; With P = p 2^53, a word's top 53 bits k give True if k + 1 <= P and
+;;; False if k >= P. Otherwise k is the integer part of P, which
+;;; happens with probability 2^-53, and the result is True with
+;;; probability P - k, which is drawn from further words. So True has
+;;; probability exactly P 2^-53 = p. Multiplying by 2^53 and
+;;; subtracting k from P are exact, and every F64 has finitely many
+;;; bits, so the further words run out.
+;;;
+
+(coalton-toplevel
+  (define-type Bernoulli
+    "The distribution of a `Boolean` that is `True` with a given probability, made by `bernoulli`."
+    ;; The probability times 2^53.
+    (%Bernoulli F64))
+
+  (declare %split-probability (F64 -> Tuple U64 F64))
+  (define (%split-probability p)
+    "Split `p` in $(0, 1)$ exactly as $(q + r)/2^{64}$, with an integer $q < 2^{64}$ and $r \\in [0, 1)$. Each multiplication by $2^{32}$ and each subtraction of an integer part is exact."
+    (let* ((high-scaled (* p 4294967296d0))
+           (high (math:floor high-scaled))
+           (low-scaled (* (- high-scaled (fromInt high)) 4294967296d0))
+           (low (math:floor low-scaled)))
+      (Tuple (+ (* (the U64 (%cast high)) 4294967296) (%cast low))
+             (- low-scaled (fromInt low)))))
+
+  (declare %draw-bernoulli-tie! (RandomSource :src => :src * F64 -> Boolean))
+  (define (%draw-bernoulli-tie! src p)
+    "Draw `True` with probability `p` in $[0, 1)$, by comparing words with the bits of `p`."
+    (if (== p 0d0)
+        False
+        (match (%split-probability p)
+          ((Tuple q r)
+           (let w = (draw-u64! src))
+           (cond
+             ((< w q) True)
+             ((< q w) False)
+             (True (%draw-bernoulli-tie! src r)))))))
+
+  (inline)
+  (declare bernoulli (F64 -> Bernoulli))
+  (define (bernoulli p)
+    "The distribution of a `Boolean` that is `True` with probability `p` and `False` otherwise. Signal an error unless $0 \\le p \\le 1$.
+
+The probability is exactly `p`, however small. A draw takes one word, except with probability $2^{-53}$."
+    (when (or (math:nan? p) (< p 0d0) (< 1d0 p))
+      (error "bernoulli requires 0 <= p <= 1."))
+    (%Bernoulli (* p 9007199254740992d0)))
+
+  (define-instance (Distribution Bernoulli Boolean)
+    (inline)
+    (define (draw! src dist)
+      (match dist
+        ((%Bernoulli scaled)
+         (let k = (%u53->f64 (bits:shift -11 (draw-u64! src))))
+         (cond
+           ((not (< scaled (+ k 1d0))) True)
+           ((not (< k scaled)) False)
+           (True (%draw-bernoulli-tie! src (- scaled k)))))))))

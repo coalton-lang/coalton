@@ -1,0 +1,170 @@
+;;;; ziggurat.ct
+;;;;
+;;;; Normal and exponential distributions, sampled with ziggurats.
+
+(in-package #:coalton/random)
+
+#+coalton-release
+(cl:declaim #.coalton-impl/settings:*coalton-optimize-library*)
+
+;;; The ziggurat method of G. Marsaglia and W. W. Tsang, "The Ziggurat
+;;; Method for Generating Random Variables", Journal of Statistical
+;;; Software 5(8), 2000, with 256 layers. Unlike the original, each draw
+;;; takes the layer from the low 8 bits of a word and the position in
+;;; the layer from its top 53 bits, which avoids the correlation between
+;;; them noted by J. A. Doornik, "An Improved Ziggurat Method to
+;;; Generate Normal Random Samples", 2005.
+;;;
+;;; About 99% of draws take one word and no transcendental functions.
+;;; The fast paths are inlined, and the rare slow paths are not.
+
+(coalton-toplevel
+  (inline)
+  (declare %open-unit (U64 -> F64))
+  (define (%open-unit x)
+    "Map the word `x` to a uniform value on $(0, 1)$, whose logarithm is finite. The value is an odd multiple of $2^{-53}$, from the top 52 bits of `x`."
+    (* (+ (%u53->f64 (bits:shift -12 x)) 0.5d0) 2.220446049250313d-16))
+
+  (inline)
+  (declare %layer (U64 -> UFix))
+  (define (%layer x)
+    "The ziggurat layer for the word `x`, from its low 8 bits."
+    (%cast (bits:and x 255)))
+
+  (declare %draw-normal-tail! (RandomSource :src => :src * Boolean -> F64))
+  (define (%draw-normal-tail! src negative?)
+    "Draw from the standard normal distribution conditioned on $|x| > R$, with the sign given by `negative?`. This is Marsaglia's method for the tail."
+    (let x = (math:/ (math:ln (%open-unit (draw-u64! src))) %normal-r))
+    (let y = (math:ln (%open-unit (draw-u64! src))))
+    (cond
+      ((< (* -2 y) (* x x)) (%draw-normal-tail! src negative?))
+      (negative? (- x %normal-r))
+      (True (- %normal-r x))))
+
+  (declare %draw-standard-normal-slow! (RandomSource :src => :src * UFix * F64 -> F64))
+  (define (%draw-standard-normal-slow! src i u)
+    "Finish `%draw-standard-normal!` for the position `u` in $[-1, 1)$ in layer `i`, which is outside the layer's fast region."
+    (if (== i 0)
+        (%draw-normal-tail! src (< u 0d0))
+        ;; The point is in the part of layer i that sticks out beyond
+        ;; the layer above. Accept it if a uniform height over that
+        ;; part is under the density.
+        (let ((x (* u (array:aref %normal-x i)))
+              (f-below (array:aref %normal-f i))
+              (f-above (array:aref %normal-f (+ i 1))))
+          (if (< (+ f-above (* (the F64 (draw! src standard)) (- f-below f-above)))
+                     (math:exp (* -0.5d0 (* x x))))
+              x
+              (%draw-standard-normal! src)))))
+
+  (inline)
+  (declare %draw-standard-normal! (RandomSource :src => :src -> F64))
+  (define (%draw-standard-normal! src)
+    "Draw from the normal distribution with mean 0 and standard deviation 1."
+    (let bits = (draw-u64! src))
+    (let i = (%layer bits))
+    ;; A uniform position on [-1, 1).
+    (let u = (- (* (%u53->f64 (bits:shift -11 bits)) 2.220446049250313d-16) 1))
+    (let x = (* u (array:aref %normal-x i)))
+    (if (< (math:abs x) (array:aref %normal-x (+ i 1)))
+        x
+        (%draw-standard-normal-slow! src i u)))
+
+  (declare %draw-standard-exponential-slow! (RandomSource :src => :src * UFix * F64 -> F64))
+  (define (%draw-standard-exponential-slow! src i x)
+    "Finish `%draw-standard-exponential!` for the value `x` in layer `i`, which is outside the layer's fast region."
+    (if (== i 0)
+        ;; The exponential distribution is memoryless, so its tail
+        ;; beyond R is R plus a fresh exponential value.
+        (+ %exponential-r (%draw-standard-exponential! src))
+        (let ((f-below (array:aref %exponential-f i))
+              (f-above (array:aref %exponential-f (+ i 1))))
+          (if (< (+ f-above (* (the F64 (draw! src standard)) (- f-below f-above)))
+                     (math:exp (math:negate x)))
+              x
+              (%draw-standard-exponential! src)))))
+
+  (inline)
+  (declare %draw-standard-exponential! (RandomSource :src => :src -> F64))
+  (define (%draw-standard-exponential! src)
+    "Draw from the exponential distribution with rate 1."
+    (let bits = (draw-u64! src))
+    (let i = (%layer bits))
+    (let x = (* (* (%u53->f64 (bits:shift -11 bits)) 1.1102230246251565d-16)
+                (array:aref %exponential-x i)))
+    (if (< x (array:aref %exponential-x (+ i 1)))
+        x
+        (%draw-standard-exponential-slow! src i x))))
+
+;;;
+;;; Distributions
+;;;
+
+(coalton-toplevel
+  (define-type (Normal :t)
+    "A normal (Gaussian) distribution of values of the float type `:t`, made by `normal`."
+    ;; The mean and the standard deviation.
+    (%Normal :t :t))
+
+  (define-type (Exponential :t)
+    "An exponential distribution of values of the float type `:t`, made by `exponential`."
+    ;; The rate.
+    (%Exponential :t))
+
+  (define-class ((Distribution (Normal :t) :t) (Distribution (Exponential :t) :t) => RandomReal :t)
+    "Float types with normal and exponential distributions: `F32` and `F64`.
+
+Values are computed in `F64` and, for `F32`, rounded. The superclasses let the type of a drawn value determine the type of the parameters, as for `UniformRange`."
+    (normal
+     "The normal (Gaussian) distribution with mean `mean` and standard deviation `standard-deviation`. Signal an error unless both are finite and `standard-deviation` is non-negative."
+     (:t * :t -> Normal :t))
+    (exponential
+     "The exponential distribution with rate `rate`, whose mean is $1/\\mathtt{rate}$. Signal an error unless `rate` is positive and finite."
+     (:t -> Exponential :t))))
+
+(cl:defmacro define-random-real (type from-f64)
+  "Define the normal and exponential distributions of the float TYPE. FROM-F64, if not NIL, rounds a standard normal or exponential F64 value to TYPE.
+
+A normal value is mean + sd z for a standard normal z. When sd z overflows, mean/2 + (sd/2) z is computed and doubled instead, which is finite whenever the result is: if (sd/2) z also overflows, |sd z| exceeds twice the largest float, so the result exceeds the largest float too."
+  (cl:let* ((convert (cl:lambda (form) (cl:if from-f64 `(,from-f64 ,form) form)))
+           (half (cl:ecase type (F32 0.5f0) (F64 0.5d0)))
+           (two (cl:ecase type (F32 2f0) (F64 2d0)))
+           (float-zero (cl:ecase type (F32 0f0) (F64 0d0)))
+           (normal-error (cl:format cl:nil "normal requires a finite mean and a finite, non-negative standard deviation for ~A." type))
+           (exponential-error (cl:format cl:nil "exponential requires a positive, finite rate for ~A." type)))
+    `(coalton-toplevel
+       (define-instance (Distribution (Normal ,type) ,type)
+         (inline)
+         (define (draw! src dist)
+           (match dist
+             ((%Normal mean standard-deviation)
+              (let z = ,(cl:funcall convert '(%draw-standard-normal! src)))
+              (let scaled = (* standard-deviation z))
+              (if (math:infinite? scaled)
+                  (* ,two (+ (* ,half mean) (* (* ,half standard-deviation) z)))
+                  (+ mean scaled))))))
+
+       (define-instance (Distribution (Exponential ,type) ,type)
+         (inline)
+         (define (draw! src dist)
+           (match dist
+             ((%Exponential rate)
+              (math:/ ,(cl:funcall convert '(%draw-standard-exponential! src)) rate)))))
+
+       (define-instance (RandomReal ,type)
+         (inline)
+         (define (normal mean standard-deviation)
+           (unless (and (math:finite? mean)
+                        (math:finite? standard-deviation)
+                        (not (< standard-deviation ,float-zero)))
+             (error ,normal-error))
+           (%Normal mean standard-deviation))
+
+         (inline)
+         (define (exponential rate)
+           (unless (and (math:finite? rate) (< ,float-zero rate))
+             (error ,exponential-error))
+           (%Exponential rate))))))
+
+(define-random-real F32 %f64->f32)
+(define-random-real F64 cl:nil)

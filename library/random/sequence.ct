@@ -1,0 +1,35 @@
+;;;; sequence.ct
+;;;;
+;;;; Random elements and permutations of sequences.
+
+(in-package #:coalton/random)
+
+#+coalton-release
+(cl:declaim #.coalton-impl/settings:*coalton-optimize-library*)
+
+(coalton-toplevel
+  (inline)
+  (declare shuffle! ((RandomSource :src) (ram:RandomAccess :seq :t) => :src * :seq -> Void))
+  (define (shuffle! src seq)
+    "Permute the elements of `seq` randomly in place, with every permutation equally likely. This is the Fisher--Yates shuffle. Signal an error if `seq` is not readable and writable."
+    (unless (and (ram:readable? seq) (ram:writable? seq))
+      (error "shuffle! requires a readable and writable sequence."))
+    (let n = (ram:length seq))
+    (when (> n 1)
+      (for ((i (- n 1) (- i 1)))
+        :until (== i 0)
+        (ram:unsafe-rotate! seq i (%cast (%draw-below-u64! src (%cast (+ i 1))))))))
+
+  (inline)
+  (declare draw-element! ((RandomSource :src) (ram:RandomAccess :seq :t) => :src * :seq -> Optional :t))
+  (define (draw-element! src seq)
+    "Draw an element of `seq` uniformly, or return `None` if `seq` is empty. Signal an error if `seq` is not readable."
+    (unless (ram:readable? seq)
+      (error "draw-element! requires a readable sequence."))
+    (let n = (ram:length seq))
+    (if (== n 0)
+        None
+        (Some (ram:unsafe-aref seq (%cast (%draw-below-u64! src (%cast n))))))))
+
+#+sb-package-locks
+(sb-ext:lock-package "COALTON/RANDOM")

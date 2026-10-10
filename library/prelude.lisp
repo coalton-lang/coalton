@@ -277,6 +277,7 @@
    (#:sys #:coalton/system)
    (#:exception #:coalton/exception)
    (#:file #:coalton/file)
+   (#:rand #:coalton/random)
    (#:experimental #:coalton/experimental)
    (#:loops #:coalton/experimental/loops)
    (#:show #:coalton/show)))
