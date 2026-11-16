@@ -140,15 +140,15 @@ If not, returns NIL"
       x
       (subseq x 0 16)))
 
-;;; XXX: Hack to fold inlined `fromInt` and `into` (`unsafe-cast`) forms after
+;;; XXX: Hack to fold inlined `from-int` and `into` (`unsafe-cast`) forms after
 ;;; specialization or inlining. Because `tc:node-integer-literal` lowers to a
-;;; `fromInt` call when its type is still a type variable and primitive
+;;; `from-int` call when its type is still a type variable and primitive
 ;;; conversions are written as opaque `node-lisp` forms rather than compiler
 ;;; intrinsics, we pattern-match the inlined conversion s-expressions here.
 ;;; Replace this once primitive conversions are represented as foldable
 ;;; intrinsics or pure `lisp` forms.
 (defun fold-inlined-integer-conversion-lisp-node (node lisp-var constant-node env)
-  "If NODE is an inlined `fromInt` or `unsafe-cast` (`into`) `node-lisp` form
+  "If NODE is an inlined `from-int` or `unsafe-cast` (`into`) `node-lisp` form
 applied to integer literal CONSTANT-NODE, fold it to a `node-literal`."
   (declare (type node-lisp node)
            (type symbol lisp-var)
@@ -179,7 +179,7 @@ applied to integer literal CONSTANT-NODE, fold it to a `node-literal`."
          (when (ignore-errors (typep val lisp-ty))
            (make-node-literal :type target-ty :value val)))
 
-        ;; (cl:values (cl:mod x modulus)) or (cl:mod x modulus) from unsigned fromInt
+        ;; (cl:values (cl:mod x modulus)) or (cl:mod x modulus) from unsigned from-int
         ((let ((mod-form (if (and (consp form)
                                   (= 2 (length form))
                                   (eq 'cl:values (first form)))
@@ -195,7 +195,7 @@ applied to integer literal CONSTANT-NODE, fold it to a `node-literal`."
                   (when (ignore-errors (typep wrapped lisp-ty))
                     (make-node-literal :type target-ty :value wrapped))))))
 
-        ;; (cl:ldb (cl:byte 1 0) x) from Num Bit fromInt
+        ;; (cl:ldb (cl:byte 1 0) x) from Ring Bit from-int
         ((and (eq target-name 'coalton:Bit)
               (consp form)
               (= 3 (length form))
@@ -204,7 +204,7 @@ applied to integer literal CONSTANT-NODE, fold it to a `node-literal`."
               (eq lisp-var (third form)))
          (make-node-literal :type target-ty :value (ldb (byte 1 0) val)))
 
-        ;; (%handle-Nbit-overflow x) from signed fromInt when in-bounds
+        ;; (%handle-Nbit-overflow x) from signed from-int when in-bounds
         ((and (consp form)
               (= 2 (length form))
               (symbolp (first form))
