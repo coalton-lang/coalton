@@ -179,7 +179,7 @@
                (:module "computable-reals"
                 :serial t
                 :components ((:ct-file "computable-reals")))
-               (:ct-file "realalgebraic")))
+               (:ct-file "real-algebraic")))
 
 (asdf:defsystem "coalton/graphics/raylib"
   :description "Raylib 6.2 desktop backend using CFFI."
@@ -411,7 +411,7 @@
                (:ct-file "dual-tests")
                (:ct-file "hyperdual-tests")
                (:ct-file "quantize-tests")
-               (:ct-file "realalgebraic-tests")
+               (:ct-file "real-algebraic-tests")
                (:file "hashtable-tests")
                (:file "hashmap-tests")
                (:file "iterator-tests")

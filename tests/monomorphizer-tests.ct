@@ -34,7 +34,7 @@
 (coalton-toplevel
   (monomorphize)
   (declare underapplication-c
-           ((List coalton/big-float:Big-Float) -> coalton/big-float:Big-Float))
+           ((List coalton/big-float:BigFloat) -> coalton/big-float:BigFloat))
   (define (underapplication-c xs)
     (match (list:maximum (append xs (map (fn (x) (* x x)) xs)))
       ((Some x) x)
@@ -344,7 +344,7 @@
                      y) x))
       (declare counter (Num :a => :a -> :a))
       (define (counter n)
-        (+ n (fromInt (lisp (-> Integer) () (cl:incf (cl:car (cl:load-time-value (cl:list 0))))))))
+        (+ n (from-int (lisp (-> Integer) () (cl:incf (cl:car (cl:load-time-value (cl:list 0))))))))
       (monomorphize)
       (declare int-count (Integer -> Integer))
       (define (int-count n) (counter n))")
