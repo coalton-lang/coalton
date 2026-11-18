@@ -390,7 +390,7 @@ Coalton has no subtyping and no class inheritance. A 32-bit integer is not a sub
 
 Common Lisp's numeric tower automatically promotes operands across `integer`, `ratio`, and `float` in expressions like `(+ 1 2.5d0 3/4)`.
 
-In Coalton, distinct numeric types do not implicitly convert into one another. The arithmetic operators are generic, but both inputs and the output of `+` or `*` must have the same type. Combining an `Integer` value and an `F64` value requires an explicit conversion. Integer literals are different: as in the Horner example, `1` can be interpreted directly as an `F64` through `fromInt`. Mixed-precision code takes a little more care to write, but you choose where conversions occur.
+In Coalton, distinct numeric types do not implicitly convert into one another. The arithmetic operators are generic, but both inputs and the output of `+` or `*` must have the same type. Combining an `Integer` value and an `F64` value requires an explicit conversion. Integer literals are different: as in the Horner example, `1` can be interpreted directly as an `F64` through `from-int`. Mixed-precision code takes a little more care to write, but you choose where conversions occur.
 
 ### Compiler-guided refactoring
 
