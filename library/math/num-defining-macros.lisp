@@ -218,6 +218,7 @@
            (lisp (:clonable cl:t :flushable ,flushable) (-> ,type) (x)
              (,overflow-handler x)))))
 
+     (define-instance (CommutativeRing ,type))
      (define-instance (Num ,type))
 
      (define-instance (Scale ,type ,type)
@@ -277,6 +278,7 @@
            (lisp (:clonable cl:t :flushable cl:t) (-> ,type) (x)
              (cl:values (cl:mod x ,(cl:expt 2 bits)))))))
 
+     (define-instance (CommutativeRing ,type))
      (define-instance (Num ,type))
 
      (define-instance (Scale ,type ,type)
@@ -359,6 +361,7 @@
                          ,minus-inf
                          ,plus-inf)))))
 
+     (define-instance (CommutativeRing ,type))
      (define-instance (Num ,type))
 
      (define-instance (Scale ,type ,type)
