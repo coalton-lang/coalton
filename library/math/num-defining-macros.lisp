@@ -187,15 +187,16 @@
 (cl:defmacro define-num-checked (type overflow-handler cl:&aux
                                  (flushable (cl:and (cl:eq type 'Integer)
                                                     (cl:eq overflow-handler 'cl:identity))))
-  "Define `Additive`, `AdditiveGroup`, `Multiplicative`, `Semiring`, `Ring`, `Num`, `Scale`, and `Module` instances for TYPE which signal on overflow."
+  "Define numeric operations and their class instances for TYPE, signaling on overflow."
   `(progn
-     (define-instance (Additive ,type)
+     (define-instance (HasAdd ,type)
        (inline)
        (define (+ a b)
          (coalton++:unsafe
            (lisp (:clonable cl:t :flushable ,flushable) (-> ,type) (a b)
-             (,overflow-handler (cl:+ a b)))))
+             (,overflow-handler (cl:+ a b))))))
 
+     (define-instance (Additive ,type)
        (define zero
          (coalton++:unsafe
            (lisp (:clonable cl:t :flushable cl:t) (-> ,type) () 0))))
@@ -213,13 +214,14 @@
            (lisp (:clonable cl:t :flushable ,flushable) (-> ,type) (a)
              (,overflow-handler (cl:- a))))))
 
-     (define-instance (Multiplicative ,type)
+     (define-instance (HasMul ,type)
        (inline)
        (define (* a b)
          (coalton++:unsafe
            (lisp (:clonable cl:t :flushable ,flushable) (-> ,type) (a b)
-             (,overflow-handler (cl:* a b)))))
+             (,overflow-handler (cl:* a b))))))
 
+     (define-instance (Multiplicative ,type)
        (define one
          (coalton++:unsafe
            (lisp (:clonable cl:t :flushable cl:t) (-> ,type) () 1))))
@@ -247,15 +249,16 @@
        (define (conjugate x) x))))
 
 (cl:defmacro define-num-wrapping (type bits)
-  "Define `Additive`, `AdditiveGroup`, `Multiplicative`, `Semiring`, `Ring`, `Num`, `Scale`, and `Module` instances for TYPE which wrap on overflow."
+  "Define numeric operations and their class instances for TYPE, wrapping on overflow."
   `(progn
-     (define-instance (Additive ,type)
+     (define-instance (HasAdd ,type)
        (inline)
        (define (+ a b)
          (coalton++:unsafe
            (lisp (:clonable cl:t :flushable cl:t) (-> ,type) (a b)
-             (cl:values (cl:mod (cl:+ a b) ,(cl:expt 2 bits))))))
+             (cl:values (cl:mod (cl:+ a b) ,(cl:expt 2 bits)))))))
 
+     (define-instance (Additive ,type)
        (define zero
          (coalton++:unsafe
            (lisp (:clonable cl:t :flushable cl:t) (-> ,type) () 0))))
@@ -273,13 +276,14 @@
            (lisp (:clonable cl:t :flushable cl:t) (-> ,type) (a)
              (cl:values (cl:mod (cl:- a) ,(cl:expt 2 bits)))))))
 
-     (define-instance (Multiplicative ,type)
+     (define-instance (HasMul ,type)
        (inline)
        (define (* a b)
          (coalton++:unsafe
            (lisp (:clonable cl:t :flushable cl:t) (-> ,type) (a b)
-             (cl:values (cl:mod (cl:* a b) ,(cl:expt 2 bits))))))
+             (cl:values (cl:mod (cl:* a b) ,(cl:expt 2 bits)))))))
 
+     (define-instance (Multiplicative ,type)
        (define one
          (coalton++:unsafe
            (lisp (:clonable cl:t :flushable cl:t) (-> ,type) () 1))))
@@ -309,7 +313,7 @@
 
 ;;; Float Num instances.
 (cl:defmacro define-num-float (type lisp-type plus-inf minus-inf)
-  "Define `Additive`, `AdditiveGroup`, `Multiplicative`, `Semiring`, `Ring`, `Num`, `Scale`, and `Module` for the float type TYPE."
+  "Define the floating-point numeric operations and their class instances for TYPE."
 
   ;;
   ;; CCL has a tendency to re-enable float traps. The explicit float
@@ -322,15 +326,16 @@
   ;;
 
   `(progn
-     (define-instance (Additive ,type)
+     (define-instance (HasAdd ,type)
        (inline)
        (define (+ a b)
          (coalton++:unsafe
            (lisp (:clonable cl:t :flushable cl:t) (-> ,type) (a b)
              (#+(not ccl) cl:progn
                 #+ccl ff:with-float-traps-masked #+ccl cl:t
-                (cl:+ a b)))))
+                (cl:+ a b))))))
 
+     (define-instance (Additive ,type)
        (define zero
          (coalton++:unsafe
            (lisp (:clonable cl:t :flushable cl:t) (-> ,type) () ,(cl:coerce 0 lisp-type)))))
@@ -352,15 +357,16 @@
                 #+ccl ff:with-float-traps-masked #+ccl cl:t
                 (cl:- a))))))
 
-     (define-instance (Multiplicative ,type)
+     (define-instance (HasMul ,type)
        (inline)
        (define (* a b)
          (coalton++:unsafe
            (lisp (:clonable cl:t :flushable cl:t) (-> ,type) (a b)
              (#+(not ccl) cl:progn
                 #+ccl ff:with-float-traps-masked #+ccl cl:t
-                (cl:* a b)))))
+                (cl:* a b))))))
 
+     (define-instance (Multiplicative ,type)
        (define one
          (coalton++:unsafe
            (lisp (:clonable cl:t :flushable cl:t) (-> ,type) () ,(cl:coerce 1 lisp-type)))))
