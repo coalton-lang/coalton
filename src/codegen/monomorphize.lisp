@@ -13,6 +13,7 @@
   (:import-from
    #:coalton-impl/codegen/transformations
    #:action
+   #:prune-impossible-match-branches
    #:node-free-p
    #:non-escaping-bind-function-p
    #:non-escaping-let-function-names
@@ -243,6 +244,7 @@ recompilation, and also maintains a stack of uncompiled candidates."
               (t
                (util:unreachable)))))
 
+      (setf new-node (prune-impossible-match-branches new-node env))
       ;; Do not apply the callee's type substitutions to the caller's lambda.
       ;; Its private lexical name identifies this candidate on recursive edges.
       (when callbacks
