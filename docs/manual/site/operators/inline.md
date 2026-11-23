@@ -41,6 +41,7 @@ weight: 75
 - **Inlining rules**:
   - For a positional call, the inliner needs a known function body and all positional arguments. In release mode, it can also inline a direct [`&key`](/manual/operators/keyword-tail/) call compiled this way, even when the caller omits keywords.
   - Arguments are bound sequentially left-to-right before the inlined body executes, preserving call-by-value evaluation order.
+  - If a call fixes a GADT index, the compiler can omit impossible match bodies in that copy. A pattern comparison that would run before the mismatching constructor still runs.
   - Recursive functions are unrolled up to `*inliner-max-unroll*` (default `3`) and total inlining depth is bounded by `*inliner-max-depth*` (default `16`).
 
 ## Examples
