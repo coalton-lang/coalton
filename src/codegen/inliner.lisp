@@ -241,6 +241,7 @@ A call-free default cannot in turn expand another keyword template."
                         bindings)))
                (push (substitutions:make-ast-substitution
                       :from var
+                      :renaming-p t
                       :to (ast:make-node-local-variable
                            :type binding-type
                            :value new-var))
