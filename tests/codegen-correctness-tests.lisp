@@ -2184,7 +2184,7 @@ not depend on *PRINT-CASE*."
         (multiple-value-bind (pred bindings)
             (coalton-impl/codegen/codegen-pattern:codegen-pattern
              pat 'scrutinee box-int-ty env)
-          (is (equal `(and (typep scrutinee ',classname) t) pred))
+          (is (equal `(typep scrutinee ',classname) pred))
           (is (equal `((x (,expected-reader scrutinee))) bindings))))
 
       ;; Compile instances, pattern matches, struct readers, exception handlers,
