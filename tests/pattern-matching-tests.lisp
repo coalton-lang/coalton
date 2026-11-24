@@ -467,7 +467,7 @@
             (define (missing _box) (type-of (match _box ((Hide x) (project x)))))")
           (is nil "A predicate on a freshly opened field escaped in the reflected result."))
       (tc:tc-error (c)
-        (is (string= "Untouchable existential type escapes GADT pattern scope" (source:message c)))))))
+        (is (string= "Unsatisfied constraint on existential type" (source:message c)))))))
 
 (deftest reflection-distinguishes-outer-and-inner-existentials ()
   (dolist (given '("" "Into :h String => "))
@@ -503,7 +503,7 @@
                   (k (fn (_tag _outer) (type-of (match _box ((Hide fresh) (into fresh)))))))))")
             (is nil "A predicate on a new opening escaped the reflected operand."))
         (tc:tc-error (c)
-          (is (string= "Untouchable existential type escapes GADT pattern scope" (source:message c))))))))
+          (is (string= "Unsatisfied constraint on existential type" (source:message c))))))))
 
 (deftest reflection-discharges-ordinary-and-deferred-predicates-alike ()
   (with-codegen-test-environment
@@ -3653,11 +3653,48 @@
                       ((FlagTag) (match item ((Flag b) b) ((AnyItem b) (not b))))
                       ((CountTag) (match item ((AnyItem n) (1+ n))))))" items))))
 
-(deftest gadt-unsupported-constructor-constraint-diagnostic ()
-  (let ((diagnostic (collect-compiler-error
-                     "(package gadt-constraint-test (import coalton-prelude))
-                      (define-type (Box :a) (declare Pack (Eq :a => :a -> Box :a)))")))
-    (is (and diagnostic (search "typeclass constraints on constructor signatures are not supported" diagnostic)))))
+(deftest gadt-constructor-constraint-diagnostics ()
+  (dolist (case
+            '(("Enum constructors cannot have typeclass constraints."
+               "(package gadt-enum-constraint-test (import coalton-prelude))
+                (repr :enum)
+                (define-type (EqWitness :a) (declare HasEq (Eq :a => EqWitness :a)))")
+              ("constructors of repr :transparent types cannot have typeclass constraints"
+               "(package gadt-transparent-constraint-test (import coalton-prelude))
+                (repr :transparent)
+                (define-type (Box :a) (declare Pack (Eq :a => :a -> Box :a)))")
+              ("constructors of repr :native types cannot have typeclass constraints"
+               "(package gadt-native-constraint-test (import coalton-prelude))
+                (repr :native cl:t)
+                (define-type (Box :a) (declare Pack (Eq :a => :a -> Box :a)))")
+              ("ambiguous"
+               "(package gadt-ambiguous-constraint-test (import coalton-prelude))
+                (define-type (Box :b) (declare Pack (Eq :a => Box :b)))")
+              ("Cyclic type and class definitions"
+               "(package gadt-cyclic-type-class-test (import coalton-prelude))
+                (define-class (Cyc :a) (cyc-wrap (:a -> CycBox)))
+                (define-type CycBox (declare PackCyc (Cyc :a => :a -> CycBox)))")
+              ("type CYCTYPE and class CYCCLASS cannot be defined in a cycle"
+               "(package gadt-cyclic-pruned-test (import coalton-prelude))
+                (define-type (MutualA :a) (MkMutualA (MutualB :a) CycType))
+                (define-type (MutualB :a) (MkMutualB (MutualA :a)))
+                (define-type UnrelatedType (declare MkUnrelated (CycClass :a => :a -> UnrelatedType)))
+                (define-class (InnocentClass :a) (innocent-m (:a -> CycType)))
+                (define-type CycType (declare MkCyc (CycClass :a => :a -> CycType)))
+                (define-class (CycClass :a) (cyc-m (:a -> CycType)))")
+              ("type TYPEA and class CLSA cannot be defined in a cycle"
+               "(package gadt-disjoint-cycles-test (import coalton-prelude))
+                (define-type TypeA (declare MkTypeA (ClsA :a => :a -> TypeA)))
+                (define-class (ClsB :a) (cls-b-m (:a -> TypeB)))
+                (define-type TypeB (declare MkTypeB (ClsB :a => :a -> TypeB)))
+                (define-class (ClsA :a) (cls-a-m (:a -> TypeA)))")
+              ("Duplicate method definition"
+               "(package gadt-dup-method-waves-test (import coalton-prelude))
+                (define-class (FirstClass :a) (dup-m (:a -> Integer)))
+                (define-type MiddleBox (declare MkMiddle (FirstClass :a => :a -> MiddleBox)))
+                (define-class (SecondClass :a) (dup-m (:a -> MiddleBox)))")))
+    (let ((diagnostic (collect-compiler-error (second case))))
+      (is (and diagnostic (search (first case) diagnostic))))))
 
 (deftest tuple-syntax-in-gadt-constructors ()
   (with-codegen-test-environment

@@ -341,6 +341,8 @@ Supports multiple coordinated entrypoints per function:
       (return-from instantiated-constructor-field-types (values nil nil)))
     (let* ((fresh-qual (tc:fresh-inst scheme))
            (ctor-ty (tc:qualified-ty-type fresh-qual)))
+      (when (tc:qualified-ty-predicates fresh-qual)
+        (return-from instantiated-constructor-field-types (values nil nil)))
       (handler-case
           (if (tc:function-type-p ctor-ty)
               (let ((subs (tc:match (tc:function-return-type ctor-ty) target-type)))
@@ -377,11 +379,11 @@ Supports multiple coordinated entrypoints per function:
       (return-from eligible-product-type-info (values nil nil nil)))
     (let* ((ctor-name (first (tc:type-entry-constructors entry)))
            (ctor (and ctor-name (tc:lookup-constructor env ctor-name :no-error t))))
-      (unless (and ctor (plusp (tc:constructor-entry-arity ctor)))
+      (unless (and ctor (plusp (tc:constructor-physical-arity ctor env)))
         (return-from eligible-product-type-info (values nil nil nil)))
       (multiple-value-bind (field-types ok?)
           (instantiated-constructor-field-types ctor-name ty env)
-        (if (and ok? (= (length field-types) (tc:constructor-entry-arity ctor)))
+        (if (and ok? (= (length field-types) (tc:constructor-physical-arity ctor env)))
             (values ctor-name tcon-name field-types)
             (values nil nil nil))))))
 
