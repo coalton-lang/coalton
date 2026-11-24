@@ -604,11 +604,12 @@ error: Type mismatch
 
 --------------------------------------------------------------------------------
 
-error: Untouchable existential type escapes GADT pattern scope
+error: Existential type escapes GADT pattern scope
   --> test:7:0
    |
  7 |   (define (t-dtg30-bad (T30-Hidden x))
    |  _^
+   | |                      -------------- existential type '<existential :A>' introduced by T30-HIDDEN here
  8 | |   x)
    | |____^ Existential type '<existential :A>' escapes through result type '<existential :A>'
 
@@ -627,11 +628,12 @@ error: Untouchable existential type escapes GADT pattern scope
 
 --------------------------------------------------------------------------------
 
-error: Untouchable existential type escapes GADT pattern scope
+error: Existential type escapes GADT pattern scope
   --> test:7:0
    |
  7 |   (define (t-dtg31-bad (T31-Hidden x))
    |  _^
+   | |                      -------------- existential type '<existential :A>' introduced by T31-HIDDEN here
  8 | |   (Some x))
    | |___________^ Existential type '<existential :A>' escapes through result type 'Optional <existential :A>'
 
@@ -650,11 +652,12 @@ error: Untouchable existential type escapes GADT pattern scope
 
 --------------------------------------------------------------------------------
 
-error: Untouchable existential type escapes GADT pattern scope
+error: Existential type escapes GADT pattern scope
   --> test:7:0
    |
  7 |   (define (t-dtg32-bad (T32-Hidden x))
    |  _^
+   | |                      -------------- existential type '<existential :A>' introduced by T32-HIDDEN here
  8 | |   (fn () x))
    | |____________^ Existential type '<existential :A>' escapes through result type 'Void -> <existential :A>'
 
@@ -1233,11 +1236,12 @@ error: Non-exhaustive match
 
 --------------------------------------------------------------------------------
 
-error: Untouchable existential type escapes GADT pattern scope
+error: Existential type escapes GADT pattern scope
   --> test:10:0
     |
  10 |   (define (t-dtg62-bad (T62-Hidden r))
     |  _^
+    | |                      -------------- existential type '<existential :A>' introduced by T62-HIDDEN here
  11 | |   (.payload r))
     | |_______________^ Existential type '<existential :A>' escapes through result type '<existential :A>'
 
@@ -1259,13 +1263,13 @@ error: Untouchable existential type escapes GADT pattern scope
 
 --------------------------------------------------------------------------------
 
-error: Untouchable existential type escapes GADT pattern scope
-  --> test:10:0
+error: Unresolved field accessor on existential type
+  --> test:11:3
     |
- 10 |   (define (t-dtg63-bad (T63-Hidden x))
-    |  _^
- 11 | |   (.label x))
-    | |_____________^ Existential type '<existential :A>' escapes through unresolved field accessor on '<existential :A>'
+ 10 |  (define (t-dtg63-bad (T63-Hidden x))
+    |                       -------------- existential type '<existential :A>' introduced by T63-HIDDEN here
+ 11 |    (.label x))
+    |     ^^^^^^ Cannot resolve field 'LABEL' on existential type '<existential :A>'
 
 ================================================================================
 64 GADT Existential Predicate Without Instance Is Rejected
@@ -1285,13 +1289,13 @@ error: Untouchable existential type escapes GADT pattern scope
 
 --------------------------------------------------------------------------------
 
-error: Untouchable existential type escapes GADT pattern scope
-  --> test:10:0
+error: Unsatisfied constraint on existential type
+  --> test:11:3
     |
- 10 |   (define (t-dtg64-bad (T64-Hidden x))
-    |  _^
- 11 | |   (t-dtg64-describe x))
-    | |_______________________^ Existential type '<existential :A>' escapes through unsolved predicate 'T-dtg64-Describe <existential :A>'
+ 10 |  (define (t-dtg64-bad (T64-Hidden x))
+    |                       -------------- existential type '<existential :A>' introduced by T64-HIDDEN here
+ 11 |    (t-dtg64-describe x))
+    |     ^^^^^^^^^^^^^^^^ Cannot satisfy 'T-dtg64-Describe <existential :A>'; constructor T64-HIDDEN does not provide it
 
 ================================================================================
 65 GADT Existential Instance Context Is Still Required
@@ -1317,13 +1321,13 @@ error: Untouchable existential type escapes GADT pattern scope
 
 --------------------------------------------------------------------------------
 
-error: Untouchable existential type escapes GADT pattern scope
-  --> test:16:0
+error: Unsatisfied constraint on existential type
+  --> test:17:3
     |
- 16 |   (define (t-dtg65-bad (T65-Hidden x))
-    |  _^
- 17 | |   (t-dtg65-describe x))
-    | |_______________________^ Existential type '<existential :A>' escapes through unsolved predicate 'T-dtg65-Describe <existential :A>'
+ 16 |  (define (t-dtg65-bad (T65-Hidden x))
+    |                       -------------- existential type '<existential :A>' introduced by T65-HIDDEN here
+ 17 |    (t-dtg65-describe x))
+    |     ^^^^^^^^^^^^^^^^ Cannot satisfy 'T-dtg65-Describe <existential :A>'; constructor T65-HIDDEN does not provide it
 
 ================================================================================
 66 GADT Instance Context On Outer Type Must Be Declared
@@ -1403,11 +1407,12 @@ error: Invalid accessor
 
 --------------------------------------------------------------------------------
 
-error: Untouchable existential type escapes GADT pattern scope
+error: Existential type escapes GADT pattern scope
   --> test:13:0
     |
  13 |   (define (t-dtg69-bad (T69-Box r))
     |  _^
+    | |                      ----------- existential type '<existential :A>' introduced by T69-BOX here
  14 | |   (.payload (.nested r)))
     | |_________________________^ Existential type '<existential :A>' escapes through result type '<existential :A>'
 
@@ -1713,3 +1718,101 @@ error: Declared type is too general
     |
  15 |  (define (t-dtg82 (Box82 (T82-Int)) (Refl82)) 1)
     |           ^^^^^^^ Declared type forall :T :U. Box82 :T * Same82 :U (T-dtg82 Integer) -> Integer is more general than inferred type forall :A :U1. Box82 (T-dtg82 :A) * Same82 :U1 (T-dtg82 Integer) -> Integer.
+
+================================================================================
+83 Constrained GADT Constructor Producer Missing Constraint
+================================================================================
+
+(package coalton-unit-tests/gadt-constrained-1
+  (import coalton-prelude))
+
+(define-type SomeEqPair83
+  (declare PackEqPair83 (Eq :a => :a * :a -> SomeEqPair83)))
+
+(declare bad-pack83 (:a * :a -> SomeEqPair83))
+(define (bad-pack83 x y)
+  (PackEqPair83 x y))
+
+--------------------------------------------------------------------------------
+
+error: Explicit type is missing inferred predicate
+  --> test:8:9
+   |
+ 8 |  (define (bad-pack83 x y)
+   |           ^^^^^^^^^^ Declared type :A * :A -> SomeEqPair83 is missing inferred predicate Eq :A
+
+================================================================================
+84 Constrained GADT Constructor Unconstrained Sibling Arm
+================================================================================
+
+(package coalton-unit-tests/gadt-constrained-2
+  (import coalton-prelude))
+
+(define-type (MaybeEq84 :a)
+  (declare YesEq84 (Eq :a => MaybeEq84 :a))
+  (declare NoEq84 (MaybeEq84 :a)))
+
+(declare bad-compare84 (MaybeEq84 :a * :a * :a -> Boolean))
+(define (bad-compare84 w x y)
+  (match w
+    ((YesEq84) (== x y))
+    ((NoEq84) (== x y))))
+
+--------------------------------------------------------------------------------
+
+error: Explicit type is missing inferred predicate
+  --> test:9:9
+   |
+ 9 |  (define (bad-compare84 w x y)
+   |           ^^^^^^^^^^^^^ Declared type MaybeEq84 :A * :A * :A -> Boolean is missing inferred predicate Eq :A
+
+================================================================================
+85 Constrained GADT Constructor Independent Existential Packages
+================================================================================
+
+(package coalton-unit-tests/gadt-constrained-3
+  (import coalton-prelude))
+
+(define-type SomeEqPair85
+  (declare PackEqPair85 (Eq :a => :a * :a -> SomeEqPair85)))
+
+(declare bad-cross85 (SomeEqPair85 * SomeEqPair85 -> Boolean))
+(define (bad-cross85 p q)
+  (match (Tuple p q)
+    ((Tuple (PackEqPair85 x _) (PackEqPair85 y _))
+     (== x y))))
+
+--------------------------------------------------------------------------------
+
+error: Type mismatch
+  --> test:11:11
+    |
+ 11 |       (== x y))))
+    |             ^ Expected type '<existential :A>' but got '<existential :A1>'
+
+================================================================================
+86 Unconstrained Existential Constructor Missing Required Constraint In Match
+================================================================================
+
+(package coalton-unit-tests/gadt-constrained-4
+  (import coalton-prelude))
+
+(define-type ShowBox86
+  (declare ShowBox86 (:a -> ShowBox86)))
+
+(declare bad-eq86 (ShowBox86 -> Boolean))
+(define (bad-eq86 box)
+  (match box
+    ((ShowBox86 a)
+     (== a a))))
+
+--------------------------------------------------------------------------------
+
+error: Unsatisfied constraint on existential type
+  --> test:11:6
+    |
+ 10 |      ((ShowBox86 a)
+    |       ------------- existential type '<existential :A>' introduced by SHOWBOX86 here
+ 11 |       (== a a))))
+    |        ^^ Cannot satisfy 'Eq <existential :A>'; constructor SHOWBOX86 does not provide it
+

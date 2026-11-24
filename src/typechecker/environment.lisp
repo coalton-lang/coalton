@@ -247,6 +247,7 @@
    #:set-function-source-parameter-names    ; FUNCTION
    #:unset-function-source-parameter-names  ; FUNCTION
    #:constructor-arguments                  ; FUNCTION
+   #:constructor-physical-arity             ; FUNCTION
    #:add-instance                           ; FUNCTION
    #:set-method-inline                      ; FUNCTION
    #:lookup-method-inline                   ; FUNCTION
@@ -276,8 +277,12 @@
    #:choice-comparison-dependencies         ; FUNCTION
    #:ready-alias-variables                  ; FUNCTION
    #:ready-dependency-variables             ; FUNCTION
+   #:enclosing-variable-representatives     ; FUNCTION
    #:pattern-input-scope                    ; FUNCTION
    #:improve-instance-parameters            ; FUNCTION
+   #:context-has-fundeps-p                  ; FUNCTION
+   #:distinct-superclass-predicates         ; FUNCTION
+   #:possible-suppliers                     ; FUNCTION
    #:solve-fundeps                          ; FUNCTION
    #:synchronize-type-variable-counter      ; FUNCTION
    ))
@@ -2342,6 +2347,18 @@ predicate containing inference variables through such an instance."
            (values ty-list &optional))
   (function-type-arguments (lookup-value-type env name)))
 
+(defun constructor-physical-arity (ctor env)
+  "Return the physical runtime arity (dictionary fields plus visible fields) of CTOR."
+  (declare (type (or symbol constructor-entry) ctor)
+           (type environment env)
+           (values alexandria:non-negative-fixnum &optional))
+  (let* ((entry (etypecase ctor
+                  (constructor-entry ctor)
+                  (symbol (lookup-constructor env ctor))))
+         (scheme (lookup-value-type env (constructor-entry-name entry))))
+    (+ (length (qualified-ty-predicates (ty-scheme-type scheme)))
+       (constructor-entry-arity entry))))
+
 (defun instance-signature= (left right)
   "Compare the ordered dictionary ABI, including variables shared with the head."
   (let ((left-preds (instance-dictionary-signature left))
@@ -3871,8 +3888,8 @@ materialized AVAILABLE fields and comparison EQUATIONS, never hypothetical suppl
     (cons bound (enclosing-variable-representatives before watermark parent))))
 
 (defun scoped-fundep-substitutions (env preds givens subs watermark
-                                    &key private-parameters fixed-variables scope-watermark protected-inputs possible-fields
-                                      pattern-scope facts-only select-aliases on-parameters)
+                                    &key private-parameters fixed-variables hidden-variables scope-watermark protected-inputs
+                                      possible-fields pattern-scope facts-only select-aliases on-parameters)
   "Improve fresh variables in PREDS without specializing the enclosing scope.
 A private instance parameter may name a dictionary's hidden field; a reflected type may not.
 FACTS-ONLY compares the heads and inherited FDs without selecting instances.
@@ -3929,7 +3946,10 @@ The second value lists frozen operand variables opened only for hypothetical sup
                                   (not (member v fixed-variables :test #'ty=)))
                          :collect s))))
            (untouchables (apply-substitution freeze fixed))
-           (visible (unless private-parameters (union-tys vars (type-variables givens))))
+           (visible (unless private-parameters
+                      (set-difference (union-tys vars (type-variables givens))
+                                      hidden-variables
+                                      :test #'ty=)))
            (select (scoped-alias-selector select-aliases local names visible))
            (parameters nil)
            (improved (cond
@@ -3951,7 +3971,8 @@ The second value lists frozen operand variables opened only for hypothetical sup
                                                    :on-parameters (when on-parameters
                                                                     (lambda (ps) (setf parameters (revappend ps parameters)))))))))
            (hidden (unless private-parameters
-                     (set-difference field-vars visible :test #'ty=)))
+                     (union-tys hidden-variables
+                                (set-difference field-vars visible :test #'ty=))))
            (aliases (when (and equations hidden)
                       (loop :for v :in visible
                             :for local-type := (apply-substitution names (apply-substitution equations (apply-substitution freeze v)))
@@ -4036,7 +4057,8 @@ The second value lists frozen operand variables opened only for hypothetical sup
                (let ((cases (cons ty others)))
                  (or (cdr (assoc cases holes :test (lambda (xs ys) (every #'ty= xs ys))))
                      (let ((name (or (find-if (lambda (v)
-                                                (and (not (tyvar-allow-result-p v))
+                                                (and (not (tyvar-rigid-p v))
+                                                     (not (tyvar-allow-result-p v))
                                                      (ty= ty (apply-substitution trial v))
                                                      (every #'ty= others (images v))))
                                               vars)
@@ -4149,13 +4171,26 @@ without reaching a fixed point within +FUNDEP-MAX-DEPTH+ rounds."
                (if (not (instance-index-nonlinear-head-p index))
                    (values subs nil)
                    (let ((pred (apply-substitution subs pred)))
-                     (improve-predicate-from-instance-head
-                      env
-                      pred
-                      subs
-                      :instances (indexed-instance-candidates-for-unification
-                                  index
-                                  pred)))))
+                     (multiple-value-bind (improved-subs improvedp)
+                         (improve-predicate-from-instance-head
+                          env
+                          pred
+                          subs
+                          :instances (indexed-instance-candidates-for-unification
+                                      index
+                                      pred))
+                       (if (or improvedp (null given-equations))
+                           (values improved-subs improvedp)
+                           (let ((rewritten (apply-substitution given-equations pred)))
+                             (if (type-predicate= pred rewritten)
+                                 (values subs nil)
+                                 (improve-predicate-from-instance-head
+                                  env
+                                  rewritten
+                                  subs
+                                  :instances (indexed-instance-candidates-for-unification
+                                              index
+                                              rewritten)))))))))
              (instance-improvementp (preds)
                "Can any predicate be improved from a non-linear instance head?"
                (loop :for pred :in preds
@@ -4253,10 +4288,17 @@ without reaching a fixed point within +FUNDEP-MAX-DEPTH+ rounds."
                    (loop :with applied-inputs := (append available (apply-substitution new-subs input-preds))
                          :with fixed-vars := (type-variables applied-inputs)
                          :with height-cache := (make-hash-table :test #'eq)
-                         :with max-given-height := (loop :for p :in applied-inputs
-                                                         :maximize (predicate-height p height-cache))
+                         :with max-given-height
+                           := (loop :for p :in (if given-equations
+                                                   (append applied-inputs
+                                                           (apply-substitution given-equations applied-inputs))
+                                                   applied-inputs)
+                                    :maximize (predicate-height p height-cache))
                          :for pred :in preds
                          :for applied-pred := (apply-substitution new-subs pred)
+                         :for rewritten-pred := (and given-equations
+                                                     (let ((rw (apply-substitution given-equations applied-pred)))
+                                                       (and (not (type-predicate= applied-pred rw)) rw)))
                          :for trial-root := (trial-root-p pred)
                          :for supplied := (unless trial-root
                                             (some (lambda (p) (given-predicate= applied-pred p given-equations)) available))
@@ -4282,8 +4324,17 @@ without reaching a fixed point within +FUNDEP-MAX-DEPTH+ rounds."
                          ;; are examined in the next round, so every round
                          ;; reduces each predicate that an instance matches
                          ;; and rounds measure the depth of the reductions.
+                         :for effective-pred := applied-pred
                          :for instance := (unless (or supplied suppliers)
-                                            (lookup-class-instance-in-list pred instance-candidates :no-error t))
+                                            (or (lookup-class-instance-in-list pred instance-candidates :no-error t)
+                                                (when rewritten-pred
+                                                  (let ((inst (lookup-class-instance-in-list
+                                                               rewritten-pred
+                                                               (indexed-instance-candidates-for-match index rewritten-pred)
+                                                               :no-error t)))
+                                                    (when inst
+                                                      (setf effective-pred rewritten-pred)
+                                                      inst)))))
                          :for substituted-history
                            := (when (and instance
                                          (find instance history :key #'car :test #'eq))
@@ -4294,7 +4345,7 @@ without reaching a fixed point within +FUNDEP-MAX-DEPTH+ rounds."
                                                 (instance-recursion-blocked-p
                                                  env
                                                  instance
-                                                 applied-pred
+                                                 effective-pred
                                                  substituted-history
                                                  fixed-vars
                                                  max-given-height
@@ -4320,8 +4371,8 @@ without reaching a fixed point within +FUNDEP-MAX-DEPTH+ rounds."
                                   (setf preds-generated t)))
 
                          :when (and instance (not blocked-p))
-                           :do (let ((next-history (acons instance applied-pred history))
-                                     (parameters (instantiate-instance-context instance applied-pred)))
+                           :do (let ((next-history (acons instance effective-pred history))
+                                     (parameters (instantiate-instance-context instance effective-pred)))
                                  (when (and on-parameters parameters (not fallback-trial)) (funcall on-parameters parameters))
                                  (dolist (parameter parameters)
                                    (let ((child (make-ty-predicate :class (ty-predicate-class parameter)
@@ -4335,11 +4386,17 @@ without reaching a fixed point within +FUNDEP-MAX-DEPTH+ rounds."
                          :when (and (not supplied) (not suppliers) (or (not instance) blocked-p))
                            :do (multiple-value-bind (improved-subs improvedp)
                                    (improve-predicate-with-index pred new-subs index)
+                                 (when (and (not improvedp) rewritten-pred)
+                                   (multiple-value-setq (improved-subs improvedp)
+                                     (improve-predicate-with-index rewritten-pred new-subs index)))
                                  (when improvedp
                                    (setf new-subs improved-subs)
                                    (return)))
                                (when (ty-class-fundeps class)
-                                 (setf new-subs (generate-fundep-subs% env applied-pred new-subs))))
+                                 (let ((before new-subs))
+                                   (setf new-subs (generate-fundep-subs% env applied-pred new-subs))
+                                   (when (and rewritten-pred (eq new-subs before))
+                                     (setf new-subs (generate-fundep-subs% env rewritten-pred new-subs))))))
                    (dolist (field table-fields)
                      (setf new-subs (improve-field field new-subs)))
                    (when (and pending (not fallback-trial) (not preds-generated) (equalp new-subs subs))
