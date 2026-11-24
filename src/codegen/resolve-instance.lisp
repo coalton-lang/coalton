@@ -2,6 +2,9 @@
   (:use
    #:cl
    #:coalton-impl/codegen/ast)
+  (:import-from
+   #:coalton-impl/codegen/transformations
+   #:pred-type)
   (:local-nicknames
    (#:util #:coalton-impl/util)
    (#:tc #:coalton-impl/typechecker))
@@ -31,22 +34,6 @@
 
 (deftype pred-context ()
   '(satisfies pred-context-p))
-
-(defun pred-type (pred env)
-  "Returns a type represention of PRED"
-  (declare (type tc:ty-predicate pred)
-           (values tc:ty tc::ksubstitution-list &optional))
-  (let* ((class-entry (tc:lookup-class env (tc:ty-predicate-class pred)))
-         (pred-kind tc:+kstar+))
-
-    (loop :for type :in (reverse (tc:ty-predicate-types pred)) :do
-      (setf pred-kind (tc:make-kfun :from (tc:kind-of type) :to pred-kind)))
-
-    (tc:apply-type-argument-list
-     (tc:make-tycon
-      :name (tc:ty-class-codegen-sym class-entry)
-      :kind pred-kind)
-     (tc:ty-predicate-types pred))))
 
 (defvar *static-dict-resolvers* nil
   "Symbols naming additional static dictionary resolvers.")
@@ -83,7 +70,10 @@
            (values node &optional))
 
   ;; Lookup the predicate as a static instance
-  (let* ((context-preds (when (null *static-dict-resolution-stack*)
+  (let* ((equations (tc:given-evidence-equations env (mapcar #'car context)))
+         (rewritten (and equations (tc:apply-substitution equations pred)))
+         (rewritten-p (and rewritten (not (tc:type-predicate= pred rewritten))))
+         (context-preds (when (null *static-dict-resolution-stack*)
                           (loop :for (ctx-pred . nil) :in context
                                 :append (tc:superclass-closure env ctx-pred))))
          (fixed-vars (if *static-dict-resolution-stack*
@@ -91,50 +81,80 @@
                          (tc:type-variables (cons pred context-preds))))
          (max-given-height (if *static-dict-resolution-stack*
                                *static-dict-max-given-height*
-                               (loop :for p :in (cons pred context-preds)
+                               (loop :for p :in (if equations
+                                                    (append (cons pred context-preds)
+                                                            (tc:apply-substitution equations (cons pred context-preds)))
+                                                    (cons pred context-preds))
                                      :maximize (tc:predicate-height p))))
          (*static-dict-fixed-vars* fixed-vars)
          (*static-dict-max-given-height* max-given-height)
-         (instance (tc:lookup-class-instance env pred :no-error t)))
-    (cond
-      ((and instance
-            (not (tc:instance-recursion-blocked-p
-                  env instance pred *static-dict-resolution-stack* fixed-vars max-given-height)))
-       ;; The provider fixes the parameters; the caller supplies evidence.
-       (let* ((*static-dict-resolution-stack* (acons instance pred *static-dict-resolution-stack*))
-              (watermark tc:*next-variable-id*)
-              (constraints (tc:instantiate-instance-context instance pred))
-              (parameters (tc:improve-instance-parameters env constraints (mapcar #'car context) watermark)))
-         (if (null parameters)
-             (make-node-global-variable
-              :type (pred-type pred env)
-              :value (tc:ty-class-instance-codegen-sym instance))
+         (effective-pred pred)
+         (instance
+           (or (tc:lookup-class-instance env pred :no-error t)
+               (when rewritten-p
+                 (let ((inst (tc:lookup-class-instance env rewritten :no-error t)))
+                   (when inst
+                     (setf effective-pred rewritten)
+                     inst))))))
+    (flet ((coerce-dict (node)
+             (if (eq effective-pred pred)
+                 node
+                 (let ((sym (gensym "EQ-DICT-"))
+                       (target-type (pred-type pred env)))
+                   (make-node-let
+                    :type target-type
+                    :bindings (list (cons sym node))
+                    :subexpr (make-node-lisp
+                              :type target-type
+                              :vars (list (cons sym sym))
+                              :form (list sym)))))))
+      (cond
+        ((and instance
+              (not (tc:instance-recursion-blocked-p
+                    env instance effective-pred *static-dict-resolution-stack* fixed-vars max-given-height)))
+         ;; The provider fixes the parameters; the caller supplies evidence.
+         (let* ((*static-dict-resolution-stack* (acons instance effective-pred *static-dict-resolution-stack*))
+                (watermark tc:*next-variable-id*)
+                (constraints (tc:instantiate-instance-context instance effective-pred))
+                (parameters (tc:improve-instance-parameters env constraints (mapcar #'car context) watermark))
+                (eff-type (pred-type effective-pred env)))
+           (coerce-dict
+            (if (null parameters)
+                (make-node-global-variable
+                 :type eff-type
+                 :value (tc:ty-class-instance-codegen-sym instance))
 
-             (make-node-application
-              :type (pred-type pred env)
-              :properties '()
-              :rator (make-node-global-variable
-                      :type (tc:make-function-type*
-                             (mapcar (lambda (p) (pred-type p env)) parameters)
-                             (pred-type pred env))
-                      :value (tc:ty-class-instance-codegen-sym instance))
-              :rands (mapcar (lambda (p) (resolve-dict p context env)) parameters)))))
-      (t
-       ;; No explicit instance matched. Give compiler-registered resolvers a
-       ;; chance to synthesize a dictionary for internal type shapes, then
-       ;; fall back to the ordinary instance lookup to signal the usual error.
-       (multiple-value-bind (dict foundp)
-           (resolve-extra-static-dict pred context env)
-         (cond
-           (foundp
-            dict)
-           (t
-            (if (tc:lookup-class-instances
-                 env
-                 (tc:ty-predicate-class pred)
-                 :no-error t)
-                (error "Unknown instance for predicate ~S" pred)
-                (error "Undefined key ~a" (tc:ty-predicate-class pred))))))))))
+                (make-node-application
+                 :type eff-type
+                 :properties '()
+                 :rator (make-node-global-variable
+                         :type (tc:make-function-type*
+                                (mapcar (lambda (p) (pred-type p env)) parameters)
+                                eff-type)
+                         :value (tc:ty-class-instance-codegen-sym instance))
+                 :rands (mapcar (lambda (p) (resolve-dict p context env)) parameters))))))
+        (t
+         ;; No explicit instance matched. Give compiler-registered resolvers a
+         ;; chance to synthesize a dictionary for internal type shapes, then
+         ;; fall back to the ordinary instance lookup to signal the usual error.
+         (multiple-value-bind (dict foundp)
+             (resolve-extra-static-dict pred context env)
+           (when (and (not foundp) rewritten-p)
+             (multiple-value-setq (dict foundp)
+               (resolve-extra-static-dict rewritten context env))
+             (when foundp
+               (setf effective-pred rewritten
+                     dict (coerce-dict dict))))
+           (cond
+             (foundp
+              dict)
+             (t
+              (if (tc:lookup-class-instances
+                   env
+                   (tc:ty-predicate-class pred)
+                   :no-error t)
+                  (error "Unknown instance for predicate ~S" pred)
+                  (error "Undefined key ~a" (tc:ty-predicate-class pred)))))))))))
 
 
 (defun superclass-accessors (pred ctx-pred env equations)

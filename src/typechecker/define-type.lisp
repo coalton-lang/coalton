@@ -551,12 +551,11 @@ different from the one in which the declarations were compiled."
   (let ((old-type (tc:lookup-type env (type-definition-name type) :no-error t)))
     (when old-type
       (loop :for constructor :in (tc:type-entry-constructors old-type)
-            :for ctor-entry := (tc:lookup-constructor env constructor)
             :unless (find constructor (type-definition-constructors type) :key #'tc:constructor-entry-name)
               :do (setf env (tc:unset-constructor env constructor))
                   (setf env (tc:unset-value-type env constructor))
                   (setf env (tc:unset-name env constructor))
-                  (when (plusp (tc:constructor-entry-arity ctor-entry))
+                  (when (tc:lookup-function env constructor :no-error t)
                     (setf env (tc:unset-function env constructor))))))
 
   (cond ((typep parsed-type 'parser:toplevel-define-type-alias)
@@ -660,22 +659,21 @@ different from the one in which the declarations were compiled."
                       :docstring nil
                       :location (source:location parsed-type))))
 
-          ;; If the constructor takes parameters then
-          ;; add it to the function environment
-          (cond ((not (= (tc:constructor-entry-arity ctor) 0))
-                 (setf env
-                       (tc:set-function
-                        env
-                        ctor-name
-                        (tc:make-function-env-entry
-                         :name ctor-name
-                         :arity (tc:constructor-entry-arity ctor)
-                         :inline-p nil))))
-                ((tc:lookup-function env ctor-name :no-error t)
-                 ;; If the constructor does not take
-                 ;; parameters then remove it from the
-                 ;; function environment
-                 (setf env (tc:unset-function env ctor-name)))))
+          ;; If the constructor takes runtime parameters (visible fields
+          ;; or hidden class dictionaries) then add it to the function
+          ;; environment with its physical arity.
+          (let ((physical-arity (tc:constructor-physical-arity ctor env)))
+            (cond ((not (zerop physical-arity))
+                   (setf env
+                         (tc:set-function
+                          env
+                          ctor-name
+                          (tc:make-function-env-entry
+                           :name ctor-name
+                           :arity physical-arity
+                           :inline-p nil))))
+                  ((tc:lookup-function env ctor-name :no-error t)
+                   (setf env (tc:unset-function env ctor-name))))))
 
   env)
 
@@ -742,9 +740,6 @@ signaled with the expectation that they may be ignored."
       (tc-error "Malformed GADT constructor"
                 (tc-note signature
                          "use positional fields, or the bare result type for a nullary constructor")))
-    (when (tc:qualified-ty-predicates qual-ty)
-      (tc-error "Malformed GADT constructor"
-                (tc-note signature "typeclass constraints on constructor signatures are not supported")))
     scheme))
 
 (defun infer-define-type-scc-kinds (types env)
@@ -932,14 +927,18 @@ signaled with the expectation that they may be ignored."
                                 tvars))))
                       (tc:quantify-using-tvar-order tvars (tc:qualify nil ty)))))
 
-         ;; Check that repr :enum types do not have any constructors with fields
+         ;; Check that repr :enum types do not have any constructors with fields or constraints
          :when (eq repr-type :enum)
            :do (loop
                  :for ctor :in (parser:toplevel-define-type-ctors type)
                  :for fields :in constructor-args
+                 :for scheme :in signatures
                  :when fields
                    :do (tc-error "Invalid repr :enum attribute"
-                                 (tc-note ctor "Enum constructors cannot have arguments.")))
+                                 (tc-note ctor "Enum constructors cannot have arguments."))
+                 :when (and scheme (tc:qualified-ty-predicates (tc:ty-scheme-type scheme)))
+                   :do (tc-error "Invalid repr :enum attribute"
+                                 (tc-note ctor "Enum constructors cannot have typeclass constraints.")))
 
          ;; Check that repr :transparent types have a single constructor
          :when (eq repr-type :transparent)
@@ -948,12 +947,26 @@ signaled with the expectation that they may be ignored."
                            (tc-note type
                                     "repr :transparent types must have a single constructor")))
 
-         ;; Check that the single constructor of a repr :transparent type has a single field
+         ;; Check that the single constructor of a repr :transparent type has a single field and no constraints
          :when (eq repr-type :transparent)
            :do (unless (= 1 (length (first constructor-args)))
                  (tc-error "Invalid repr :transparent attribute"
                            (tc-note (first (parser:type-definition-ctors type))
                                     "constructors of repr :transparent types must have a single field")))
+               (when (and (first signatures)
+                          (tc:qualified-ty-predicates (tc:ty-scheme-type (first signatures))))
+                 (tc-error "Invalid repr :transparent attribute"
+                           (tc-note (first (parser:type-definition-ctors type))
+                                    "constructors of repr :transparent types cannot have typeclass constraints")))
+
+         ;; Check that repr :native types do not have constrained constructors
+         :when (eq repr-type ':native)
+           :do (loop
+                 :for ctor :in (parser:type-definition-ctors type)
+                 :for scheme :in signatures
+                 :when (and scheme (tc:qualified-ty-predicates (tc:ty-scheme-type scheme)))
+                   :do (tc-error "Invalid repr :native attribute"
+                                 (tc-note ctor "constructors of repr :native types cannot have typeclass constraints")))
 
          ;; Check that a native exception is represented by a Lisp condition type
          :when (and (eq repr-type :native)

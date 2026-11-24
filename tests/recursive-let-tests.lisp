@@ -409,7 +409,7 @@
             (progn (codegen-test-inspect (format nil "(define (bad ex a) (let _ = (the Packed ex))
                     (rec go ((f (fn (_) (type-of ~A))) (g (fn (_) (f Unit) (Box a)))) (f Unit)))" body))
                    (is nil "An existential opened inside the operand escaped via a delayed field"))
-          (tc:tc-error (err) (is (string= "Untouchable existential type escapes GADT pattern scope" (source:message err)))))))))
+          (tc:tc-error (err) (is (string= "Existential type escapes GADT pattern scope" (source:message err)))))))))
 
 (deftest a-rec-observation-chooses-its-gadt-result-after-field-improvement ()
   (with-codegen-test-environment

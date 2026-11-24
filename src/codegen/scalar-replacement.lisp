@@ -587,7 +587,7 @@ Returns (VALUES CTOR-ENTRY TYPE-ENTRY ARG-NODES)."
   (flet ((named-constructor (name args)
            (alexandria:when-let*
                ((ctor (and name (tc:lookup-constructor env name :no-error t)))
-                (type (and (= (tc:constructor-entry-arity ctor) (length args))
+                (type (and (= (tc:constructor-physical-arity ctor env) (length args))
                            (tc:lookup-type env (tc:constructor-entry-constructs ctor) :no-error t))))
              (when (eligible-adt-type-p type)
                (return-from named-constructor (values ctor type args))))
@@ -664,7 +664,7 @@ Returns (VALUES CTOR-ENTRY TYPE-ENTRY ARG-NODES)."
        (and ctor
             type
             (single-constructor-type-p type)
-            (= (tc:constructor-entry-arity ctor)
+            (= (tc:constructor-physical-arity ctor env)
                (length (pattern-constructor-patterns pat)))
             (every (lambda (subpat)
                      (irrefutable-pattern-p subpat env))
