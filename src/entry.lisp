@@ -6,6 +6,7 @@
   (:local-nicknames
    (#:settings #:coalton-impl/settings)
    (#:util #:coalton-impl/util)
+   (#:algo #:coalton-impl/algorithm)
    (#:parser #:coalton-impl/parser)
    (#:source #:coalton-impl/source)
    (#:tc #:coalton-impl/typechecker)
@@ -57,6 +58,130 @@
       (dolist (class tc:*changed-instance-classes*) (tc:validate-instance-selections env class))
       (values code env))))
 
+(defun define-program-types-and-classes (program env)
+  "Typecheck and register types, structs, aliases, and classes in dependency order."
+  (let ((types (parser:program-types program))
+        (structs (parser:program-structs program))
+        (aliases (parser:program-type-aliases program))
+        (classes (parser:program-classes program)))
+    (flet ((def-name (def)
+             (parser:identifier-src-name (parser:type-definition-name def)))
+           (cls-name (cls)
+             (parser:identifier-src-name (parser:toplevel-define-class-name cls)))
+           (ref-classes (def)
+             (mapcar #'parser:identifier-src-name (parser:collect-referenced-classes def)))
+           (ref-types (item)
+             (mapcar #'parser:tycon-name (parser:collect-referenced-types item))))
+      (let* ((all-type-defs (append types structs aliases))
+             (local-class-names (mapcar #'cls-name classes)))
+        (unless (and classes
+                     (some (lambda (def)
+                             (intersection (ref-classes def) local-class-names :test #'eq))
+                           all-type-defs))
+          (multiple-value-bind (type-definitions instances env)
+              (tc:toplevel-define-type types structs aliases env)
+            (unless (settings:coalton-release-p)
+              (tc:validate-gadt-redefinitions *global-environment* env
+                                              (mapcar #'tc:type-definition-name type-definitions)))
+            (multiple-value-bind (class-definitions env)
+                (tc:toplevel-define-class classes env)
+              (return-from define-program-types-and-classes
+                (values type-definitions instances class-definitions env)))))
+        (tc:check-duplicates
+         all-type-defs
+         #'def-name
+         (lambda (first second)
+           (tc:tc-error "Duplicate type definitions"
+                        (tc:tc-note first "first definition here")
+                        (tc:tc-note second "second definition here"))))
+        (tc:check-duplicates
+         (mapcan (alexandria:compose #'copy-list #'parser:type-definition-ctors)
+                 (append types structs))
+         (alexandria:compose #'parser:identifier-src-name #'parser:type-definition-ctor-name)
+         (lambda (first second)
+           (tc:tc-error "Duplicate constructor definitions"
+                        (tc:tc-note first "first definition here")
+                        (tc:tc-note second "second definition here"))))
+        (tc:check-duplicates
+         classes
+         #'cls-name
+         (lambda (first second)
+           (tc:tc-error "Duplicate class definition"
+                        (tc:tc-location (parser:toplevel-define-class-head-location first)
+                                        "first definition here")
+                        (tc:tc-location (parser:toplevel-define-class-head-location second)
+                                        "second definition here"))))
+        (tc:check-duplicates
+         (mapcan (alexandria:compose #'copy-list #'parser:toplevel-define-class-methods) classes)
+         (alexandria:compose #'parser:identifier-src-name #'parser:method-definition-name)
+         (lambda (first second)
+           (tc:tc-error "Duplicate method definition"
+                        (tc:tc-note first "first definition here")
+                        (tc:tc-note second "second definition here"))))
+        (let ((type-by-name (make-hash-table :test #'eq))
+              (class-by-name (make-hash-table :test #'eq)))
+          (dolist (def all-type-defs)
+            (setf (gethash (def-name def) type-by-name) def))
+          (dolist (cls classes)
+            (setf (gethash (cls-name cls) class-by-name) cls))
+          (flet ((item-edges (item)
+                   (nconc (loop :for tname :in (remove-duplicates (ref-types item) :test #'eq)
+                                :for target := (gethash tname type-by-name)
+                                :when target :collect target)
+                          (loop :for cname :in (remove-duplicates (ref-classes item) :test #'eq)
+                                :for target := (gethash cname class-by-name)
+                                :when target :collect target))))
+            (let* ((graph (nconc (loop :for def :in all-type-defs
+                                       :collect (cons def (item-edges def)))
+                                 (loop :for cls :in classes
+                                       :collect (cons cls (item-edges cls)))))
+                   (sccs (algo:tarjan-scc graph))
+                   (type-definitions nil)
+                   (instances nil)
+                   (class-definitions nil))
+              (dolist (scc sccs)
+                (let ((scc-types (remove-if-not (lambda (x) (typep x 'parser:type-definition)) scc))
+                      (scc-classes (remove-if-not (lambda (x) (typep x 'parser:toplevel-define-class)) scc)))
+                  (when (and scc-types scc-classes)
+                    (let ((first-type (find-if (lambda (d) (member d scc-types :test #'eq)) all-type-defs))
+                          (first-class (find-if (lambda (c) (member c scc-classes :test #'eq)) classes)))
+                      (tc:tc-error "Cyclic type and class definitions"
+                                   (tc:tc-note first-type
+                                               "type ~S and class ~S cannot be defined in a cycle through constructor constraints"
+                                               (def-name first-type)
+                                               (cls-name first-class))
+                                   (tc:tc-secondary-location
+                                    (parser:toplevel-define-class-head-location first-class)
+                                    "class ~S defined here"
+                                    (cls-name first-class)))))))
+              (loop :while sccs
+                    :do (if (typep (first (first sccs)) 'parser:type-definition)
+                            (let ((wave-set (make-hash-table :test #'eq)))
+                              (loop :while (and sccs (typep (first (first sccs)) 'parser:type-definition))
+                                    :do (dolist (d (pop sccs))
+                                          (setf (gethash d wave-set) t)))
+                              (let ((ready-types (remove-if-not (lambda (d) (gethash d wave-set)) types))
+                                    (ready-structs (remove-if-not (lambda (d) (gethash d wave-set)) structs))
+                                    (ready-aliases (remove-if-not (lambda (d) (gethash d wave-set)) aliases)))
+                                (multiple-value-bind (wave-types wave-instances next-env)
+                                    (tc:toplevel-define-type ready-types ready-structs ready-aliases env)
+                                  (unless (settings:coalton-release-p)
+                                    (tc:validate-gadt-redefinitions *global-environment* next-env
+                                                                    (mapcar #'tc:type-definition-name wave-types)))
+                                  (setf env next-env
+                                        type-definitions (append type-definitions wave-types)
+                                        instances (append instances wave-instances)))))
+                            (let ((wave-set (make-hash-table :test #'eq)))
+                              (loop :while (and sccs (typep (first (first sccs)) 'parser:toplevel-define-class))
+                                    :do (dolist (c (pop sccs))
+                                          (setf (gethash c wave-set) t)))
+                              (let ((ready-classes (remove-if-not (lambda (c) (gethash c wave-set)) classes)))
+                                (multiple-value-bind (wave-classes next-env)
+                                    (tc:toplevel-define-class ready-classes env)
+                                  (setf env next-env
+                                        class-definitions (append class-definitions wave-classes)))))))
+              (values type-definitions instances class-definitions env))))))))
+
 (defun %entry-point (program)
   (declare (type parser:program program))
 
@@ -72,19 +197,8 @@
     (setf (parser:program-instances program)
           (tc:resolve-control-flow (parser:program-instances program)))
 
-    (multiple-value-bind (type-definitions instances env)
-        (tc:toplevel-define-type (parser:program-types program)
-                                 (parser:program-structs program)
-                                 (parser:program-type-aliases program)
-                                 env)
-
-      (unless (settings:coalton-release-p)
-        (tc:validate-gadt-redefinitions *global-environment* env
-                                        (mapcar #'tc:type-definition-name type-definitions)))
-
-      (multiple-value-bind (class-definitions env)
-          (tc:toplevel-define-class (parser:program-classes program)
-                                    env)
+    (multiple-value-bind (type-definitions instances class-definitions env)
+        (define-program-types-and-classes program env)
 
         (let ((all-instances
                 (append instances
@@ -181,7 +295,7 @@
                                                        env
                                                        calling-convention-table)
                     (warn-ineffective-inline-attributes program env)
-                    (values code env)))))))))))
+                    (values code env))))))))))
 
 
 (defun expression-entry-point (node)

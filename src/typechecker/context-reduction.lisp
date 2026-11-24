@@ -404,20 +404,28 @@ dependencies, the class definition for D itself would not have passed
 through the typechecker, because the method M does not contain all of
 the type variables of the class D.
 "
-  (flet ((expand (context)
-           (alexandria:mappend (alexandria:curry #'superclass-closure env) context)))
-    (loop :with expr-preds := (expand expr-preds)
-          :with preds      := (expand preds)
-          :with subs       := nil
-          :for pred :in preds
-          :for applied-pred := (apply-substitution subs pred)
-          :for applied-expr-preds := (apply-substitution subs expr-preds)
-          :for new-subs :=
-            (if (entail env applied-expr-preds applied-pred)
-                '()
-                (fundep-entail% env applied-expr-preds applied-pred known-tyvars))
-          :do (setf subs (compose-substitution-lists new-subs subs))
-          :finally (return subs))))
+  (labels ((pred-and-evidence-vars (ps)
+             (loop :for p :in ps
+                   :append (type-variables p)
+                   :append (pred-and-evidence-vars (ty-predicate-superclass-evidence p)))))
+    (let ((caller-vars (remove-duplicates (pred-and-evidence-vars (append expr-preds preds)) :test #'ty=)))
+      (flet ((expand (context)
+               (alexandria:mappend (alexandria:curry #'superclass-closure env) context)))
+        (loop :with expr-preds := (expand expr-preds)
+              :with preds      := (expand preds)
+              :with subs       := nil
+              :for pred :in preds
+              :for applied-pred := (apply-substitution subs pred)
+              :for applied-expr-preds := (apply-substitution subs expr-preds)
+              :for new-subs :=
+                (if (entail env applied-expr-preds applied-pred)
+                    '()
+                    (fundep-entail% env applied-expr-preds applied-pred known-tyvars))
+              :do (setf subs (compose-substitution-lists new-subs subs))
+              :finally (return (remove-if-not
+                                (lambda (s)
+                                  (member (substitution-from s) caller-vars :test #'ty=))
+                                subs)))))))
 
 (defun fundep-entail% (env expr-preds pred known-tyvars)
   "A helper function for FUNDEP-ENTAIL to be applied iteratively, binding

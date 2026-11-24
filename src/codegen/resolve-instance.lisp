@@ -2,6 +2,9 @@
   (:use
    #:cl
    #:coalton-impl/codegen/ast)
+  (:import-from
+   #:coalton-impl/codegen/transformations
+   #:pred-type)
   (:local-nicknames
    (#:util #:coalton-impl/util)
    (#:tc #:coalton-impl/typechecker))
@@ -32,22 +35,6 @@
 (deftype pred-context ()
   '(satisfies pred-context-p))
 
-(defun pred-type (pred env)
-  "Returns a type represention of PRED"
-  (declare (type tc:ty-predicate pred)
-           (values tc:ty tc::ksubstitution-list &optional))
-  (let* ((class-entry (tc:lookup-class env (tc:ty-predicate-class pred)))
-         (pred-kind tc:+kstar+))
-
-    (loop :for type :in (reverse (tc:ty-predicate-types pred)) :do
-      (setf pred-kind (tc:make-kfun :from (tc:kind-of type) :to pred-kind)))
-
-    (tc:apply-type-argument-list
-     (tc:make-tycon
-      :name (tc:ty-class-codegen-sym class-entry)
-      :kind pred-kind)
-     (tc:ty-predicate-types pred))))
-
 (defvar *static-dict-resolvers* nil
   "Symbols naming additional static dictionary resolvers.")
 
@@ -76,6 +63,79 @@
 (defvar *static-dict-max-given-height* 0
   "Maximum predicate height in the root dictionary request and its given context.")
 
+(defun improve-instance-context-from-givens (env constraints context)
+  "Solve non-rigid instance-local variables in CONSTRAINTS from global instances and CONTEXT."
+  (let ((inst-local-vars (set-difference (tc:type-variables constraints)
+                                         (tc:type-variables (mapcar #'car context))
+                                         :test #'tc:ty=)))
+    (when (null constraints)
+      (return-from improve-instance-context-from-givens nil))
+    (let* ((ctx-preds (when context
+                        (tc:refine-given-superclasses env (mapcar #'car context))))
+           (equations (when ctx-preds
+                        (tc:pattern-given-equations env ctx-preds)))
+           (expanded-givens
+             (when ctx-preds
+               (labels ((expand (pred)
+                          (let ((class (tc:lookup-class env (tc:ty-predicate-class pred))))
+                            (cons pred (mapcan #'expand (tc:context-superclasses class pred))))))
+                 (mapcan #'expand ctx-preds))))
+           (subs nil))
+      (labels ((equal-modulo-equations-p (left right)
+                 (tc:ty= (tc:apply-substitution equations left)
+                         (tc:apply-substitution equations right)))
+               (keep-inst-local-subs (raw)
+                 (remove-if-not (lambda (s)
+                                  (let ((from (tc:substitution-from s))
+                                        (to (tc:substitution-to s)))
+                                    (and (not (tc:tyvar-rigid-p from))
+                                         (not (equal-modulo-equations-p from to))
+                                         (member from inst-local-vars :test #'tc:ty=))))
+                                raw)))
+        (loop :for round :below tc:+fundep-max-depth+
+              :for changed := nil
+              :do (let* ((global-subs
+                           (handler-case
+                               (nth-value 1 (tc:solve-fundeps env (tc:apply-substitution subs constraints) nil))
+                             (tc:coalton-internal-type-error () nil)))
+                         (accepted (keep-inst-local-subs global-subs)))
+                    (when accepted
+                      (setf subs (tc:compose-substitution-lists accepted subs)
+                            changed t)))
+                  (when expanded-givens
+                    (dolist (orig-c (tc:apply-substitution subs constraints))
+                      (dolist (c (tc:superclass-closure env
+                                                        (first (tc:instantiate-context-superclasses env (list orig-c)))))
+                        (let* ((class-name (tc:ty-predicate-class c))
+                               (class (tc:lookup-class env class-name))
+                               (class-vars (tc:ty-class-class-variables class))
+                               (fundeps (tc:ty-class-fundeps class)))
+                          (when fundeps
+                            (dolist (given expanded-givens)
+                              (when (eq class-name (tc:ty-predicate-class given))
+                                (dolist (fundep fundeps)
+                                  (let ((c-tys (tc:apply-substitution subs (tc:ty-predicate-types c)))
+                                        (g-tys (tc:apply-substitution subs (tc:ty-predicate-types given))))
+                                    (when (every #'equal-modulo-equations-p
+                                                 (util:project-elements (tc:fundep-from fundep) class-vars c-tys)
+                                                 (util:project-elements (tc:fundep-from fundep) class-vars g-tys))
+                                      (loop :for l :in (util:project-elements (tc:fundep-to fundep) class-vars c-tys)
+                                            :for r :in (util:project-elements (tc:fundep-to fundep) class-vars g-tys)
+                                            :do (handler-case
+                                                    (let ((accepted
+                                                            (keep-inst-local-subs
+                                                             (tc:unify nil
+                                                                       (tc:apply-substitution subs l)
+                                                                       (tc:apply-substitution subs r)))))
+                                                      (when accepted
+                                                        (setf subs (tc:compose-substitution-lists accepted subs)
+                                                              changed t)))
+                                                  (tc:coalton-internal-type-error ()
+                                                    nil)))))))))))))
+                  (unless changed
+                    (return)))
+        subs))))
+
 (defun resolve-static-dict (pred context env)
   "Attempt to resolve PRED from static instances"
   (declare (type tc:ty-predicate pred)
@@ -103,7 +163,7 @@
        ;; The provider fixes the parameters; the caller supplies evidence.
        (let* ((*static-dict-resolution-stack* (acons instance pred *static-dict-resolution-stack*))
               (constraints (tc:instantiate-instance-context instance pred))
-              (subs (nth-value 1 (tc:solve-fundeps env constraints nil)))
+              (subs (improve-instance-context-from-givens env constraints context))
               (parameters (tc:apply-substitution subs constraints)))
          (if (null parameters)
              (make-node-global-variable
