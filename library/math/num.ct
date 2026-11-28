@@ -130,7 +130,7 @@ whether it's even or odd)."
     (define (cls:fromInt x)
       (coalton++:unsafe
         (lisp (-> UFix) (x)
-          (cl:mod x #.(cl:expt 2 +fixnum-bits+))))))
+          (cl:mod x #.(cl:expt 2 +unsigned-fixnum-bits+))))))
 
 
 ;;;

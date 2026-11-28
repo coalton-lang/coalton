@@ -1114,7 +1114,40 @@
         (is (ast:node-literal-p u32-body))
         (is (= #x89abcdef (ast:node-literal-value u32-body))))
       (is (= (1+ #x123456789abcdef0)
-             (codegen-test-eval "(call-add-rel-u64 1)"))))))
+             (codegen-test-eval "(call-add-rel-u64 1)")))
+      ;; Multi-value and Void `lisp` forms with a single constant variable must
+      ;; not be misclassified as scalar integer conversions, and same-named local
+      ;; helpers must not be folded as standard-library overflow handlers.
+      (setf (symbol-function (intern "%HANDLE-8BIT-OVERFLOW"))
+            (lambda (x) (1+ x)))
+      (codegen-test-compile
+       "(declare const-mv-lisp (Void -> Integer * Integer))
+        (define (const-mv-lisp)
+          (let ((x 7))
+            (lisp (-> Integer * Integer) (x)
+              (cl:values x x))))
+        (declare const-void-ldb (Void -> Void))
+        (define (const-void-ldb)
+          (let ((x 7))
+            (lisp (-> Void) (x)
+              (cl:ldb (cl:byte 1 0) x))))
+        (declare call-local-overflow-helper (Void -> I8))
+        (define (call-local-overflow-helper)
+          (let ((x 7))
+            (lisp (-> I8) (x)
+              (%handle-8bit-overflow x))))
+        (declare wrap-ufix-neg1 (Void -> UFix))
+        (define (wrap-ufix-neg1)
+          (the UFix -1))
+        (declare fromint-ufix-neg1 (Integer -> UFix))
+        (define (fromint-ufix-neg1 n)
+          (fromInt n))")
+      (is (equal '(7 7)
+                 (multiple-value-list (codegen-test-eval "(const-mv-lisp)"))))
+      (is (null (multiple-value-list (codegen-test-eval "(const-void-ldb)"))))
+      (is (= 8 (codegen-test-eval "(call-local-overflow-helper)")))
+      (is (= most-positive-fixnum (codegen-test-eval "(wrap-ufix-neg1)")))
+      (is (= most-positive-fixnum (codegen-test-eval "(fromint-ufix-neg1 -1)"))))))
 
 (deftest codegen-calling-convention-return-from-rec-and-transparent-fn ()
   (with-codegen-test-environment
@@ -1157,7 +1190,57 @@
               (codegen-test-eval "(== (Tuple 20 40) (pair-from-transparent-fn 20))")))
       (is (eq coalton:True
               (codegen-test-eval "(== (Tuple 5 1) (pair-from-transparent-fn 5))")))
-      (is (= 0.0d0 (codegen-test-eval "(ping-unboxed 4.0d0)"))))))
+      (is (= 0.0d0 (codegen-test-eval "(ping-unboxed 4.0d0)"))))
+    ;; Mutually recursive `:unboxed` functions must stay in a single SCC so that
+    ;; a type-changing redefinition updates both specialized XEPs together.
+    (let ((coalton-impl/settings:*auto-continue-redefinition* t))
+      (handler-bind ((warning #'muffle-warning))
+        (codegen-test-compile
+         "(abi :unboxed)
+          (declare ping-unboxed (F64 -> U64))
+          (abi :unboxed)
+          (declare pong-unboxed (F64 -> U64))
+          (define (ping-unboxed x)
+            (if (<= x 0.0d0) 11 (pong-unboxed (- x 1.0d0))))
+          (define (pong-unboxed x)
+            (if (<= x 0.0d0) 22 (ping-unboxed (- x 1.0d0))))")))
+    (is (= 11 (codegen-test-eval "(ping-unboxed 0.0d0)")))
+    (is (= 22 (codegen-test-eval "(ping-unboxed 1.0d0)")))
+    (is (= 11 (codegen-test-eval "(ping-unboxed 2.0d0)")))
+    ;; `typecheck-node` must reject a `node-return-from` whose expression type
+    ;; disagrees with its enclosing `node-block`, including inside `node-match`,
+    ;; `node-catch`, and `node-resumable` scrutinee/protected expressions.
+    (let* ((blk (gensym "BLK-"))
+           (bad-return (ast:make-node-return-from
+                        :type tc:*integer-type*
+                        :name blk
+                        :expr (ast:make-node-literal
+                               :type tc:*string-type*
+                               :value "wrong"))))
+      (dolist (body (list bad-return
+                          (ast:make-node-match
+                           :type tc:*integer-type*
+                           :expr bad-return
+                           :branches (list (ast:make-match-branch
+                                            :pattern (coalton-impl/codegen/pattern:make-pattern-wildcard
+                                                      :type tc:*integer-type*)
+                                            :body (ast:make-node-literal :type tc:*integer-type* :value 0))))
+                          (ast:make-node-catch
+                           :type tc:*integer-type*
+                           :in-place-p nil
+                           :expr bad-return
+                           :branches nil)
+                          (ast:make-node-resumable
+                           :type tc:*integer-type*
+                           :expr bad-return
+                           :branches nil)))
+        (signals error
+          (coalton-impl/codegen/typecheck-node:typecheck-node
+           (ast:make-node-block
+            :type tc:*integer-type*
+            :name blk
+            :body body)
+           entry:*global-environment*))))))
 
 (deftest codegen-constant-propagation-preserves-assigned-let-bindings ()
   (let ((ty tc:*integer-type*)
