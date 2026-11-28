@@ -2,6 +2,31 @@
 
 (in-package #:coalton-tests)
 
+(deftest test-predicate-accumulation-preserves-child-types ()
+  (let ((expression (parse-form
+                     "(coalton:values coalton-prelude:+
+                                      (coalton-prelude:== 1 2)
+                                      coalton-prelude:<)"
+                     #'parser:parse-expression))
+        (env (coalton-impl/typechecker/tc-env:make-tc-env :env entry:*global-environment*)))
+    (multiple-value-bind (type preds accessors node)
+        (coalton-impl/typechecker/define:infer-expression-type
+         expression (tc:make-variable :allow-result-p t) nil env)
+      (declare (ignore type accessors))
+      (is (equal (mapcar #'tc:ty-predicate-class preds)
+                 '(coalton/classes:Num coalton/classes:Eq coalton/classes:Num
+                   coalton/classes:Num coalton/classes:Ord)))
+      (destructuring-bind (add comparison less-than)
+          (coalton-impl/typechecker/expression:node-values-nodes node)
+        (flet ((classes (node)
+                 (mapcar #'tc:ty-predicate-class
+                         (tc:qualified-ty-predicates
+                          (coalton-impl/typechecker/expression:node-type node)))))
+          (is (equal (classes add) '(coalton/classes:Num)))
+          (is (equal (classes (coalton-impl/typechecker/expression:node-application-rator comparison))
+                     '(coalton/classes:Eq)))
+          (is (equal (classes less-than) '(coalton/classes:Ord))))))))
+
 (deftest test-quantification-preserves-binders ()
   (let* ((a (tc:make-variable :source-name :a))
          (f (tc:make-variable :source-name :f
