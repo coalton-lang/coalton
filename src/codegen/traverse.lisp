@@ -8,6 +8,7 @@
   (:export
    #:action
    #:count-nodes
+   #:make-binding-list-actions
    #:make-traverse-let-action-skipping-cons-bindings
    #:*traverse*
    #:traverse
@@ -413,13 +414,19 @@ ascendant list is empty."
 ;;; Traversals with bound variables
 ;;;
 
-(defun make-binding-list-actions ()
+(defparameter *binding-list-actions* nil)
+
+(defun make-binding-list-actions (&optional extend)
   "These are the custom traversal actions needed to ensure that
 `traverse`'s `args` consists of a list of the variable names which are
-bound at the given point."
+bound at the given point. EXTEND receives new names and the outer scope,
+allowing callers to use the same scope rules with other environments."
   (declare (values action-list &optional))
-  (load-time-value
-   (list
+  (when (null extend)
+    (return-from make-binding-list-actions
+      (or *binding-list-actions*
+          (setf *binding-list-actions* (make-binding-list-actions #'append)))))
+  (list
     (action (:traverse node-abstraction node bound-variables)
       (let ((keyword-bound-variables
               (loop :for param :in (node-abstraction-keyword-params node)
@@ -431,11 +438,12 @@ bound at the given point."
        :keyword-params (node-abstraction-keyword-params node)
        :subexpr (funcall *traverse*
                          (node-abstraction-subexpr node)
-                         (append (node-abstraction-vars node)
-                                 keyword-bound-variables
-                                 bound-variables)))))
+                         (funcall extend
+                                  (append (node-abstraction-vars node)
+                                          keyword-bound-variables)
+                                  bound-variables)))))
     (action (:traverse node-let node bound-variables)
-      (let ((new-bound-variables (append
+      (let ((new-bound-variables (funcall extend
                                   (mapcar #'car (node-let-bindings node))
                                   bound-variables)))
         (make-node-let
@@ -445,7 +453,7 @@ bound at the given point."
          :subexpr (funcall *traverse* (node-let-subexpr node) new-bound-variables))))
     (action (:traverse node-dynamic-let node bound-variables)
       (let ((new-bound-variables
-              (append (mapcar #'node-dynamic-binding-name
+              (funcall extend (mapcar #'node-dynamic-binding-name
                               (node-dynamic-let-bindings node))
                       bound-variables)))
         (make-node-dynamic-let
@@ -471,7 +479,7 @@ bound at the given point."
                                                             (funcall *traverse* test bound-variables)))
                      :body (funcall *traverse*
                                     (match-branch-body branch)
-                                    (append (pattern-variables (match-branch-pattern branch))
+                                    (funcall extend (pattern-variables (match-branch-pattern branch))
                                             bound-variables))))
                   (node-match-branches node))))
     (action (:traverse node-catch node bound-variables)
@@ -488,7 +496,7 @@ bound at the given point."
                                                             (funcall *traverse* test bound-variables)))
                      :body (funcall *traverse*
                                     (catch-branch-body branch)
-                                    (append (pattern-variables (catch-branch-pattern branch))
+                                    (funcall extend (pattern-variables (catch-branch-pattern branch))
                                             bound-variables))))
                   (node-catch-branches node))))
     (action (:traverse node-resumable node bound-variables)
@@ -503,32 +511,32 @@ bound at the given point."
                                                             (funcall *traverse* test bound-variables)))
                      :body (funcall *traverse*
                                     (resumable-branch-body branch)
-                                    (append (pattern-variables (resumable-branch-pattern branch))
+                                    (funcall extend (pattern-variables (resumable-branch-pattern branch))
                                             bound-variables))))
                   (node-resumable-branches node))))
     (action (:traverse node-dynamic-extent node bound-variables)
-      (let ((new-bound-variables (cons (node-dynamic-extent-name node) bound-variables)))
+      (let ((new-bound-variables (funcall extend (list (node-dynamic-extent-name node)) bound-variables)))
         (make-node-dynamic-extent
          :type (node-type node)
          :name (node-dynamic-extent-name node)
-         :node (funcall *traverse* (node-dynamic-extent-node node) new-bound-variables)
+         :node (funcall *traverse* (node-dynamic-extent-node node) bound-variables)
          :body (funcall *traverse* (node-dynamic-extent-body node) new-bound-variables))))
     (action (:traverse node-bind node bound-variables)
-      (let ((new-bound-variables (cons (node-bind-name node) bound-variables)))
+      (let ((new-bound-variables (funcall extend (list (node-bind-name node)) bound-variables)))
         (make-node-bind
          :type (node-type node)
          :name (node-bind-name node)
-         :expr (funcall *traverse* (node-bind-expr node) new-bound-variables)
+         :expr (funcall *traverse* (node-bind-expr node) bound-variables)
          :body (funcall *traverse* (node-bind-body node) new-bound-variables))))
     (action (:traverse node-values-bind node bound-variables)
-      (let ((new-bound-variables (append (node-values-bind-vars node) bound-variables)))
+      (let ((new-bound-variables (funcall extend (node-values-bind-vars node) bound-variables)))
         (make-node-values-bind
          :type (node-type node)
          :vars (node-values-bind-vars node)
          :expr (funcall *traverse* (node-values-bind-expr node) bound-variables)
          :body (funcall *traverse* (node-values-bind-body node) new-bound-variables))))
     (action (:traverse node-for node bound-variables)
-      (let ((new-bound-variables (append (mapcar #'node-for-binding-name (node-for-bindings node))
+      (let ((new-bound-variables (funcall extend (mapcar #'node-for-binding-name (node-for-bindings node))
                                          bound-variables)))
         (make-node-for
          :type (node-type node)
@@ -544,15 +552,16 @@ bound at the given point."
                                    :step (and (node-for-binding-step binding)
                                               (funcall *traverse* (node-for-binding-step binding) new-bound-variables)))
                          :do (when (node-for-sequential-p node)
-                               (push (node-for-binding-name binding) init-bound-variables)))
+                               (setf init-bound-variables
+                                     (funcall extend (list (node-for-binding-name binding))
+                                              init-bound-variables))))
          :sequential-p (node-for-sequential-p node)
          :returns (and (node-for-returns node)
                        (funcall *traverse* (node-for-returns node) new-bound-variables))
          :termination-kind (node-for-termination-kind node)
          :termination-expr (and (node-for-termination-expr node)
                                 (funcall *traverse* (node-for-termination-expr node) new-bound-variables))
-         :body (funcall *traverse* (node-for-body node) new-bound-variables)))))
-   t))
+         :body (funcall *traverse* (node-for-body node) new-bound-variables))))))
 
 (defun traverse-with-binding-list (node actions)
   "Traverse `node` while keeping track of a list of `bound-variables`

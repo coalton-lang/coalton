@@ -9,6 +9,7 @@
   (:import-from
    #:coalton-impl/codegen/traverse
    #:action
+   #:make-binding-list-actions
    #:*traverse*
    #:traverse)
   (:import-from
@@ -93,6 +94,24 @@ code is a scalar constant, return that constant node."
         (t
          nil)))
 
+(defun closed-dictionary-node-p (node env)
+  "Only move dictionaries which cannot capture a local or dynamic binding."
+  (when (dictionary-node-p node env)
+    (traverse
+     node
+     (list
+      (action (:before node-local-variable node)
+        (declare (ignore node))
+        (return-from closed-dictionary-node-p nil))
+      (action (:before node-dynamic-variable node)
+        (declare (ignore node))
+        (return-from closed-dictionary-node-p nil))
+      (action (:before node-lisp node)
+        (when (node-lisp-vars node)
+          (return-from closed-dictionary-node-p nil))
+        (values))))
+    t))
+
 (defun constant-node-p (env node constant-bindings)
   "If NODE is a constant, returns the constant value corresponding to it.
 If not, returns NIL"
@@ -113,7 +132,7 @@ If not, returns NIL"
              node
              nil))
         ;; special support for dictionaries
-        ((dictionary-node-p node env)
+        ((closed-dictionary-node-p node env)
          node)
         (t
          nil)))
@@ -197,8 +216,13 @@ applied to integer literal CONSTANT-NODE, fold it to a `node-literal`."
         (t
          nil)))))
 
+(defun shadow-constant-bindings (names constant-bindings)
+  "Mask outer constants without scanning or modifying the outer environment."
+  (nconc (mapcar (lambda (name) (cons name nil)) names) constant-bindings))
+
 (defun propagate-constants (node env &aux (mutated-variables (node-mutated-variables node)))
-  "Propagate constant values without eliminating bindings assigned in NODE."
+  "Propagate constants respecting lexical scopes and retaining assigned bindings.
+Open dictionaries remain bound so moving them cannot capture shadowing variables."
   (declare (optimize debug))
   (labels ((constant-binding-value (name value constant-bindings &key scalar-only)
              (unless (member name mutated-variables :test #'eq)
@@ -234,13 +258,16 @@ applied to integer literal CONSTANT-NODE, fold it to a `node-literal`."
                     :type (node-type node)
                     :name var
                     :expr propagated-value-node
-                    :body (funcall *traverse* (node-bind-body node) constant-bindings)))))
+                    :body (funcall *traverse* (node-bind-body node)
+                                   (acons var nil constant-bindings))))))
 
            (propagate-constants-node-let (node constant-bindings)
              (declare (type node-let node))
-             (let ((node-bindings (node-let-bindings node))
-                   (new-constant-bindings nil)
-                   (nonconstant-bindings nil))
+             (let* ((node-bindings (node-let-bindings node))
+                    (constant-bindings (shadow-constant-bindings
+                                        (mapcar #'car node-bindings) constant-bindings))
+                    (new-constant-bindings nil)
+                    (nonconstant-bindings nil))
                (loop :for (var . value) :in node-bindings
                      :for propagated-value-node := (funcall *traverse* value constant-bindings)
                      :do (cond
@@ -300,7 +327,9 @@ applied to integer literal CONSTANT-NODE, fold it to a `node-literal`."
              (let* ((new-lisp-vars nil)
                     (let-bindings
                       (loop :for (lisp-var . coalton-var) :in (node-lisp-vars node)
-                            :for constant-value := (or (constant-var-value coalton-var constant-bindings :no-error t)
+                            :for binding := (assoc coalton-var constant-bindings)
+                            :for constant-value := (if binding
+                                                       (cdr binding)
                                                        (global-constant-node env coalton-var))
                             :if constant-value
                               :collect (let ((new-coalton-var (gentemp (limit-name (symbol-name coalton-var)))))
@@ -365,12 +394,14 @@ applied to integer literal CONSTANT-NODE, fold it to a `node-literal`."
 
     (traverse
      node
-     (list
-      (action (:after node-local-variable) #'propagate-constants-node-variable)
-      (action (:after node-global-variable) #'propagate-constants-node-variable)
-      (action (:traverse node-bind) #'propagate-constants-node-bind)
-      (action (:traverse node-let) #'propagate-constants-node-let)
-      (action (:after node-lisp) #'propagate-constants-node-lisp)
-      (action (:after node-locally) #'propagate-constants-node-locally)
-      (action (:after node-direct-application) #'direct-application-better-infer-types))
+     (append
+      (list
+       (action (:after node-local-variable) #'propagate-constants-node-variable)
+       (action (:after node-global-variable) #'propagate-constants-node-variable)
+       (action (:traverse node-bind) #'propagate-constants-node-bind)
+       (action (:traverse node-let) #'propagate-constants-node-let)
+       (action (:after node-lisp) #'propagate-constants-node-lisp)
+       (action (:after node-locally) #'propagate-constants-node-locally)
+       (action (:after node-direct-application) #'direct-application-better-infer-types))
+      (make-binding-list-actions #'shadow-constant-bindings))
      nil)))
