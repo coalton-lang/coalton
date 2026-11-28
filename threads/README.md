@@ -245,27 +245,32 @@ threads. Timeouts, as in `channel:recv-timeout!`, are in seconds, as for
   the dynamic variable bindings, handlers, and resumptions established
   around the operation, so it must not depend on them. Dynamic
   variables that a `:worker-around` hook binds around `run`, on the
-  other hand, are seen by all the tasks that run on its worker. Errors
-  are transferred as described in [Errors](#errors), but a task cannot
-  reliably `resume-to` a resumption established outside it, nor be
-  resumed by a `handle` outside it. Parallel operations called from a
-  thread outside the pool, such as the REPL, run entirely on worker
-  threads while the calling thread waits.
+  other hand, are seen by all the tasks that run on its worker, unlike
+  the hook's handlers and resumptions. Errors are transferred as
+  described in [Errors](#errors), but a task cannot reliably
+  `resume-to` a resumption established outside it, nor be resumed by a
+  `handle` outside it. Parallel operations called from a thread outside
+  the pool, such as the REPL, run entirely on worker threads while the
+  calling thread waits.
 - **The pool.** `set-worker-count!` and `shutdown!` must not be called
   from a task, nor while other threads are running parallel operations.
 - **Worker hooks.** Before and after calling `run`, a `:worker-around`
   hook must not use parallel operations, wait for threads that use
   them, or stop or resize the workers. It should not block either: the
   operation that starts the workers waits until every hook calls `run`,
-  and `shutdown!` until every hook returns. If a task unwinds `run`, for
-  example by invoking a restart that the hook established around it,
-  the worker stops running tasks for the rest of the pool's life, and
-  `shutdown!` signals an error.
+  and `shutdown!` until every hook returns. Tasks cannot unwind `run`
+  through the hook's handlers or resumptions, which they do not see.
+  Unwinding `run` anyway, for example by terminating the worker thread
+  or by a Lisp `throw` to a tag that the hook established, is not
+  supported: the worker stops running tasks for the rest of the pool's
+  life, so with a single worker, later parallel operations wait
+  forever. `shutdown!` then signals an error.
 - **Interrupts.** As SBCL recommends, interrupt worker threads only for
   interactive debugging, and do not use `sb-ext:with-timeout` inside
-  tasks: unwinding a worker in the middle of a scheduling operation can
-  leave the pool inconsistent. (Unwinding a worker that is running the
-  code of a task, or that sleeps for lack of work, is safe.)
+  tasks, or around `run` in a worker hook: unwinding a worker in the
+  middle of a scheduling operation can leave the pool inconsistent.
+  (Unwinding a worker that is running the code of a task, or that
+  sleeps for lack of work, is safe.)
 - **Unwinding a waiting thread.** A thread waiting for a `join`, a
   `scope` or a parallel loop, including a thread outside the pool, may
   be unwound, for example by an interrupt or a deadline. It then waits
@@ -312,10 +317,11 @@ small backend (see [Porting](#porting)).
   started with, and programs without futures are scheduled exactly as
   in Rayon.
 - A worker runs each task it takes from a deque or from a queue in the
-  dynamic environment at the base of its thread (inside `run`, if the
-  workers have a `:worker-around` hook), with an `abort` restart for
-  that task alone, so that conditions and restarts of unrelated
-  computations do not interfere with each other.
+  dynamic environment at the base of its thread (with the dynamic
+  variables that its `:worker-around` hook binds, if any, but not the
+  hook's handlers and restarts), with an `abort` restart for that task
+  alone, so that conditions and restarts of unrelated computations do
+  not interfere with each other.
 - Futures are claimed atomically by whichever thread runs them. A
   worker that awaits a future that has not started runs it itself; one
   that awaits a future in progress runs tasks of its own domain in the

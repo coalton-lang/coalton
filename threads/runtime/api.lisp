@@ -290,6 +290,9 @@ domain could sit above jobs that this worker will wait for, and that
 it would then have to reach in some other way."
   (declare (type scope scope)
            (type function fn))
+  ;; Check here rather than in POST-TO-SCOPE: once the task is counted,
+  ;; a panic would leave the scope waiting for it forever.
+  (check-pool-use)
   (when (>= (backend:atomic-incf (scope-pending scope)) +scope-closed+)
     (backend:atomic-decf (scope-pending scope))
     (panic "Cannot spawn a task in a scope that has already finished."))
