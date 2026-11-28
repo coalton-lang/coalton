@@ -137,7 +137,12 @@ COLLATZ> (coalton (par:worker-count))
 ```
 
 The environment variable `COALTON_NUM_THREADS` sets the initial number of
-workers, and `par:set-worker-count!` changes it.
+workers, and `par:set-worker-count!` changes it. Its optional
+`:worker-around` function is called by each worker thread when it starts,
+with the worker's index and a function that runs the worker until the
+workers stop. It can prepare the thread before running the worker, for
+example by pinning it to a processor or by binding dynamic variables that
+the worker's tasks see, and clean up afterwards.
 
 `for-range!` splits its range in halves, and those in halves, until there
 are one or two pieces per worker. Each worker keeps its pending pieces in

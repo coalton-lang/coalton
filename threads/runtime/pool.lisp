@@ -55,7 +55,7 @@
   "Rounds of searching during which a worker spins instead of yielding
 its processor.")
 
-(defstruct (worker (:constructor %make-worker (pool index rng))
+(defstruct (worker (:constructor %make-worker (pool index rng phase))
                    (:copier nil)
                    (:predicate nil))
   (pool nil :read-only t)
@@ -68,7 +68,19 @@ its processor.")
   ;; worker thread, as captured by BACKEND:CAPTURE-HANDLERS-AND-RESTARTS.
   ;; See RUN-CLAIMED-JOB.
   (base-handlers-and-restarts nil)
-  (thread nil))
+  (thread nil)
+  ;; Where the worker is in the worker-around hook of its pool, if the
+  ;; pool has one: :STARTING until the hook calls its thunk, :RUNNING
+  ;; while the thunk runs jobs, then :FINISHED once the thunk returns,
+  ;; :LEFT if the thunk was unwound before the pool shut down, or
+  ;; :FAILED if the hook exited without calling the thunk. Workers of
+  ;; pools without a hook are always :RUNNING. Written only by the
+  ;; worker's own thread. See CALL-WORKER-AROUND.
+  (phase :running :type (member :starting :running :finished :left :failed))
+  ;; The first serious condition signaled by the hook outside its
+  ;; thunk, or a Panic describing how the hook misbehaved, or NIL.
+  ;; Written only by the worker's own thread.
+  (failure nil))
 
 (backend:freeze-type worker)
 
@@ -78,12 +90,26 @@ thread is not a worker.")
 
 (declaim (type (or null worker) *worker*))
 
+(defvar *around-worker* nil
+  "The worker whose worker-around hook is running on the current thread,
+outside the thunk of the hook, or NIL. There, *WORKER* is NIL, as the
+thread runs no jobs.")
+
+(declaim (type (or null worker) *around-worker*))
+
 ;;; The pool
 
-(defstruct (pool (:constructor %make-pool (size))
+(defstruct (pool (:constructor %make-pool (size worker-around))
                  (:copier nil)
                  (:predicate nil))
   (size 1 :type (integer 1 #.most-positive-fixnum) :read-only t)
+  ;; The function designator called around the life of each worker, or
+  ;; NIL. See SET-WORKER-COUNT.
+  (worker-around nil :type (or function symbol) :read-only t)
+  ;; Signaled once by each worker when its worker-around hook calls its
+  ;; thunk or exits without doing so. See START-POOL.
+  (ready (backend:make-semaphore :name "Coalton pool readiness")
+   :type backend:semaphore :read-only t)
   ;; The SIZE workers, set once when the pool starts.
   (workers #() :type simple-vector)
   ;; Fork-join jobs of the root domain submitted by threads outside the
@@ -644,16 +670,115 @@ their stack take, waking a sleeping such worker if there is one."
                  (idle worker nil nil nil)))))))
   (values))
 
+(defun run-worker (worker)
+  "Execute jobs on WORKER, in the current thread, until its pool shuts
+down. Invoking the ABORT restart established here abandons whatever the
+worker was doing and returns to its loop."
+  (declare (type worker worker))
+  (loop
+    (with-simple-restart (abort "Abandon the current task and return to the Coalton worker loop.")
+      (setf (worker-base-handlers-and-restarts worker)
+            (backend:capture-handlers-and-restarts))
+      (worker-loop worker)
+      (return)))
+  (values))
+
+(defun make-panic (format-control &rest arguments)
+  "A Coalton Panic whose message is FORMAT-CONTROL applied to ARGUMENTS,
+which is not signaled."
+  (make-condition 'coalton/classes:panic
+                  :message (apply #'format nil format-control arguments)))
+
+(defun record-worker-failure (worker condition)
+  "Record CONDITION as the failure of WORKER, unless one was recorded
+already."
+  (declare (type worker worker))
+  (unless (worker-failure worker)
+    (setf (worker-failure worker) condition))
+  (values))
+
+(defun debug-worker-around-error (condition)
+  "Invoke the debugger on CONDITION, offering to transfer it to the thread
+starting or stopping the pool."
+  (restart-case (invoke-debugger condition)
+    (transfer-error ()
+      :report "Transfer the condition to the thread starting or stopping the pool."
+      nil)))
+
+(defun call-worker-around (worker around)
+  "Call AROUND, the worker-around hook of the pool of WORKER, with the
+index of WORKER and a thunk that runs WORKER until the pool shuts down.
+Record in WORKER how the hook behaved and any serious condition that it
+did not handle outside its thunk, and signal the readiness semaphore of
+the pool once, when the hook calls its thunk or exits without doing so."
+  (declare (type worker worker)
+           (type (or function symbol) around))
+  (let ((pool (worker-pool* worker))
+        (thread (backend:current-thread)))
+    ;; The phase changes below, and the signal of readiness, must not be
+    ;; skipped by an interrupt that unwinds the thread: the thread
+    ;; starting the pool would wait forever.
+    (flet ((thunk ()
+             (unless (eq thread (backend:current-thread))
+               (panic "The thunk of a worker-around hook must be called by the worker thread that it was passed to."))
+             (unless (eq :starting (worker-phase worker))
+               (panic "The thunk of a worker-around hook must be called only once."))
+             (let ((finished nil))
+               (backend:uninterruptibly
+                 (setf (worker-phase worker) :running)
+                 (backend:signal-semaphore (pool-ready pool))
+                 (unwind-protect
+                      (backend:with-local-interrupts
+                        (let ((*worker* worker)
+                              (*around-worker* nil))
+                          (run-worker worker))
+                        (setf finished t))
+                   (cond (finished
+                          (setf (worker-phase worker) :finished))
+                         (t
+                          (record-worker-failure
+                           worker
+                           (make-panic "Worker ~D stopped running tasks before its pool shut down, because the thunk of its worker-around hook was unwound."
+                                       (worker-index worker)))
+                          (setf (worker-phase worker) :left))))))
+             (values)))
+      (backend:uninterruptibly
+        (unwind-protect
+             (backend:with-local-interrupts
+               (block capture
+                 ;; The outermost handler of the hook. While the thunk
+                 ;; runs the worker, it declines, as if there were no hook.
+                 (handler-bind ((serious-condition
+                                  (lambda (condition)
+                                    (unless (eq :running (worker-phase worker))
+                                      (when *debug-tasks*
+                                        (debug-worker-around-error condition))
+                                      (record-worker-failure worker condition)
+                                      (return-from capture)))))
+                   (funcall around (worker-index worker) #'thunk))))
+          (when (eq :starting (worker-phase worker))
+            (record-worker-failure
+             worker
+             (make-panic "The worker-around hook of worker ~D exited without calling its thunk."
+                         (worker-index worker)))
+            (setf (worker-phase worker) :failed)
+            (backend:signal-semaphore (pool-ready pool))))))
+    (values)))
+
 (defun worker-main (worker)
   (declare (type worker worker))
-  (with-bindings ((pool-bindings (worker-pool* worker)))
-    (let ((*worker* worker))
-      (loop
-        (with-simple-restart (abort "Abandon the current task and return to the Coalton worker loop.")
-          (setf (worker-base-handlers-and-restarts worker)
-                (backend:capture-handlers-and-restarts))
-          (worker-loop worker)
-          (return)))))
+  (let ((pool (worker-pool* worker)))
+    (with-bindings ((pool-bindings pool))
+      (let ((around (pool-worker-around pool)))
+        (cond (around
+               ;; Outside its thunk, the hook may not use the pool, which
+               ;; parallel operations check through *AROUND-WORKER* as if
+               ;; the thread were not a worker: see %START-GLOBAL-POOL.
+               (let ((*around-worker* worker))
+                 (call-worker-around worker around)))
+              (t
+               (let ((*worker* worker))
+                 (run-worker worker)))))))
   (values))
 
 (defun worker-seed (index)
@@ -682,13 +807,20 @@ them to do so."
             :do (backend:join-thread thread)))
   (values))
 
-(defun start-pool (size)
-  "Create a pool of SIZE workers and start their threads."
-  (declare (type (integer 1 #.most-positive-fixnum) size))
-  (let ((pool (%make-pool size))
-        (workers (make-array size)))
+(defun start-pool (size worker-around)
+  "Create a pool of SIZE workers and start their threads, which call
+WORKER-AROUND around their lives unless it is NIL (see
+SET-WORKER-COUNT). Wait until every worker's hook has called its thunk,
+then return the pool and NIL. If a hook exits without calling its thunk,
+stop the pool instead, and return NIL and the failure of the first such
+worker."
+  (declare (type (integer 1 #.most-positive-fixnum) size)
+           (type (or function symbol) worker-around))
+  (let ((pool (%make-pool size worker-around))
+        (workers (make-array size))
+        (phase (if worker-around :starting :running)))
     (dotimes (i size)
-      (setf (svref workers i) (%make-worker pool i (worker-seed i))))
+      (setf (svref workers i) (%make-worker pool i (worker-seed i) phase)))
     (setf (pool-workers pool) workers
           (pool-bindings pool) (capture-standard-bindings))
     (let ((started nil))
@@ -696,10 +828,23 @@ them to do so."
            (progn
              (loop :for worker :across workers
                    :do (setf (worker-thread worker) (start-worker-thread worker)))
+             (when worker-around
+               (dotimes (i size)
+                 (backend:wait-on-semaphore (pool-ready pool))))
              (setf started t))
         (unless started
-          (stop-pool pool))))
-    pool))
+          ;; An expired deadline would end the wait for the workers at once.
+          (backend:without-deadline
+            (stop-pool pool)))))
+    (let ((failure (loop :for worker :across workers
+                         :when (eq :failed (worker-phase worker))
+                           :return (worker-failure worker))))
+      (cond (failure
+             (backend:without-deadline
+               (stop-pool pool))
+             (values nil failure))
+            (t
+             (values pool nil))))))
 
 ;;; The global pool
 
@@ -707,21 +852,40 @@ them to do so."
   "The pool used by all Coalton parallel operations, started on first use.")
 
 (backend:defglobal **pool-lock** (backend:make-mutex :name "Coalton global pool")
-  "Protects changes to **POOL** and **CONFIGURED-WORKER-COUNT**.")
+  "Protects changes to **POOL**, **CONFIGURED-WORKER-COUNT** and
+**CONFIGURED-WORKER-AROUND**.")
 
 (backend:defglobal **configured-worker-count** nil
   "The size of pools started from now on, or NIL for the default.")
 
+(backend:defglobal **configured-worker-around** nil
+  "The worker-around hook of pools started from now on, or NIL.")
+
 (declaim (type (or null pool) **pool**)
-         (type (or null (integer 1 #.most-positive-fixnum)) **configured-worker-count**))
+         (type (or null (integer 1 #.most-positive-fixnum)) **configured-worker-count**)
+         (type (or function symbol) **configured-worker-around**))
 
 (declaim (inline ensure-pool))
 
 (defun %start-global-pool ()
-  (backend:with-mutex (**pool-lock**)
-    (or **pool**
-        (setf **pool** (start-pool (or **configured-worker-count**
-                                       (default-worker-count)))))))
+  ;; Outside their thunks, hooks reach this point whenever they use the
+  ;; pool, as **POOL** is NIL while the pool of their worker starts or
+  ;; stops. The thread starting it holds **POOL-LOCK** until every hook
+  ;; has called its thunk.
+  (when *around-worker*
+    (panic "A worker-around hook cannot use the Coalton worker pool outside its thunk."))
+  (let ((pool nil)
+        (failure nil))
+    (backend:with-mutex (**pool-lock**)
+      (setf pool **pool**)
+      (unless pool
+        (setf (values pool failure)
+              (start-pool (or **configured-worker-count** (default-worker-count))
+                          **configured-worker-around**))
+        (setf **pool** pool)))
+    (when failure
+      (error failure))
+    pool))
 
 (defun ensure-pool ()
   "The global pool, started if necessary."
@@ -802,32 +966,64 @@ been started yet."
   "Stop the global pool, waiting for its workers to finish all
 submitted work and exit. The next parallel operation starts a new
 pool. Must not be called from a worker, nor while other threads are
-waiting for parallel work."
-  (when *worker*
+waiting for parallel work.
+
+Once the pool has stopped, if the worker-around hook of some worker
+signaled a serious condition that it did not handle, or its thunk was
+unwound before the pool shut down, signal the failure of the first such
+worker."
+  (when (or *worker* *around-worker*)
     (panic "The Coalton worker pool cannot be shut down from one of its own workers."))
   (let ((pool (backend:with-mutex (**pool-lock**)
                 (shiftf **pool** nil))))
     (when pool
-      (stop-pool pool)))
+      (stop-pool pool)
+      (let ((failure (loop :for worker :across (pool-workers pool)
+                           :thereis (worker-failure worker))))
+        (when failure
+          (error failure)))))
   (values))
 
-(defun set-worker-count (count)
+(defun set-worker-count (count &key worker-around)
   "Use COUNT workers for parallel work from now on, or the default number
-if COUNT is NIL. Stops the global pool if it is running; the next
-parallel operation starts a pool of the new size."
+if COUNT is NIL. Stops the global pool if it is running, which signals
+any failure of its worker-around hook, as SHUTDOWN does; the next
+parallel operation starts a pool of the new size.
+
+WORKER-AROUND, unless it is NIL, is a function designator for the
+worker-around hook of the pools started from now on. Each worker calls
+it once, in its own thread, with the index of the worker and a thunk,
+which the hook must call exactly once, from that thread. The thunk runs
+the worker's tasks until the pool shuts down, then returns. The hook can
+thus bind special variables, which tasks see, or pin the thread to a
+processor, before calling the thunk, and free resources afterwards. It
+runs with *STANDARD-OUTPUT*, *ERROR-OUTPUT* and *TRACE-OUTPUT* bound as
+for tasks, and with CURRENT-WORKER-INDEX returning its index.
+
+Outside its thunk, the hook must not use the pool, nor wait for other
+threads that do, nor shut down or resize it. The operation that starts
+a pool waits until every hook has called its thunk; if one signals a
+serious condition that it does not handle, or exits without calling its
+thunk, that operation stops the partial pool and signals the failure.
+Failures that occur later are signaled when the pool is stopped (see
+SHUTDOWN)."
   (unless (typep count '(or null (integer 1 #.most-positive-fixnum)))
     (panic "The number of workers must be a positive integer, not ~S." count))
-  (when *worker*
+  (unless (typep worker-around '(or function symbol))
+    (panic "A worker-around hook must be a function designator or NIL, not ~S." worker-around))
+  (when (or *worker* *around-worker*)
     (panic "The Coalton worker pool cannot be resized from one of its own workers."))
   (backend:with-mutex (**pool-lock**)
-    (setf **configured-worker-count** count))
+    (setf **configured-worker-count** count
+          **configured-worker-around** worker-around))
   (shutdown)
   (values))
 
 (defun current-worker-index ()
   "The index of the worker running the current thread, in [0, (WORKER-COUNT)),
-or NIL if the current thread is not a worker."
-  (let ((worker *worker*))
+or NIL if the current thread is not a worker. A worker-around hook gets
+the index of its worker, inside and outside its thunk."
+  (let ((worker (or *worker* *around-worker*)))
     (and worker (worker-index worker))))
 
 ;;; An image cannot be saved while threads other than the main thread
