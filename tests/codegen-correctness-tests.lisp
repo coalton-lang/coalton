@@ -1332,13 +1332,49 @@
                             (coalton-impl/codegen/resolve-instance:resolve-dict eq-int nil env) env)))
            (result (funcall (funcall function evidence) 3)))
       (is (typep result (tc:lisp-type (ast:node-type rhs) env))))
-    (let* ((closed-rhs (coalton-impl/codegen/resolve-instance:resolve-dict eq-list nil env))
-           (closed-let (ast:make-node-let :type (ast:node-type closed-rhs)
-                                         :bindings (list (cons saved closed-rhs))
-                                         :subexpr (ast:make-node-local-variable
-                                                   :type (ast:node-type closed-rhs) :value saved))))
-      (is (not (ast:node-let-p
-                (coalton-impl/codegen/constant-propagation:propagate-constants closed-let env)))))))
+    (dolist (closed-rhs
+              (list (coalton-impl/codegen/resolve-instance:resolve-dict eq-list nil env)
+                    (ast:make-node-direct-application
+                     :type (ast:node-type rhs) :properties nil
+                     :rator-type (ast:node-type (ast:node-application-rator rhs))
+                     :rator (ast:node-variable-value (ast:node-application-rator rhs))
+                     :rands (list (coalton-impl/codegen/resolve-instance:resolve-dict eq-int nil env)))))
+      (let ((closed-let (ast:make-node-let :type (ast:node-type closed-rhs)
+                                          :bindings (list (cons saved closed-rhs))
+                                          :subexpr (ast:make-node-local-variable
+                                                    :type (ast:node-type closed-rhs) :value saved))))
+        (is (not (ast:node-let-p
+                  (coalton-impl/codegen/constant-propagation:propagate-constants closed-let env))))))
+    (let* ((f (gensym "F"))
+           (arg (gensym "ARG"))
+           (evidence (coalton-impl/codegen/resolve-instance:resolve-dict eq-int nil env))
+           (function-type (tc:make-function-ty :positional-input-types (list tc:*integer-type*)
+                                             :output-types (list (ast:node-type evidence))))
+           (call (ast:make-node-direct-application
+                  :type (ast:node-type evidence) :properties nil :rator-type function-type
+                  :rator f :rands (list (ast:make-node-literal :type tc:*integer-type* :value 0))))
+           (dict (ast:make-node-application
+                  :type (ast:node-type rhs) :properties nil
+                  :rator (ast:node-application-rator rhs) :rands (list call)))
+           (node (ast:make-node-bind
+                  :type (ast:node-type rhs) :name f
+                  :expr (ast:make-node-abstraction :type function-type :vars (list arg) :subexpr evidence)
+                  :body (ast:make-node-let
+                         :type (ast:node-type rhs) :bindings (list (cons saved dict))
+                         :subexpr (ast:make-node-bind
+                                   :type (ast:node-type rhs) :name f
+                                   :expr (ast:make-node-abstraction
+                                          :type function-type :vars (list arg)
+                                          :subexpr (ast:make-node-lisp
+                                                    :type (ast:node-type evidence) :vars nil
+                                                    :form '((throw :captured nil))))
+                                   :body (ast:make-node-local-variable
+                                          :type (ast:node-type rhs) :value saved)))))
+           (optimized (coalton-impl/codegen/constant-propagation:propagate-constants node env)))
+      (dolist (tree (list node optimized))
+        (is (typep (catch :captured
+                     (eval (coalton-impl/codegen/codegen-expression:codegen-expression tree env)))
+                   (tc:lisp-type (ast:node-type rhs) env)))))))
 
 (deftest codegen-binding-list-nonrecursive-initializers ()
   (let* ((ty tc:*integer-type*)
