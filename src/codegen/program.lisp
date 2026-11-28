@@ -238,7 +238,7 @@ redefinition cleans ENV."
                #+sbcl (and (eq sb-ext:*block-compile-default* ':specified)
                            definition-names)
                #-sbcl nil)
-             (sccs (node-binding-sccs definitions))
+             (sccs (node-binding-sccs definitions env))
              (lisp-forms (tc:translation-unit-lisp-forms translation-unit)))
 
         (values
@@ -389,7 +389,6 @@ redefinition cleans ENV."
                    :collect `(declaim (inline ,name))))
          (definition-forms
            (append
-            stale-stub-forms
             (loop :for (name . node) :in bindings
                   :if (node-abstraction-p node)
                     :append
@@ -481,6 +480,8 @@ redefinition cleans ENV."
      special-declarations
      (wrap-forms-with-low-type-check
       global-definitions)
+     (wrap-forms-with-low-type-check
+      stale-stub-forms)
      function-type-declarations
      worker-pre-declarations
      inline-declarations

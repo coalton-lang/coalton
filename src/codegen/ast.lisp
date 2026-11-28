@@ -508,14 +508,41 @@ thrown, before unwinding. Branches of `catch` run after unwinding."
 ;;; Functions
 ;;;
 
-(defun node-binding-sccs (bindings)
-  "Returns a list of SCCs ordered from least to most depended on."
-  (declare (type binding-list bindings))
+(defun node-binding-sccs (bindings &optional env)
+  "Returns a list of SCCs ordered from least to most depended on.
+When ENV is supplied, references to worker entrypoint symbols are attributed
+to their owning binding in BINDINGS."
+  (declare (type binding-list bindings)
+           (type (or null tc:environment) env))
 
-  (let ((binding-names (mapcar #'car bindings)))
+  (let ((owner-table (make-hash-table :test #'eq)))
+    (loop :for (name . _) :in bindings
+          :do (setf (gethash name owner-table) name)
+              (when env
+                (let ((entry (tc:lookup-function env name :no-error t)))
+                  (when entry
+                    (dolist (spec (tc:function-env-entry-entrypoints entry))
+                      (setf (gethash (tc:entrypoint-spec-symbol spec) owner-table)
+                            name))))))
     (algo:tarjan-scc
      (loop :for (name . node) :in bindings
-           :collect (cons name (intersection binding-names (node-variables node)))))))
+           :collect (cons name
+                          (let ((deps nil))
+                            (dolist (var (node-variables node))
+                              (alexandria:when-let ((owner (gethash var owner-table)))
+                                (pushnew owner deps :test #'eq)))
+                            (when env
+                              (let ((entry (tc:lookup-function env name :no-error t)))
+                                (when entry
+                                  (dolist (spec (tc:function-env-entry-entrypoints entry))
+                                    (let ((worker-node (tc:lookup-code env
+                                                                       (tc:entrypoint-spec-symbol spec)
+                                                                       :no-error t)))
+                                      (when worker-node
+                                        (dolist (var (node-variables worker-node))
+                                          (alexandria:when-let ((owner (gethash var owner-table)))
+                                            (pushnew owner deps :test #'eq)))))))))
+                            deps))))))
 
 (defun node-rands (node)
   (declare (type (or node-application node-direct-application))
