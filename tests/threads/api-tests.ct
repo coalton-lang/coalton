@@ -252,7 +252,30 @@ sensitive to order."
   (let ((failing (par:async (fn () (throw (ThreadsTestError "future failed"))))))
     (is (== "future failed"
             (catch (par:await failing)
+              ((ThreadsTestError message) message))))
+    (is (== "future failed"
+            (catch (progn (par:try-await failing) "no error")
               ((ThreadsTestError message) message))))))
+
+(define-test threads-parallel-try-await ()
+  ;; Poll from a worker before releasing the child. The timeout makes a
+  ;; poll that waits for (or runs) the child fail instead of hanging.
+  (let ((gate (semaphore:new 0)))
+    (let (values worker-poll future) =
+      (par:scope
+       (fn (_)
+         (let ((child (par:async
+                        (fn ()
+                          (unless (semaphore:wait-timeout! gate 10.0)
+                            (error "Timed out waiting for try-await to return"))
+                          False))))
+           (values (par:try-await child) child)))))
+    (let caller-poll = (par:try-await future))
+    (semaphore:signal! gate)
+    (is (== None worker-poll))
+    (is (== None caller-poll))
+    (is (== False (par:await future)))
+    (is (== (Some False) (par:try-await future)))))
 
 (define-test threads-task-errors-by-type ()
   ;; An exception thrown by a task can be caught by type, bound, and

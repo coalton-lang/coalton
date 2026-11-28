@@ -26,7 +26,7 @@ in the Coalton manual
 
 | Package | Contents |
 |---------|----------|
-| `coalton/threads/parallel` | Fork-join (`join`), scoped tasks (`scope`, `spawn`), futures (`async`, `await`), and parallel loops, reductions, maps and sorting |
+| `coalton/threads/parallel` | Fork-join (`join`), scoped tasks (`scope`, `spawn`), futures (`async`, `await`, `try-await`), and parallel loops, reductions, maps and sorting |
 | `coalton/threads/thread` | Operating-system threads: `spawn`, `join` |
 | `coalton/threads/mutex` | `Mutex`, `with-lock` |
 | `coalton/threads/condition-variable` | `ConditionVariable` |
@@ -96,7 +96,9 @@ The main operations are:
 - `scope` and `spawn` run any number of tasks for their effects. `scope`
   returns once every task spawned in it has finished.
 - `async` starts a computation and returns a `Future`, and `await`
-  returns its value.
+  returns its value. `try-await` polls without waiting or running any
+  tasks: it returns `None` if the future is not ready, returns `Some` of
+  its value on success, or re-signals its error.
 - `for-range!`, `map-reduce-range` and `fold-map-range` loop over
   ranges of integers; `for-chunks!` and `map-reduce-chunks` do the same
   a chunk at a time.
@@ -148,9 +150,12 @@ such as spawning a task in a scope that has finished, signal a `Panic`.
 - `(par:shutdown!)` stops the workers; they start again when needed.
   The workers are stopped automatically before `save-lisp-and-die`,
   which requires that no other threads be running.
-- Setting `coalton/threads/runtime:*debug-tasks*` to true in the REPL
-  makes an error in a task enter the debugger in the worker thread that
-  ran it, before it is transferred to the waiting thread.
+- Setting `coalton/threads/runtime:*debug-tasks*` globally to true in
+  the Lisp REPL invokes the debugger in the failing task or thread
+  before its stack unwinds. To enable it for just one `thread:spawn`
+  thread, bind it inside the spawned function instead. Select the
+  `TRANSFER-ERROR` restart to save the condition for `join` or `await`
+  as usual.
 
 Worker threads write to the output streams that were current when the
 pool started.
@@ -218,6 +223,10 @@ threads. Timeouts, as in `channel:recv-timeout!`, are in seconds, as for
 - **Locks.** Do not hold a mutex while calling a parallel operation. A
   worker that waits inside `join`, `await` or `scope` runs other tasks
   in the meantime, and one of them could try to acquire the same mutex.
+- **Per-worker scratch.** `(par:worker-index)` identifies the worker,
+  not the task. A nested task on the same worker gets the same index.
+  Release the worker's scratch buffer before calling a parallel
+  operation, or borrow a separate buffer for each active call.
 - **Dynamic environment.** A task may run on the thread that started
   the operation, or on any worker. Only in the former case does it see
   the dynamic variable bindings, handlers, and resumptions established

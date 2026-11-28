@@ -49,7 +49,9 @@ tasks on a pool of worker threads."))
 
   (declare spawn ((Void -> :a) &key (:name String) -> Thread :a))
   (define (spawn thunk &key (name "Coalton thread"))
-    "Start a thread, named `name`, that calls `thunk`. Output from the new thread goes to the output streams of the calling thread."
+    "Start a thread, named `name`, that calls `thunk`. Output from the new thread goes to the output streams of the calling thread.
+
+By default, an unhandled error is saved for `join`. To debug just this thread before it unwinds, bind the Lisp variable `coalton/threads/runtime:*debug-tasks*` to true inside `thunk`. A binding around `spawn` is not inherited. Choose the `TRANSFER-ERROR` restart in the debugger to save the condition for `join` as usual."
     ;; NAME is also the name of a function of this package, which must
     ;; not be bound by the Lisp code, in case this function is inlined.
     (let ((thread-name name))
