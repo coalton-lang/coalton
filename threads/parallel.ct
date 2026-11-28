@@ -118,15 +118,35 @@ the operation signal `TaskAborted`."))
     (lisp (-> UFix) ()
       (rt:worker-count)))
 
-  (declare set-worker-count! (UFix -> Void))
-  (define (set-worker-count! count)
-    "Use `count` worker threads, which must be positive, for parallel tasks from now on. This stops the current workers, if any, after they finish all submitted work. It must not be called from a task, nor while other threads are running parallel operations."
-    (lisp (-> Void) (count)
-      (rt:set-worker-count count)))
+  (declare set-worker-count! (UFix &key (:worker-around (Optional (UFix * (Void -> Void) -> Void))) -> Void))
+  (define (set-worker-count! count &key (worker-around None))
+    "Use `count` worker threads, which must be positive, for parallel tasks from now on. This stops the current workers, if any, after they finish all submitted work. It must not be called from a task, nor while other threads are running parallel operations.
+
+A `worker-around` hook, if given, is called by each worker thread when it starts, with the index of the worker and a function `run`, which the hook must call exactly once, from the same thread. `run` executes tasks until the workers are stopped, then returns. Before calling `run`, the hook can prepare the thread, for example by pinning it to a processor, by binding dynamic variables, which the worker's tasks see, or by allocating a resource for the worker; afterwards, it can clean up, as with `protect`. Outside `run`, the hook must not use parallel operations, nor wait for threads that do, nor stop or resize the workers; `worker-index` returns its index there too. Omitting `worker-around` removes any hook.
+
+The parallel operation that starts the workers waits until every hook has called `run`. If a hook signals an error that it does not handle, or returns without calling `run`, the operation stops the workers and signals that error. Errors that hooks signal later, and hooks whose `run` is unwound before the workers stop, are reported by an error from `shutdown!` or `set-worker-count!`, once the workers have stopped.
+
+For example, with `pin-to-processor!`, `make-buffer` and `free-buffer!` provided by the program:
+
+```lisp
+(par:set-worker-count! 8
+  :worker-around (Some (fn (index run)
+                         (pin-to-processor! index)
+                         (dynamic-bind ((*buffer* (make-buffer)))
+                           (protect (run)
+                             (free-buffer! *buffer*))))))
+```"
+    (match worker-around
+      ((None)
+       (lisp (-> Void) (count)
+         (rt:set-worker-count count)))
+      ((Some around)
+       (lisp (-> Void) (count around)
+         (rt:set-worker-count count :worker-around around)))))
 
   (declare shutdown! (Void -> Void))
   (define (shutdown!)
-    "Stop the worker threads after they finish all submitted work. The next parallel operation starts them again. This must not be called from a task, nor while other threads are running parallel operations."
+    "Stop the worker threads after they finish all submitted work. The next parallel operation starts them again. This must not be called from a task, nor while other threads are running parallel operations. If the workers have a `worker-around` hook (see `set-worker-count!`) that failed, signal its error once the workers have stopped."
     (lisp (-> Void) ()
       (rt:shutdown)))
 

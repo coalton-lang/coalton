@@ -367,6 +367,44 @@ sensitive to order."
           ((Some i) (< i (par:worker-count)))
           ((None) False)))))
 
+(coalton-toplevel
+  (declare *threads-test-worker-tag* (Optional UFix))
+  (define *threads-test-worker-tag* None))
+
+(define-test threads-parallel-worker-around ()
+  ;; Each worker calls the hook around its life: tasks see the dynamic
+  ;; bindings that the hook makes, and the hook cleans up when the
+  ;; workers stop.
+  (let ((started (atomic:new Nil))
+        (stopped (atomic:new Nil)))
+    (protect
+        (progn
+          (par:set-worker-count!
+           3
+           :worker-around (Some (fn (index run)
+                                  (atomic:push! started (== (Some index) (par:worker-index)))
+                                  (dynamic-bind ((*threads-test-worker-tag* (Some index)))
+                                    (protect (run)
+                                      (atomic:push! stopped index))))))
+          (let ((tagged (par:map-reduce-range 0 1000
+                                              (fn (_) (== *threads-test-worker-tag* (par:worker-index)))
+                                              (fn (a b) (and a b))
+                                              True
+                                              :grain 1)))
+            (is tagged))
+          (let ((starts (atomic:read started)))
+            (is (== 3 (length starts)))
+            (is (all (fn (b) b) starts)))
+          (is (== Nil (atomic:read stopped)))
+          (par:shutdown!)
+          (let ((indices (atomic:read stopped)))
+            (is (== 3 (length indices)))
+            (is (== 3 (length (remove-duplicates indices))))
+            (is (all (fn (i) (< i 3)) indices))))
+      (lisp (-> Void) ()
+        (coalton/threads/runtime:set-worker-count cl:nil)
+        (cl:values)))))
+
 ;;; Data parallelism
 
 (define-test threads-parallel-ranges ()
