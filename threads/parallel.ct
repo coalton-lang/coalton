@@ -31,6 +31,7 @@
    #:Future
    #:async
    #:await
+   #:try-await
    #:done?
    #:TaskAborted
 
@@ -64,7 +65,8 @@ spreads to where processors are free.
   use at fine granularity.
 - `scope` and `spawn` run any number of tasks for their effects, and
   wait for all of them.
-- `async` and `await` compute values with futures.
+- `async` and `await` compute values with futures. `try-await` polls a
+  future without waiting.
 - `for-range!`, `map-reduce-range`, `fold-map-range`, `for-each!`,
   `map-into!`, `map-reduce`, `fold-map`, `map` and `sort!` operate on
   ranges and on collections, such as vectors and `Seq`s. They split work
@@ -130,7 +132,9 @@ the operation signal `TaskAborted`."))
 
   (declare worker-index (Void -> Optional UFix))
   (define (worker-index)
-    "The index, between 0 and `(worker-count)` exclusive, of the worker thread calling this function, or `None` if it is called from another thread. This can be used to give each worker its own scratch space."
+    "The index, between 0 and `(worker-count)` exclusive, of the calling worker thread, or `None` outside the pool.
+
+The index identifies a worker, not a task. A worker waiting in `join`, `await` or a `scope` may run another task with the same index. Borrow per-worker scratch space only for leaf work, releasing it before calling another parallel operation, or give each active call its own buffer."
     (if (lisp (-> Boolean) ()
           (cl:and (rt:current-worker-index) cl:t))
         (Some (lisp (-> UFix) ()
@@ -204,9 +208,16 @@ A worker awaiting a computation that has not started runs it itself; a worker aw
 
   (declare done? (Future :a -> Boolean))
   (define (done? future)
-    "Has the computation of `future` finished?"
+    "Has the computation of `future` finished? Once true, it stays true: a subsequent `await` does not wait or run other tasks."
     (lisp (-> Boolean) (future)
-      (rt:future-done-p future))))
+      (rt:future-done-p future)))
+
+  (declare try-await (Future :a -> Optional :a))
+  (define (try-await future)
+    "Poll `future` without waiting or running any tasks. Return `None` if its computation has not finished, or `Some` of its value if it has. If the computation failed, signal its error again as `await` does."
+    (if (done? future)
+        (Some (await future))
+        None)))
 
 ;;;
 ;;; Data parallelism

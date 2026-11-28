@@ -438,14 +438,24 @@ COLLATZ> (coalton (collatz-report 1000000))
 #.(TUPLE #.(TUPLE 837799 524) 131434272)
 ```
 
-A future may be awaited any number of times, by any thread, and
-`par:done?` tells whether its computation has finished. Futures suit
-independent computations, like the two parts of this report. For
-divide-and-conquer algorithms, prefer `join` and scopes: a worker that
-waits for a `join` or a scope can run the tasks that the computation it
-waits for has created, but a worker that awaits a future running on
-another worker can only run tasks of its own computation in the
-meantime, and may sit idle.
+A future may be awaited any number of times, by any thread. To check for
+a result without waiting or running any tasks, use `(par:try-await future)`.
+It returns `None` if the computation is still pending, `Some` of its
+value if it succeeded, and re-signals its error if it failed. If you only
+need to know whether the future has finished, use `par:done?`.
+
+Polling one future does not wait for progress from other tasks. If a
+coordinator thread needs to wake when *any* task reports progress, send
+the updates to a [channel](#threads-and-channels) and wait for an update
+with `channel:recv-timeout!`. On a pool worker, use `await` rather than
+polling in a loop: if all workers poll, none can run the work.
+
+Futures suit independent computations, like the two parts of this
+report. For divide-and-conquer algorithms, prefer `join` and scopes: a
+worker that waits for a `join` or a scope can run the tasks that the
+computation it waits for has created, but a worker that awaits a future
+running on another worker can only run tasks of its own computation in
+the meantime, and may sit idle.
 
 ## Errors
 
@@ -493,9 +503,14 @@ its tasks are done. A future, on the other hand, keeps running when a
 thread awaiting it is unwound.
 
 When debugging in the REPL, evaluate `(setf
-coalton/threads/runtime:*debug-tasks* t)`: an error in a task then
-enters the debugger in the worker thread that ran the task, before it is
-transferred to the waiting thread.
+coalton/threads/runtime:*debug-tasks* t)`. An unhandled error in a
+parallel task or a plain `thread:spawn` thread then calls Lisp's
+`invoke-debugger` in the failing thread, before its stack unwinds. On
+SBCL this honors `sb-ext:*invoke-debugger-hook*` in that thread. To
+enable this for just one spawned thread, bind `*debug-tasks*` to true
+inside its function, not around the call to `thread:spawn`. Choose the
+`TRANSFER-ERROR` restart to let the runtime save the condition as usual;
+`await` or `thread:join`, for example, will still signal it again.
 
 ### Handlers and resumptions
 
@@ -648,6 +663,11 @@ A few more rules keep parallel programs correct:
 - Do not hold a mutex while calling a parallel operation. A worker that
   waits inside `join`, `await` or a scope runs other tasks in the
   meantime, and one of them could try to acquire the same mutex.
+- `(par:worker-index)` identifies a worker thread, not a task. If you
+  use it to index scratch buffers, release the buffer before any nested
+  parallel call: another task could run on the same worker and overwrite
+  it. If scratch must stay live across the call, give each active call
+  its own buffer instead.
 - A task must not wait for another task, except with `join`, `await` or
   the end of a scope; otherwise, the program can deadlock.
 - A `for` loop updates its variables in place, so a task created in the
