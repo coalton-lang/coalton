@@ -95,22 +95,19 @@ code is a scalar constant, return that constant node."
          nil)))
 
 (defun closed-dictionary-node-p (node env)
-  "Only move dictionaries which cannot capture a local or dynamic binding."
-  (when (dictionary-node-p node env)
-    (traverse
-     node
-     (list
-      (action (:before node-local-variable node)
-        (declare (ignore node))
-        (return-from closed-dictionary-node-p nil))
-      (action (:before node-dynamic-variable node)
-        (declare (ignore node))
-        (return-from closed-dictionary-node-p nil))
-      (action (:before node-lisp node)
-        (when (node-lisp-vars node)
-          (return-from closed-dictionary-node-p nil))
-        (values))))
-    t))
+  "Prove static evidence using only global instances and their constructors."
+  (and (dictionary-node-p node env)
+       (typecase node
+         (node-global-variable t)
+         (node-application
+          (and (null (node-application-keyword-rands node))
+               (every (lambda (rand) (closed-dictionary-node-p rand env))
+                      (node-application-rands node))))
+         (node-direct-application
+          (and (null (node-direct-application-keyword-rands node))
+               (every (lambda (rand) (closed-dictionary-node-p rand env))
+                      (node-direct-application-rands node))))
+         (t nil))))
 
 (defun constant-node-p (env node constant-bindings)
   "If NODE is a constant, returns the constant value corresponding to it.
