@@ -140,9 +140,16 @@ applied to integer literal CONSTANT-NODE, fold it to a `node-literal`."
            (values (or null node-literal) &optional))
   (when (and (node-literal-p constant-node)
              (integerp (node-literal-value constant-node))
-             (= 1 (length (node-lisp-form node))))
+             (= 1 (length (node-lisp-form node)))
+             (tc:tycon-p (node-type node))
+             (member (tc:tycon-name (node-type node))
+                     '(coalton:Bit coalton:U8 coalton:U16 coalton:U32 coalton:U64
+                       coalton:I8 coalton:I16 coalton:I32 coalton:I64
+                       coalton:IFix coalton:UFix coalton:Integer)
+                     :test #'eq))
     (let* ((val (node-literal-value constant-node))
            (target-ty (node-type node))
+           (target-name (tc:tycon-name target-ty))
            (form (first (node-lisp-form node)))
            (lisp-ty (tc:lisp-type target-ty env)))
       (cond
@@ -172,7 +179,8 @@ applied to integer literal CONSTANT-NODE, fold it to a `node-literal`."
                     (make-node-literal :type target-ty :value wrapped))))))
 
         ;; (cl:ldb (cl:byte 1 0) x) from Num Bit fromInt
-        ((and (consp form)
+        ((and (eq target-name 'coalton:Bit)
+              (consp form)
               (= 3 (length form))
               (eq 'cl:ldb (first form))
               (equal '(cl:byte 1 0) (second form))
@@ -184,14 +192,23 @@ applied to integer literal CONSTANT-NODE, fold it to a `node-literal`."
               (= 2 (length form))
               (symbolp (first form))
               (eq lisp-var (second form))
-              (member (symbol-name (first form))
-                      '("%HANDLE-8BIT-OVERFLOW"
-                        "%HANDLE-16BIT-OVERFLOW"
-                        "%HANDLE-32BIT-OVERFLOW"
-                        "%HANDLE-64BIT-OVERFLOW"
-                        "%HANDLE-FIXNUM-OVERFLOW")
-                      :test #'string=)
-              (ignore-errors (typep val lisp-ty)))
+              (let ((pkg (find-package "COALTON/MATH/NUM-DEFINING-MACROS")))
+                (and pkg (eq pkg (symbol-package (first form)))))
+              (or (and (eq target-name 'coalton:I8)
+                       (string= "%HANDLE-8BIT-OVERFLOW" (symbol-name (first form)))
+                       (typep val '(signed-byte 8)))
+                  (and (eq target-name 'coalton:I16)
+                       (string= "%HANDLE-16BIT-OVERFLOW" (symbol-name (first form)))
+                       (typep val '(signed-byte 16)))
+                  (and (eq target-name 'coalton:I32)
+                       (string= "%HANDLE-32BIT-OVERFLOW" (symbol-name (first form)))
+                       (typep val '(signed-byte 32)))
+                  (and (eq target-name 'coalton:I64)
+                       (string= "%HANDLE-64BIT-OVERFLOW" (symbol-name (first form)))
+                       (typep val '(signed-byte 64)))
+                  (and (eq target-name 'coalton:IFix)
+                       (string= "%HANDLE-FIXNUM-OVERFLOW" (symbol-name (first form)))
+                       (typep val 'fixnum))))
          (make-node-literal :type target-ty :value val))
 
         (t

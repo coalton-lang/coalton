@@ -775,10 +775,8 @@ Returns a `node'.")
                                         :value val)
                      (make-full-call)))
                 (coalton:UFix
-                 (if (and (typep val 'fixnum) (not (minusp val)))
-                     (make-node-literal :type tc:*ufix-type*
-                                        :value val)
-                     (make-full-call)))
+                 (make-node-literal :type tc:*ufix-type*
+                                    :value (mod val (1+ most-positive-fixnum))))
                 (coalton:F32
                  (alexandria:if-let ((f (ignore-errors (coerce val 'single-float))))
                    (make-node-literal :type tc:*single-float-type*
