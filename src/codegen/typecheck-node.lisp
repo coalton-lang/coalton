@@ -310,6 +310,7 @@ rigid skolem flags so post-translation codegen typechecking can unify physical s
   (:method ((expr node-match) env)
     (declare (type tc:environment env)
              (values tc:ty))
+    (typecheck-node (node-match-expr expr) env)
     (let ((type (node-type expr)))
       (loop :for branch :in (node-match-branches expr)
             :for subexpr-ty := (typecheck-node branch env) :do
@@ -333,6 +334,7 @@ rigid skolem flags so post-translation codegen typechecking can unify physical s
     (declare (type tc:environment env)
              (values tc:ty))
     (let ((type (node-type expr)))
+      (unify-codegen-types nil type (typecheck-node (node-catch-expr expr) env) env)
       (loop :for branch :in (node-catch-branches expr)
             :for subexpr-ty := (typecheck-node branch env) :do
               (unify-codegen-types nil type subexpr-ty env))
@@ -342,6 +344,7 @@ rigid skolem flags so post-translation codegen typechecking can unify physical s
     (declare (type tc:environment env)
              (values tc:ty))
     (let ((type (node-type expr)))
+      (unify-codegen-types nil type (typecheck-node (node-resumable-expr expr) env) env)
       (loop :for branch :in (node-resumable-branches expr)
             :for subexpr-ty := (typecheck-node branch env) :do
               (unify-codegen-types nil type subexpr-ty env))
