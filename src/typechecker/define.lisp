@@ -754,7 +754,9 @@ BODY may be either a parser NODE-BODY or a typed NODE-BODY."
 
 Each keyword's default is checked before the binder is added to the local
 environment, ensuring sequential visibility (later defaults can reference
-earlier keywords, but not themselves)."
+earlier keywords, but not themselves).
+
+The returned predicate list has fresh cons cells and may be destructively combined."
   (declare (type parser:keyword-param-list keyword-params)
            (type hash-table expected-keyword-table)
            (type tc:substitution-list subs)
@@ -765,7 +767,7 @@ earlier keywords, but not themselves)."
   (let ((typed-keyword-params nil)
         (keyword-entry-types nil)
         (keyword-prefix-nodes nil)
-        (preds nil)
+        (reversed-preds nil)
         (accessors nil))
     (dolist (param keyword-params)
       (let* ((binder (parser:keyword-param-binder param))
@@ -809,10 +811,11 @@ earlier keywords, but not themselves)."
                         :else default-node)
                  :location location)
                 keyword-prefix-nodes)
-          (setf preds (append preds preds_))
+          ;; Child predicate lists may also be stored on typed nodes.
+          (setf reversed-preds (revappend preds_ reversed-preds))
           (setf accessors (append accessors accessors_)))))
     (values typed-keyword-params keyword-entry-types keyword-prefix-nodes
-            preds accessors subs)))
+            (nreverse reversed-preds) accessors subs)))
 
 (defun resolve-tyvar-application-type (fun-ty node expected-type subs
                                        positional-rands keyword-rands)
@@ -1721,7 +1724,7 @@ lowered back to the ordinary nested-let representation and inferred there."
 
   (check-rec-node-tail-calls node)
 
-  (let ((preds nil)
+  (let ((reversed-preds nil)
         (accessors nil)
         (init-binding-info nil)
         (call-env env)
@@ -1742,7 +1745,7 @@ lowered back to the ordinary nested-let representation and inferred there."
                 (tc-env-shadow-definition call-env
                                           (node-variable-name (node-let-binding-name typed-binding))
                                           binding-scheme))
-          (setf preds (append preds binding-preds))
+          (setf reversed-preds (revappend binding-preds reversed-preds))
           (push (cons typed-binding binding-qual-ty) init-binding-info))))
 
     (setf init-binding-info (nreverse init-binding-info))
@@ -1753,7 +1756,7 @@ lowered back to the ordinary nested-let representation and inferred there."
                    :collect
                      (multiple-value-bind (arg-ty arg-preds)
                          (tc-env-lookup-value call-env arg)
-                       (setf preds (append preds arg-preds))
+                       (setf reversed-preds (revappend arg-preds reversed-preds))
                        (list arg arg-ty arg-preds))))
            (param-types
              (loop :for (_arg arg-ty _preds) :in arg-info
@@ -1850,11 +1853,9 @@ lowered back to the ordinary nested-let representation and inferred there."
                            (attach-explicit-binding-type
                             (tc:apply-substitution subs binding)
                             (tc:apply-substitution subs qual-ty)))))
-            (setf preds (tc:apply-substitution subs preds))
-            (setf preds (append preds binding-preds))
             (values
              ty
-             preds
+             (nconc (tc:apply-substitution subs (nreverse reversed-preds)) binding-preds)
              accessors
              (make-node-let
               :type (tc:qualify nil ty)
@@ -2281,7 +2282,7 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
              (type tc-env env)
              (values tc:ty tc:ty-predicate-list accessor-list node-values tc:substitution-list &optional))
 
-    (let ((preds nil)
+    (let ((reversed-preds nil)
           (accessors nil)
           (typed-values nil)
           (component-types nil))
@@ -2289,7 +2290,7 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
         (multiple-value-bind (component-ty preds_ accessors_ typed-value subs_)
             (infer-expression-type raw-value (tc:make-variable) subs env)
           (setf subs subs_)
-          (setf preds (append preds preds_))
+          (setf reversed-preds (revappend preds_ reversed-preds))
           (setf accessors (append accessors accessors_))
           (push typed-value typed-values)
           (push (tc:apply-substitution subs component-ty) component-types)))
@@ -2302,7 +2303,7 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
               (let ((type (tc:apply-substitution subs result-ty)))
                 (values
                  type
-                 preds
+                 (nreverse reversed-preds)
                  accessors
                  (make-node-values
                   :type (tc:qualify nil type)
@@ -2328,7 +2329,8 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
              (keyword-rands (or (parser:node-application-keyword-rands node) nil))
              (fun-ty_ (tc:apply-substitution subs fun-ty))
              (typed-rands (make-array (length positional-rands) :initial-element nil))
-             (typed-keyword-rands nil))
+             (typed-keyword-rands nil)
+             (reversed-preds (reverse preds)))
 
         (when (tc:tyvar-p fun-ty_)
           (multiple-value-bind (resolved-ty subs_)
@@ -2361,7 +2363,7 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
                   :do (multiple-value-bind (ty_ preds_ accessors_ node_ subs_)
                           (infer-expression-type rand expected-rand-ty subs env)
                         (declare (ignore ty_))
-                        (setf preds (append preds preds_))
+                        (setf reversed-preds (revappend preds_ reversed-preds))
                         (setf accessors (append accessors accessors_))
                         (setf subs subs_)
                         (setf (aref typed-rands idx) node_)))
@@ -2377,7 +2379,7 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
                                                  subs
                                                  env)
                         (declare (ignore ty_))
-                        (setf preds (append preds preds_))
+                        (setf reversed-preds (revappend preds_ reversed-preds))
                         (setf accessors (append accessors accessors_))
                         (setf subs subs_)
                         (setf (aref typed-rands idx) node_))))
@@ -2416,7 +2418,7 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
                                        subs
                                        env)
              (declare (ignore ty_))
-              (setf preds (append preds preds_))
+              (setf reversed-preds (revappend preds_ reversed-preds))
               (setf accessors (append accessors accessors_))
               (setf subs subs_)
               (push (make-node-application-keyword-arg
@@ -2452,9 +2454,8 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
                           :rator (tc:apply-substitution subs rator-node)
                           :rands (tc:apply-substitution subs (coerce typed-rands 'list))
                           :keyword-rands (tc:apply-substitution subs typed-keyword-rands))))
-                  (setf preds (append preds inst-preds))
                   (values type
-                          preds
+                          (nreconc reversed-preds inst-preds)
                           accessors
                           (wrap-expression-with-instantiated-predicates
                            app-node
@@ -2573,7 +2574,7 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
              (type tc-env env)
              (values tc:ty tc:ty-predicate-list accessor-list node-body tc:substitution-list))
 
-    (let* ((preds nil)
+    (let* ((reversed-preds nil)
            (accessors nil)
 
            ;; Infer the type of each node
@@ -2586,18 +2587,17 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
                                                        env)
                               (declare (ignore node_ty_))
                               (setf subs subs_)
-                              (setf preds (append preds preds_))
+                              (setf reversed-preds (revappend preds_ reversed-preds))
                               (setf accessors (append accessors accessors_))
                               node_))))
 
       (multiple-value-bind (ty preds_ accessors_ last-node subs)
           (infer-expression-type (parser:node-body-last-node node) expected-type subs env)
-        (setf preds (append preds preds_))
         (setf accessors (append accessors accessors_))
 
         (values
          ty
-         preds
+         (nreconc reversed-preds preds_)
          accessors
          (make-node-body
           :nodes body-nodes
@@ -2677,7 +2677,7 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
                                      body-result-ty
                                      subs
                                      env)
-            (setf preds (append (pattern-predicates typed-positional-params) default-preds preds))
+            (setf preds (nconc (pattern-predicates typed-positional-params) default-preds preds))
             (setf accessors (append default-accessors accessors))
             (let* ((body-ty (tc:apply-substitution subs body-ty))
                    (typed-body
@@ -2780,13 +2780,13 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
                  (tc-note first "first binding here")
                  (tc-note second "second binding here"))))
 
-    (let ((preds nil)
+    (let ((reversed-preds nil)
           (binding-nodes nil))
       (dolist (binding (parser:node-dynamic-let-bindings node))
         (multiple-value-bind (preds_ binding-node subs_)
             (infer-dynamic-binding-type binding subs env)
           (setf subs subs_)
-          (setf preds (append preds preds_))
+          (setf reversed-preds (revappend preds_ reversed-preds))
           (push binding-node binding-nodes)))
 
       (multiple-value-bind (ty preds_ accessors body-node subs)
@@ -2796,7 +2796,7 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
                                  env)
         (values
          ty
-         (append preds preds_)
+         (nreconc reversed-preds preds_)
          accessors
          (make-node-dynamic-let
           :type (tc:qualify nil ty)
@@ -2866,7 +2866,8 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
                                subs
                                env)
 
-      (let* (;; Infer the type of each pattern, unifying against expr-ty
+      (let* ((reversed-preds (reverse preds))
+             ;; Infer the type of each pattern, unifying against expr-ty
              (pat-nodes
                (loop :for branch :in (parser:node-match-branches node)
                      :for pattern := (parser:node-match-branch-pattern branch)
@@ -2874,7 +2875,7 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
                                   (infer-pattern-type pattern expr-ty subs env)
                                 (declare (ignore pat-ty))
                                 (setf subs subs_)
-                                (setf preds (append preds (pattern-predicates pat-node)))
+                                (setf reversed-preds (nreconc (pattern-predicates pat-node) reversed-preds))
                                 pat-node)))
 
              (ret-ty
@@ -2890,7 +2891,7 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
                                   (infer-expression-type body ret-ty subs env)
                                 (declare (ignore body-ty))
                                 (setf subs subs_)
-                                (setf preds (append preds preds_))
+                                (setf reversed-preds (revappend preds_ reversed-preds))
                                 (setf accessors (append accessors accessors_))
                                 body-node)))
 
@@ -2909,7 +2910,7 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
               (let ((type (tc:apply-substitution subs ret-ty)))
                 (values
                  type
-                 preds
+                 (nreverse reversed-preds)
                  accessors
                  (make-node-match
                   :type (tc:qualify nil type)
@@ -2937,7 +2938,8 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
                                  env)
         (declare (ignore expr-ty))
 
-        (let* (;; Parse the exception type of each `(the T pat)` branch.
+        (let* ((reversed-preds (reverse preds))
+               ;; Parse the exception type of each `(the T pat)` branch.
                (exception-types
                  (loop
                    :for branch :in (parser:node-catch-branches node)
@@ -2970,7 +2972,7 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
                            name))
                    :else
                      :do (setf subs subs_)
-                         (setf preds (append preds (pattern-predicates pat-node)))
+                         (setf reversed-preds (nreconc (pattern-predicates pat-node) reversed-preds))
                      :and :collect pat-node))
                ;; Infer type of each branch body, unifying against RET-TY so
                ;; catch branches can return Void or multiple values when the
@@ -2983,7 +2985,7 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
                                 (infer-expression-type body ret-ty subs env)
                               (declare (ignore body-ty))
                               (setf subs subs_)
-                              (setf preds (append preds preds_))
+                              (setf reversed-preds (revappend preds_ reversed-preds))
                               (setf accessors (append accessors accessors_))
                               body-node)))
 
@@ -3004,7 +3006,7 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
                 (let ((type (tc:apply-substitution subs ret-ty)))
                   (values
                    type
-                   preds
+                   (nreverse reversed-preds)
                    accessors
                    (make-node-catch
                     :type (tc:qualify nil type)
@@ -3027,7 +3029,8 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
                                (tc:make-variable)
                                subs
                                env)
-      (let* (;; infer type of each pattern, ensuring it is a resumption type
+      (let* ((reversed-preds (reverse preds))
+             ;; Infer type of each pattern, ensuring it is a resumption type
              (branch-pat-nodes
                (loop
                  :for branch :in (parser:node-resumable-branches node)
@@ -3039,7 +3042,7 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
                                  (tc-note pat-node "case pattern must construct a resumption type."))
                  :else 
                    :do (setf subs subs_)
-                       (setf preds (append preds (pattern-predicates pat-node)))
+                       (setf reversed-preds (nreconc (pattern-predicates pat-node) reversed-preds))
                    :and :collect pat-node))
              ;; Infer type of each branch body, it should unify with the expr/expected type
              (branch-body-nodes
@@ -3050,7 +3053,7 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
                               (infer-expression-type body expr-ty subs env)
                             (declare (ignore body-ty))
                             (setf subs subs_)
-                            (setf preds (append preds preds_))
+                            (setf reversed-preds (revappend preds_ reversed-preds))
                             (setf accessors (append accessors accessors_))
                             body-node)))
              (branch-nodes
@@ -3068,7 +3071,7 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
               (let ((type (tc:apply-substitution subs expr-ty)))
                 (values
                  type
-                 preds
+                 (nreverse reversed-preds)
                  accessors
                  (make-node-resumable
                   :type (tc:qualify nil type)
@@ -3551,7 +3554,7 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
              (type tc-env env)
              (values tc:ty tc:ty-predicate-list accessor-list node-or tc:substitution-list))
 
-    (let* ((preds nil)
+    (let* ((reversed-preds nil)
            (accessors nil)
 
            (body-nodes
@@ -3563,7 +3566,7 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
                                                        env)
                               (declare (ignore node_ty_))
                               (setf subs subs_)
-                              (setf preds (append preds preds_))
+                              (setf reversed-preds (revappend preds_ reversed-preds))
                               (setf accessors (append accessors accessors_))
                               node_))))
 
@@ -3572,7 +3575,7 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
             (setf subs (tc:unify subs tc:*boolean-type* expected-type))
             (values
              tc:*boolean-type*
-             preds
+             (nreverse reversed-preds)
              accessors
              (make-node-or
               :type (tc:qualify nil tc:*boolean-type*)
@@ -3591,7 +3594,7 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
              (type tc-env env)
              (values tc:ty tc:ty-predicate-list accessor-list node-and tc:substitution-list))
 
-    (let* ((preds nil)
+    (let* ((reversed-preds nil)
            (accessors nil)
 
            (body-nodes
@@ -3603,7 +3606,7 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
                                                        env)
                               (declare (ignore node_ty_))
                               (setf subs subs_)
-                              (setf preds (append preds preds_))
+                              (setf reversed-preds (revappend preds_ reversed-preds))
                               (setf accessors (append accessors accessors_))
                               node_))))
 
@@ -3612,7 +3615,7 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
             (setf subs (tc:unify subs tc:*boolean-type* expected-type))
             (values
              tc:*boolean-type*
-             preds
+             (nreverse reversed-preds)
              accessors
              (make-node-and
               :type (tc:qualify nil tc:*boolean-type*)
@@ -3755,7 +3758,7 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
              (type tc-env env)
              (values tc:ty tc:ty-predicate-list accessor-list node-for tc:substitution-list &optional))
 
-    (let ((preds nil)
+    (let ((reversed-preds nil)
           (accessors nil))
       (let* ((declare-table
                (validate-local-bindings (parser:node-for-bindings node)
@@ -3791,14 +3794,14 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
                               (infer-bindings-type (list init-binding) binding-declare-table subs loop-env
                                                    :generalize nil)
                             (setf subs subs_)
-                            (setf preds (append preds preds_))
+                            (setf reversed-preds (revappend preds_ reversed-preds))
                             (setf accessors (append accessors accessors_))
                             nodes))))
                  (t
                   (multiple-value-bind (preds_ accessors_ nodes subs_)
                       (infer-bindings-type init-bindings declare-table subs loop-env :generalize nil)
                     (setf subs subs_)
-                    (setf preds (append preds preds_))
+                    (setf reversed-preds (revappend preds_ reversed-preds))
                     (setf accessors (append accessors accessors_))
                     nodes)))))
         (tc:apply-substitution subs loop-env)
@@ -3826,7 +3829,7 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
                      loop-env)
                     (values nil nil nil nil subs))
               (declare (ignore termination-ty))
-              (setf preds (append preds preds_))
+              (setf reversed-preds (revappend preds_ reversed-preds))
               (setf accessors (append accessors accessors_))
 
               (multiple-value-bind (result-ty preds_ accessors_ returns-node subs)
@@ -3836,7 +3839,7 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
                                              subs
                                              loop-env)
                       (values (zero-result-type) nil nil nil subs))
-                (setf preds (append preds preds_))
+                (setf reversed-preds (revappend preds_ reversed-preds))
                 (setf accessors (append accessors accessors_))
 
                 (let ((binding-step-nodes
@@ -3851,7 +3854,7 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
                                                                        loop-env)
                                               (declare (ignore step-ty))
                                               (setf subs subs_)
-                                              (setf preds (append preds preds_))
+                                              (setf reversed-preds (revappend preds_ reversed-preds))
                                               (setf accessors (append accessors accessors_))
                                               step-node)))))
 
@@ -3861,7 +3864,6 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
                                              subs
                                              loop-env)
                     (declare (ignore body-ty))
-                    (setf preds (append preds preds_))
                     (setf accessors (append accessors accessors_))
 
                     (handler-case
@@ -3869,7 +3871,7 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
                           (setf subs (tc:unify subs result-ty expected-type))
                           (values
                            result-ty
-                           preds
+                           (nreconc reversed-preds preds_)
                            accessors
                            (make-node-for
                             :type (tc:qualify nil result-ty)
@@ -3981,7 +3983,7 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
              (type tc-env env)
              (values tc:ty tc:ty-predicate-list accessor-list node-cond tc:substitution-list &optional))
 
-    (let* ((preds nil)
+    (let* ((reversed-preds nil)
            (accessors nil)
 
            (ret-ty (tc:make-variable :kind tc:+kstar+ :allow-result-p t))
@@ -3995,7 +3997,7 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
                                                        env)
                               (declare (ignore clause-ty))
                               (setf subs subs_)
-                              (setf preds (append preds preds_))
+                              (setf reversed-preds (revappend preds_ reversed-preds))
                               (setf accessors (append accessors accessors_))
                               clause-node))))
 
@@ -4005,7 +4007,7 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
             (let ((type (tc:apply-substitution subs ret-ty)))
               (values
                type
-               preds
+               (nreverse reversed-preds)
                accessors
                (make-node-cond
                 :type (tc:qualify nil type)
@@ -4066,7 +4068,7 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
 
            (monad-symbol (util:find-symbol "MONAD" "COALTON/CLASSES"))
 
-           (preds nil)
+           (reversed-preds nil)
            (accessors nil)
 
            (nodes
@@ -4084,7 +4086,7 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
                                                           subs
                                                           env)
                                  (declare (ignore ty_))
-                                 (setf preds (append preds preds_))
+                                 (setf reversed-preds (revappend preds_ reversed-preds))
                                  (setf accessors (append accessors accessors_))
                                  (setf subs subs_)
                                  node_))
@@ -4097,7 +4099,7 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
                                                           subs
                                                           env)
                                  (declare (ignore ty_))
-                                 (setf preds (append preds preds_))
+                                 (setf reversed-preds (revappend preds_ reversed-preds))
                                  (setf accessors (append accessors accessors_))
                                  (setf subs subs_)
                                  node_))
@@ -4110,7 +4112,7 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
                                                           subs
                                                           env)
                                  (declare (ignore ty_))
-                                 (setf preds (append preds preds_))
+                                 (setf reversed-preds (revappend preds_ reversed-preds))
                                  (setf accessors (append accessors accessors_))
                                  (setf subs subs_)
                                  node_))
@@ -4125,7 +4127,7 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
                                                           subs
                                                           env)
                                  (declare (ignore ty_))
-                                 (setf preds (append preds preds_))
+                                 (setf reversed-preds (revappend preds_ reversed-preds))
                                  (setf accessors (append accessors accessors_))
                                  (setf subs subs_)
                                  node_))))))
@@ -4137,7 +4139,6 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
                                  subs
                                  env)
 
-        (setf preds (append preds preds_))
         (setf accessors (append accessors accessors_))
 
         (handler-case
@@ -4150,7 +4151,7 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
                  :class monad-symbol
                  :types (list m-type)
                  :location (source:location node))
-                preds)
+                (nreconc reversed-preds preds_))
                accessors
                (make-node-do
                 :type (tc:qualify nil ty)
@@ -4169,7 +4170,9 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
 ;;;
 
 (defun pattern-predicates (pattern)
-  "Collect constraints needed to convert and compare overloaded pattern literals."
+  "Collect constraints needed to convert and compare overloaded pattern literals.
+
+The returned list has fresh cons cells and may be destructively combined."
   (typecase pattern
     (pattern-literal
      (when (integerp (pattern-literal-value pattern))
@@ -4556,7 +4559,7 @@ printing an implicit weak variable notation."
            (type tc-env env)
            (values tc:ty-predicate-list accessor-list node-let-binding-list tc:substitution-list &optional))
 
-  (let ((preds nil)
+  (let ((reversed-preds nil)
         (accessors nil)
         (binding-nodes nil))
     (dolist (binding bindings)
@@ -4568,10 +4571,10 @@ printing an implicit weak variable notation."
         (multiple-value-bind (preds_ accessors_ nodes subs_)
             (infer-bindings-type (list binding) binding-declare-table subs env)
           (setf subs subs_)
-          (setf preds (append preds preds_))
+          (setf reversed-preds (revappend preds_ reversed-preds))
           (setf accessors (append accessors accessors_))
           (setf binding-nodes (append binding-nodes nodes)))))
-    (values preds accessors binding-nodes subs)))
+    (values (nreverse reversed-preds) accessors binding-nodes subs)))
 
 (defun nest-sequential-let-bindings (bindings body ty location)
   (declare (type node-let-binding-list bindings)
@@ -4749,7 +4752,7 @@ as a recursive function rather than a recursive value."
                               :unless (gethash name dec-table)
                                 :collect binding))
 
-         (preds nil)
+         (reversed-preds nil)
 
          (impl-binding-nodes
            ;; Infer only implicit bindings together; declared types are already in scope.
@@ -4759,7 +4762,7 @@ as a recursive function rather than a recursive value."
                                  ((source:location (parser:binding-name (first bindings))) env)
                                (infer-impls-binding-type bindings subs env :generalize generalize))
                            (setf subs subs_)
-                           (setf preds (append preds preds_))
+                           (setf reversed-preds (revappend preds_ reversed-preds))
                            nodes)))
 
          ;; Infer the type of each explicit bindings and check against the
@@ -4784,9 +4787,9 @@ as a recursive function rather than a recursive value."
                                          subs
                                          env))
                             (setf subs subs_)
-                            (setf preds (append preds preds_))
+                            (setf reversed-preds (revappend preds_ reversed-preds))
                             node_))))
-    (values preds
+    (values (nreverse reversed-preds)
             nil
             (append impl-binding-nodes expl-binding-nodes)
             subs)))
@@ -5445,7 +5448,7 @@ as a recursive function rather than a recursive value."
                      :for name := (parser:node-variable-name (parser:binding-name  binding))
                      :collect (add-implicit-binding-type name binding)))
 
-             (preds nil)
+             (reversed-preds nil)
 
              (accessors nil)
 
@@ -5457,9 +5460,11 @@ as a recursive function rather than a recursive value."
                      :collect (multiple-value-bind (preds_ accessors_ node_ subs_)
                                   (infer-binding-type binding ty subs env)
                                 (setf subs subs_)
-                                (setf preds (append preds preds_))
+                                (setf reversed-preds (revappend preds_ reversed-preds))
                                 (setf accessors (append accessors accessors_))
-                                node_))))
+                                node_)))
+
+             (preds (nreverse reversed-preds)))
 
         (tc:apply-substitution subs env)
 
