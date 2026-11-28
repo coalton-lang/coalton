@@ -23,12 +23,13 @@ work, and start afresh."
 (defmacro with-worker-count ((count &key worker-around) &body body)
   "Run BODY with a fresh pool of COUNT workers, whose worker-around hook
 is WORKER-AROUND, restoring the default pool afterwards."
-  `(progn
-     (rt:set-worker-count ,count :worker-around ,worker-around)
-     (unwind-protect (progn ,@body)
-       (when *deadline-expired*
-         (abandon-pool))
-       (rt:set-worker-count nil))))
+  `(unwind-protect
+        (progn
+          (rt:set-worker-count ,count :worker-around ,worker-around)
+          ,@body)
+     (when *deadline-expired*
+       (abandon-pool))
+     (rt:set-worker-count nil)))
 
 (defun call-with-deadline (seconds fn)
   "Call FN and return its values, failing with an error if it takes
@@ -1059,7 +1060,7 @@ before they sleep, longer on a busy machine."
   ;; Each worker calls the hook once, in its own thread, around its
   ;; whole life: tasks see what the hook binds, the pool starts only
   ;; once every hook has called its thunk, and the hooks' cleanups run
-  ;; when the pool stops.
+  ;; when the pool stops, and see its size even if it is being resized.
   (let ((starts (list nil))
         (stops (list nil)))
     (flet ((around (index thunk)
@@ -1069,7 +1070,7 @@ before they sleep, longer on a busy machine."
                           (car starts))
              (let ((*rt-test-worker-tag* index))
                (unwind-protect (funcall thunk)
-                 (atomic-push index (car stops))))))
+                 (atomic-push (list index (rt:worker-count)) (car stops))))))
       (with-worker-count (3 :worker-around #'around)
         (with-deadline (60)
           (let ((tags (rt:call-in-pool
@@ -1094,7 +1095,7 @@ before they sleep, longer on a busy machine."
                        (car starts))))
           (is (null (car stops)))
           (rt:shutdown)
-          (is (equal '(0 1 2) (sort (copy-list (car stops)) #'<)))
+          (is (equal '(0 1 2) (sort (mapcar #'first (car stops)) #'<)))
           ;; The hook applies to every pool started from now on.
           (is (= 6765 (rt-test-fib 20)))
           (is (= 6 (length (car starts))))
@@ -1106,6 +1107,7 @@ before they sleep, longer on a busy machine."
           ;; Resizing without a hook removes it.
           (rt:set-worker-count 2)
           (is (= 6 (length (car stops))))
+          (is (every (lambda (stop) (= 3 (second stop))) (car stops)))
           (is (= 6765 (rt-test-fib 20)))
           (is (= 6 (length (car starts)))))))))
 
@@ -1114,12 +1116,14 @@ before they sleep, longer on a busy machine."
   ;; the operation that would have started it stops the other workers,
   ;; runs nothing, and signals the failure. Outside its thunk, a hook
   ;; cannot use the pool, which is starting.
-  (flet ((check (expected failure)
+  (flet ((check (expected failure &key cleanup-calls-thunk)
            (let ((stops (list nil))
                  (ran nil))
              (with-worker-count (3 :worker-around (lambda (index thunk)
                                                     (cond ((= index 1)
-                                                           (funcall failure))
+                                                           (unwind-protect (funcall failure)
+                                                             (when cleanup-calls-thunk
+                                                               (funcall thunk))))
                                                           (t
                                                            (unwind-protect (funcall thunk)
                                                              (atomic-push index (car stops)))))))
@@ -1132,6 +1136,9 @@ before they sleep, longer on a busy machine."
                  (is (null rt::**pool**))
                  (is (equal '(0 2) (sort (copy-list (car stops)) #'<))))))))
     (check :startup (lambda () (error 'rt-test-error :tag :startup)))
+    ;; Even if the hook calls its thunk as it unwinds.
+    (check :startup (lambda () (error 'rt-test-error :tag :startup))
+           :cleanup-calls-thunk t)
     ;; Returning without calling the thunk, normally or not.
     (check :panic (lambda () nil))
     (check :panic (lambda () (abort)))
@@ -1177,33 +1184,50 @@ before they sleep, longer on a busy machine."
                            (coalton/classes:panic () :panic))))
           (is (eq :panic (stop)))
           (rt:set-worker-count 2))))
-    ;; A task that unwinds the thunk of its worker, by invoking a restart
-    ;; of the hook, is aborted, and the worker leaves the pool.
-    (with-worker-count (2 :worker-around (lambda (index thunk)
-                                           (declare (ignore index))
-                                           (with-simple-restart (rt-test-leave "Leave the pool.")
-                                             (funcall thunk))))
-      (with-deadline (60)
-        (is (eq :aborted (handler-case (rt:call-in-pool
-                                        (lambda () (invoke-restart 'rt-test-leave)))
-                           (rt:task-aborted () :aborted))))
-        (is (= 6765 (rt-test-fib 20)))
-        (is (eq :panic (stop)))
-        (rt:set-worker-count 2)))
-    ;; ABORT, as from an interrupt, abandons what the worker is doing
-    ;; rather than its hook, even if the hook establishes an ABORT restart.
-    (with-worker-count (2 :worker-around (lambda (index thunk)
-                                           (declare (ignore index))
-                                           (with-simple-restart (abort "Leave the pool.")
-                                             (funcall thunk))))
-      (with-deadline (60)
-        (is (= 6765 (rt-test-fib 20)))
-        (sleep 0.05)
-        (loop :for worker :across (rt::pool-workers rt::**pool**)
-              :do (interrupt-thread (rt::worker-thread worker) (lambda () (abort))))
-        (sleep 0.05)
-        (is (= 6765 (rt-test-fib 20)))
-        (is (eq :stopped (stop)))))
+    ;; A task that throws to a catch tag of the hook, which, unlike its
+    ;; handlers and restarts, cannot be hidden from tasks, unwinds the
+    ;; thunk of its worker: the task is aborted, the worker leaves the
+    ;; pool, and stopping the pool reports it. Hooks cannot use the pool
+    ;; outside their thunks, even while it runs on without their worker.
+    (let ((outcomes (list nil))
+          (probed (backend:make-semaphore :name "Coalton threads test probe")))
+      (with-worker-count (2 :worker-around (lambda (index thunk)
+                                             (declare (ignore index))
+                                             (catch 'rt-test-leave
+                                               (funcall thunk))
+                                             (atomic-push (handler-case (rt:call-in-pool (lambda () :ran))
+                                                            (coalton/classes:panic () :panic))
+                                                          (car outcomes))
+                                             (backend:signal-semaphore probed)))
+        (with-deadline (60)
+          (is (eq :aborted (handler-case (rt:call-in-pool
+                                          (lambda () (throw 'rt-test-leave nil)))
+                             (rt:task-aborted () :aborted))))
+          (is (= 6765 (rt-test-fib 20)))
+          (backend:wait-on-semaphore probed)
+          (is (equal '(:panic) (car outcomes)))
+          (is (eq :panic (stop)))
+          (is (equal '(:panic :panic) (car outcomes)))
+          (rt:set-worker-count 2))))
+    ;; ABORT, as from an interrupt, abandons the task that the worker is
+    ;; running rather than the hook, even if the hook establishes an
+    ;; ABORT restart.
+    (let ((entered (backend:make-semaphore :name "Coalton threads test task entered")))
+      (with-worker-count (1 :worker-around (lambda (index thunk)
+                                             (declare (ignore index))
+                                             (with-simple-restart (abort "Leave the pool.")
+                                               (funcall thunk))))
+        (with-deadline (60)
+          (let ((future (rt:spawn-future (lambda ()
+                                           (backend:signal-semaphore entered)
+                                           ;; Until interrupted.
+                                           (loop (sleep 0.01))))))
+            (backend:wait-on-semaphore entered)
+            (interrupt-thread (rt::worker-thread (svref (rt::pool-workers rt::**pool**) 0))
+                              (lambda () (abort)))
+            (is (eq :aborted (await-outcome future))))
+          (is (= 6765 (rt-test-fib 20)))
+          (is (eq :stopped (stop))))))
     ;; The pool is stopping while hooks clean up, so they cannot use it.
     (with-worker-count (2 :worker-around (lambda (index thunk)
                                            (declare (ignore index))
@@ -1213,7 +1237,66 @@ before they sleep, longer on a busy machine."
         (is (= 6765 (rt-test-fib 20)))
         (is (eq :panic (stop)))
         (is (null rt::**pool**))
-        (rt:set-worker-count 2)))))
+        (rt:set-worker-count 2)))
+    ;; Nor can they spawn tasks into a scope whose owner, a task of the
+    ;; stopping pool, would then wait for them forever.
+    (let ((scope (list nil))
+          (outcomes (list nil))
+          (entered (backend:make-semaphore :name "Coalton threads test scope entered"))
+          (release (backend:make-semaphore :name "Coalton threads test scope release")))
+      (with-worker-count (2 :worker-around (lambda (index thunk)
+                                             (declare (ignore index))
+                                             (unwind-protect (funcall thunk)
+                                               (atomic-push (handler-case (rt:scope-spawn (car scope)
+                                                                                          (lambda () nil))
+                                                              (coalton/classes:panic () :panic))
+                                                            (car outcomes))
+                                               (backend:signal-semaphore release))))
+        (with-deadline (60)
+          (let ((future (rt:spawn-future
+                         (lambda ()
+                           (rt:call-with-scope
+                            (lambda (s)
+                              (setf (car scope) s)
+                              (backend:signal-semaphore entered)
+                              ;; Until the hook of the other worker has
+                              ;; tried to spawn a task.
+                              (backend:wait-on-semaphore release)
+                              :done))))))
+            (backend:wait-on-semaphore entered)
+            (is (eq :stopped (stop)))
+            (is (eq :done (rt:await-future future)))
+            (is (equal '(:panic :panic) (car outcomes)))))))))
+
+(deftest threads-pool-worker-around-isolation ()
+  ;; Tasks see the special bindings of the hook, but not its handlers and
+  ;; restarts, so they cannot unwind its thunk by accident. Otherwise the
+  ;; single worker here would leave the pool, and the next submission
+  ;; would wait forever.
+  (let ((handled (list nil)))
+    (with-worker-count (1 :worker-around (lambda (index thunk)
+                                           (declare (ignore index))
+                                           (let ((*rt-test-worker-tag* :hook))
+                                             (handler-case
+                                                 (handler-bind ((rt-test-signal
+                                                                  (lambda (condition)
+                                                                    (atomic-push condition (car handled)))))
+                                                   (restart-case (funcall thunk)
+                                                     (rt-test-leave () nil)))
+                                               (rt-test-signal () nil)))))
+      (with-deadline (60)
+        (is (eq :hook (rt:call-in-pool (lambda () *rt-test-worker-tag*))))
+        (is (null (rt:call-in-pool (lambda () (find-restart 'rt-test-leave)))))
+        (is (eq :control-error
+                (handler-case (rt:call-in-pool (lambda () (invoke-restart 'rt-test-leave)))
+                  (control-error () :control-error)
+                  (rt:task-aborted () :aborted))))
+        (is (eql 0 (rt:call-in-pool #'rt:current-worker-index)))
+        (is (eq :returned (rt:call-in-pool (lambda () (signal 'rt-test-signal) :returned))))
+        (is (null (car handled)))
+        (is (= 6765 (rt-test-fib 20)))
+        (is (eq :stopped (handler-case (progn (rt:shutdown) :stopped)
+                           (coalton/classes:panic () :panic))))))))
 
 (deftest threads-pool-runs-tasks-in-parallel ()
   ;; Losing track of sleeping workers would not make results wrong, only
