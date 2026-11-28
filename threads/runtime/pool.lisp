@@ -61,7 +61,7 @@ its processor.")
   (pool nil :read-only t)
   (index 0 :type fixnum :read-only t)
   (deque (make-deque) :type deque :read-only t)
-  (parker (make-parker) :type parker :read-only t)
+  (parker (make-worker-parker pool index) :type parker :read-only t)
   ;; State of a xorshift random number generator, used to pick victims.
   (rng 1 :type (unsigned-byte 32))
   ;; The condition handlers and restarts in effect at the base of the
@@ -101,11 +101,18 @@ thread is not a worker.")
   (idle-lock (backend:make-mutex :name "Coalton pool idle list") :read-only t)
   (idle-workers '() :type list)
   (idle-waiters '() :type list)
+  (idle-statistics (when *measure-worker-idle*
+                     (map-into (make-array size) #'make-idle-statistics))
+                   :type (or null simple-vector) :read-only t)
   (shutdown nil :type boolean)
   ;; Special bindings established in every worker thread.
   (bindings '() :type list))
 
 (backend:freeze-type pool)
+
+(defun make-worker-parker (pool index)
+  (let ((shards (pool-idle-statistics pool)))
+    (make-parker (and shards (svref shards index)))))
 
 (declaim (inline worker-pool* random-index notify-work push-local))
 
@@ -150,7 +157,7 @@ WORKER was in the middle of."
            (type job job))
   (with-base-environment (worker)
     (let ((*domain* (job-domain job)))
-      (restart-case (run-job job)
+      (restart-case (run-job job (parker-statistics (worker-parker worker)))
         (abort ()
           :report "Abandon this task."
           nil))))
@@ -339,6 +346,27 @@ including in INBOX if non-NIL."
 
 ;;; Waking and sleeping
 
+(defmacro with-idle-lock ((pool statistics count ticks &optional (delay (gensym "DELAY"))) &body body)
+  (let ((start (gensym "START")))
+    `(let ((,start (and ,statistics (get-internal-real-time))))
+       (backend:with-mutex ((pool-idle-lock ,pool))
+         (let ((,delay (and ,start (- (get-internal-real-time) ,start))))
+           (when ,delay
+             (incf (idle-counter ,statistics ,ticks) ,delay)
+             (incf (idle-counter ,statistics ,count)))
+           ,@body)))))
+
+(declaim (inline wake-one-statistics))
+(defun wake-one-statistics (pool)
+  ;; Only the idle-list mutex protects the WAKE-ONE counters. Stripe
+  ;; outside callers over the same shards without retaining their threads.
+  (let ((shards (pool-idle-statistics pool)))
+    (when shards
+      (let ((caller *worker*))
+        (svref shards (if (and caller (eq pool (worker-pool caller)))
+                          (worker-index caller)
+                          (mod (sxhash (backend:current-thread)) (length shards))))))))
+
 (defun wake-one (pool &optional top-level-only)
   "Wake one sleeping worker of POOL, preferring one at the top level of
 its stack, which can run any job, and counting it as searching. If
@@ -347,15 +375,17 @@ woken."
   (declare (type pool pool))
   ;; A worker taken out of the idle list must be unparked.
   (backend:uninterruptibly
-    (let ((worker (backend:with-mutex ((pool-idle-lock pool))
-                    (let ((worker (pop (pool-idle-workers pool))))
-                      (cond (worker
-                             (backend:atomic-incf (pool-searching pool)))
-                            ((not top-level-only)
-                             (setf worker (pop (pool-idle-waiters pool)))))
-                      (when worker
-                        (backend:atomic-decf (pool-sleeping pool)))
-                      worker))))
+    (let* ((s (wake-one-statistics pool))
+           (worker (with-idle-lock (pool s :wake-one-locks :wake-one-ticks)
+                     (let ((worker (pop (pool-idle-workers pool))))
+                       (cond (worker
+                              (backend:atomic-incf (pool-searching pool)))
+                             ((not top-level-only)
+                              (setf worker (pop (pool-idle-waiters pool)))))
+                       (when worker
+                         (backend:atomic-decf (pool-sleeping pool))
+                         (when s (incf (idle-counter s :wake-one-hits))))
+                       worker))))
       (when worker
         (unpark (worker-parker worker))
         t))))
@@ -395,13 +425,14 @@ WORKER leaves the sleep protocol properly."
   (declare (type worker worker)
            (type (or null job) job)
            (type (or null backend:queue) inbox))
-  (let ((pool (worker-pool* worker))
-        (parker (worker-parker worker))
-        (waiting-p (not (null job)))
-        ;; :SEARCHING while WORKER counts as searching, which only
-        ;; workers at the top level do, :ASLEEP while it is in an idle
-        ;; list, and NIL otherwise: what to undo on exit.
-        (state nil))
+  (let* ((pool (worker-pool* worker))
+         (parker (worker-parker worker))
+         (s (parker-statistics parker))
+         (waiting-p (not (null job)))
+         ;; :SEARCHING while WORKER counts as searching, which only
+         ;; workers at the top level do, :ASLEEP while it is in an idle
+         ;; list, and NIL otherwise: what to undo on exit.
+         (state nil))
     (labels ((finished-p ()
                (if job
                    (job-done-p job)
@@ -410,22 +441,32 @@ WORKER leaves the sleep protocol properly."
                (if job
                    (find-work-while-waiting worker inbox)
                    (find-work worker)))
+             (note-rounds (n)
+               ;; Count each batch once, not on every unsuccessful probe.
+               (when s
+                 (incf (idle-counter s :spin-pauses) (min n +spin-rounds+))
+                 (incf (idle-counter s :yields) (max 0 (- n +spin-rounds+)))))
              (leave-idle-list ()
                ;; Returns true if WORKER was still in its idle list, and
                ;; false if a waker took it out (counting it as searching,
                ;; at the top level).
-               (backend:with-mutex ((pool-idle-lock pool))
+               (with-idle-lock (pool s :leave-locks :leave-ticks delay)
                  (let ((list (if waiting-p
                                  (pool-idle-waiters pool)
                                  (pool-idle-workers pool))))
-                   (when (member worker list :test #'eq)
-                     (setf list (delete worker list :test #'eq))
-                     (if waiting-p
-                         (setf (pool-idle-waiters pool) list)
-                         (setf (pool-idle-workers pool) list))
-                     (backend:atomic-decf (pool-sleeping pool))
-                     t)))))
-      (declare (inline finished-p find-some-work))
+                   (cond ((member worker list :test #'eq)
+                          (setf list (delete worker list :test #'eq))
+                          (if waiting-p
+                              (setf (pool-idle-waiters pool) list)
+                              (setf (pool-idle-workers pool) list))
+                          (backend:atomic-decf (pool-sleeping pool))
+                          t)
+                         (t
+                          (when delay
+                            (incf (idle-counter s :leave-after-pop))
+                            (incf (idle-counter s :leave-after-pop-ticks) delay))
+                          nil))))))
+      (declare (inline finished-p find-some-work note-rounds))
       (backend:uninterruptibly
         (unwind-protect
              (progn
@@ -435,9 +476,11 @@ WORKER leaves the sleep protocol properly."
                (loop
                  (dotimes (round +search-rounds+)
                    (when (finished-p)
+                     (note-rounds round)
                      (return-from idle registered))
                    (let ((found (find-some-work)))
                      (when found
+                       (note-rounds round)
                        (when (eq state :searching)
                          (backend:atomic-decf (pool-searching pool))
                          (setf state nil))
@@ -450,7 +493,8 @@ WORKER leaves the sleep protocol properly."
                          (backend:spin-pause)
                          (backend:thread-yield))))
                  ;; Go to sleep.
-                 (backend:with-mutex ((pool-idle-lock pool))
+                 (note-rounds +search-rounds+)
+                 (with-idle-lock (pool s :register-locks :register-ticks)
                    (cond (waiting-p
                           (push worker (pool-idle-waiters pool)))
                          (t
@@ -467,8 +511,11 @@ WORKER leaves the sleep protocol properly."
                  ;; or we see the work.
                  (backend:full-fence)
                  (unless (or (finished-p) (visible-work-p worker waiting-p inbox))
-                   (backend:with-local-interrupts
-                     (park parker)))
+                   (finish-idle-wake s :wake-reparks)
+                   (let ((wake (backend:with-local-interrupts (park parker))))
+                     (when (and s wake)
+                       (incf (idle-counter s :idle-wakes))
+                       (setf (idle-statistics-pending-wake s) wake))))
                  ;; Awake: search again. Unless a waker took us out of
                  ;; the idle list, counting us as searching, do both.
                  (setf (parker-asleep parker) nil)
@@ -487,6 +534,19 @@ WORKER leaves the sleep protocol properly."
              (unless (or (leave-idle-list) waiting-p)
                (backend:atomic-decf (pool-searching pool))))))))))
 
+(defmacro with-wake-observation ((worker) &body body)
+  ;; A candidate can lose its claim, so a wake can outlast an IDLE
+  ;; invocation. Follow it through the enclosing search, but not back
+  ;; into the computation that was waiting. Only a measured search
+  ;; needs an extra cleanup on nonlocal exit.
+  (let ((search (gensym "SEARCH"))
+        (s (gensym "STATISTICS")))
+    `(flet ((,search () ,@body))
+       (let ((,s (parker-statistics (worker-parker ,worker))))
+         (if ,s
+             (unwind-protect (,search) (finish-idle-wake ,s :wake-exits))
+             (,search))))))
+
 (defun wait-for-job (worker job &optional inbox)
   "Run other work on WORKER, as permitted while waiting, until JOB has
 completed. INBOX, if non-NIL, is the inbox of the scope whose latch is
@@ -494,12 +554,13 @@ JOB."
   (declare (type worker worker)
            (type job job)
            (type (or null backend:queue) inbox))
-  (let ((registered nil))
-    (loop :until (job-done-p job)
-          :do (let ((found (find-work-while-waiting worker inbox)))
-                (if found
-                    (execute-job worker found)
-                    (setf registered (idle worker job registered inbox))))))
+  (with-wake-observation (worker)
+    (let ((registered nil))
+      (loop :until (job-done-p job)
+            :do (let ((found (find-work-while-waiting worker inbox)))
+                  (if found
+                      (execute-job worker found)
+                      (setf registered (idle worker job registered inbox)))))))
   ;; Whatever JOB did must be visible to the caller.
   (backend:acquire-fence)
   (values))
@@ -564,22 +625,23 @@ their stack take, waking a sleeping such worker if there is one."
 (defun worker-loop (worker)
   "Execute jobs until the pool of WORKER shuts down."
   (declare (type worker worker))
-  (let ((pool (worker-pool* worker)))
-    (loop
-      (let ((job (find-work worker)))
-        (cond (job
-               (execute-job worker job))
-              ((pool-shutdown pool)
-               ;; Look once more, now that the shutdown is visible: a
-               ;; job submitted before the shutdown began must not be
-               ;; left behind.
-               (backend:full-fence)
-               (let ((job (find-work worker)))
-                 (if job
-                     (execute-job worker job)
-                     (return))))
-              (t
-               (idle worker nil nil nil))))))
+  (with-wake-observation (worker)
+    (let ((pool (worker-pool* worker)))
+      (loop
+        (let ((job (find-work worker)))
+          (cond (job
+                 (execute-job worker job))
+                ((pool-shutdown pool)
+                 ;; Look once more, now that the shutdown is visible: a
+                 ;; job submitted before the shutdown began must not be
+                 ;; left behind.
+                 (backend:full-fence)
+                 (let ((job (find-work worker)))
+                   (if job
+                       (execute-job worker job)
+                       (return))))
+                (t
+                 (idle worker nil nil nil)))))))
   (values))
 
 (defun worker-main (worker)
@@ -664,6 +726,37 @@ them to do so."
 (defun ensure-pool ()
   "The global pool, started if necessary."
   (or **pool** (%start-global-pool)))
+
+(defun measure-worker-idle (thunk)
+  "Run THUNK with the global pool and return a plist of counter deltas.
+Call outside the workers, before first use of the pool or with an
+already measured pool. THUNK must not replace or shut down the pool.
+The pool remains measured until shut down. See threads/README.md."
+  (when *worker*
+    (error "Measure worker idle time from outside the pool."))
+  (let* ((*measure-worker-idle* t)
+         (pool (ensure-pool))
+         (shards (pool-idle-statistics pool)))
+    (unless shards
+      (error "The pool is already running without idle counters. Shut it down before measuring."))
+    (flet ((totals ()
+             (let ((sum (make-array (length *idle-counter-names*) :initial-element 0)))
+               (loop :for shard :across shards
+                     :do (map-into sum #'+ sum (idle-statistics-counters shard)))
+               sum)))
+      (let ((before (totals))
+            (wall (get-internal-real-time))
+            (cpu (get-internal-run-time)))
+        (funcall thunk)
+        (let ((elapsed (- (get-internal-real-time) wall))
+              (cpu-used (- (get-internal-run-time) cpu)))
+          (unless (eq pool **pool**)
+            (error "The worker pool changed during the measurement."))
+          (list* :workers (pool-size pool) :ticks-per-second internal-time-units-per-second
+                 :wall-ticks elapsed :cpu-ticks cpu-used
+                 (loop :for name :in *idle-counter-names*
+                       :for old :across before :for new :across (totals)
+                       :append (list name (- new old)))))))))
 
 (defun submit-from-outside (job)
   "Submit JOB to the global pool from a thread that is not a worker."

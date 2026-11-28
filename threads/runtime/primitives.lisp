@@ -27,7 +27,7 @@ or else the number of available processors."
 ;;; PARK return immediately, so wakeups cannot be lost. Callers must
 ;;; tolerate spurious returns from PARK.
 
-(defstruct (parker (:constructor make-parker ())
+(defstruct (parker (:constructor make-parker (&optional statistics))
                    (:copier nil)
                    (:predicate nil))
   (mutex (backend:make-mutex :name "Coalton parker")
@@ -37,7 +37,8 @@ or else the number of available processors."
   (permit nil :type boolean)
   ;; True while the owner of the parker is asleep or about to be, for
   ;; wakers that only need to wake it then. Set and cleared by its owner.
-  (asleep nil :type boolean))
+  (asleep nil :type boolean)
+  (statistics nil :type (or null idle-statistics) :read-only t))
 
 (backend:freeze-type parker)
 
@@ -46,20 +47,43 @@ or else the number of available processors."
   (declare (type parker parker))
   (backend:uninterruptibly
     (backend:with-mutex ((parker-mutex parker))
+      (let ((s (parker-statistics parker)))
+        (when s
+          (incf (idle-counter s :unparks))
+          (unless (parker-permit parker)
+            (incf (idle-counter s :permit-grants))
+            (setf (idle-statistics-grant-tick s) (get-internal-real-time)))))
       (setf (parker-permit parker) t)
       (backend:condition-notify (parker-condition-variable parker))))
   (values))
 
 (defun park (parker)
-  "Sleep until PARKER has a permit, then consume it."
+  "Sleep until PARKER has a permit, then consume it. For a measured
+worker that called CONDITION-WAIT, return the permit grant timestamp."
   (declare (type parker parker))
-  (let ((mutex (parker-mutex parker)))
+  (let ((mutex (parker-mutex parker))
+        (s (parker-statistics parker))
+        (waited nil))
+    (when s (incf (idle-counter s :park-calls)))
     (backend:with-mutex (mutex)
       ;; CONDITION-WAIT can return spuriously.
       (loop :until (parker-permit parker)
-            :do (backend:condition-wait (parker-condition-variable parker) mutex))
-      (setf (parker-permit parker) nil)))
-  (values))
+            :do (let ((start (when s
+                               (incf (idle-counter s :condition-waits))
+                               (get-internal-real-time))))
+                  (backend:condition-wait (parker-condition-variable parker) mutex)
+                  (when start
+                    (incf (idle-counter s :condition-ticks) (- (get-internal-real-time) start))
+                    (incf (idle-counter s :condition-returns))
+                    (setf waited t))))
+      (setf (parker-permit parker) nil)
+      (cond ((null s) (values))
+            (waited
+             (incf (idle-counter s :waited-parks))
+             (idle-statistics-grant-tick s))
+            (t
+             (incf (idle-counter s :ready-permits))
+             (values))))))
 
 ;;; Dynamic environment of worker threads
 

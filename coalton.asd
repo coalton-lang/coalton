@@ -179,6 +179,7 @@
   :components ((:module "runtime"
                 :serial t
                 :components ((:file "package")
+                             (:file "idle-statistics")
                              (:file "primitives")
                              (:file "deque")
                              (:file "job")

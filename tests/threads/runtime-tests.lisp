@@ -1075,3 +1075,65 @@ before they sleep, longer on a busy machine."
         (sleep 0.005)
         (is (= 610 (rt:call-in-pool (lambda () (rt-test-fib 15)))))
         (sleep 0.005)))))
+
+(deftest threads-idle-measurements-count-permits ()
+  (let* ((s (rt::make-idle-statistics))
+         (p (rt::make-parker s)))
+    (rt::unpark p)
+    (rt::unpark p)
+    (rt::park p)
+    (is (= 2 (rt::idle-counter s :unparks)))
+    (is (= 1 (rt::idle-counter s :permit-grants)))
+    (is (= 1 (rt::idle-counter s :park-calls) (rt::idle-counter s :ready-permits)))
+    (is (zerop (rt::idle-counter s :condition-waits)))))
+
+(deftest threads-idle-measurements-classify-wakes ()
+  (with-worker-count (1)
+    (with-deadline (15)
+      (let ((report
+              (rt::measure-worker-idle
+               (lambda ()
+                 (let* ((pool rt::**pool**)
+                        (worker (svref (rt::pool-workers pool) 0))
+                        (parker (rt::worker-parker worker))
+                        (s (rt::parker-statistics parker)))
+                   (flet ((wait-for-sleep (reparks &optional (returns 0))
+                            (assert
+                             (wait-until
+                              (lambda ()
+                                (backend:with-mutex ((rt::parker-mutex parker))
+                                  (and (= reparks (rt::idle-counter s :wake-reparks))
+                                       (>= (rt::idle-counter s :condition-returns) returns)
+                                       (> (rt::idle-counter s :condition-waits)
+                                          (rt::idle-counter s :condition-returns)))))))))
+                     (wait-for-sleep 0)
+                     ;; A condition return without a permit is not a
+                     ;; completed park or a new IDLE wake.
+                     (backend:with-mutex ((rt::parker-mutex parker))
+                       (backend:condition-notify (rt::parker-condition-variable parker)))
+                     (wait-for-sleep 0 1)
+                     ;; A real wake with no work. Wait for it to sleep
+                     ;; again before submitting a single useful job.
+                     (is (rt::wake-one pool))
+                     (wait-for-sleep 1)
+                     (let* ((latch (rt::%make-job #'values nil nil))
+                            (started (backend:make-semaphore))
+                            (future (rt:spawn-future
+                                     (lambda ()
+                                       (backend:signal-semaphore started)
+                                       (rt::wait-for-job rt::*worker* latch)
+                                       42))))
+                       ;; Waking the waiting future resumes its task,
+                       ;; without dispatching a second job.
+                       (unwind-protect
+                            (progn
+                              (backend:wait-on-semaphore started)
+                              (wait-for-sleep 1))
+                         (rt::complete-job latch))
+                       (is (= 42 (rt:await-future future))))))))))
+        (is (= 3 (getf report :waited-parks) (getf report :idle-wakes)))
+        (is (>= (getf report :condition-returns) 4))
+        (is (= 2 (getf report :wake-one-hits) (getf report :leave-after-pop)))
+        (is (= 1 (getf report :wake-reparks)))
+        (is (= 1 (getf report :wake-jobs) (getf report :claimed-jobs)))
+        (is (= 1 (getf report :wake-exits)))))))
