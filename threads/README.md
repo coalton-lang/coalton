@@ -344,6 +344,63 @@ The last line shows the cost of parallelism that is too fine-grained:
 each call does a few nanoseconds of work, and allocates two closures
 and a task.
 
+#### Measuring worker idle time
+
+The internal Common Lisp function `coalton/threads/runtime::measure-worker-idle`
+takes a thunk and returns a plist of counter deltas for the global pool.
+Call it outside the pool, after configuring the worker count and before
+starting any workers. It starts a measured pool; subsequent calls can
+measure other intervals in that pool. Do not resize or shut it down
+inside the thunk. Shut it down afterwards to return to an unmeasured
+pool. No special build is required.
+
+Here is a positive control for the **stock** worker loop in SBCL:
+
+```lisp
+(asdf:load-system "coalton/threads")
+(coalton/threads/runtime:set-worker-count 1)
+(unwind-protect
+     (pprint
+      (coalton/threads/runtime::measure-worker-idle
+       (lambda ()
+         (dotimes (i 8)
+           (sleep 0.02)
+           (assert (= 17 (coalton/threads/runtime:call-in-pool (constantly 17))))))))
+  (coalton/threads/runtime:shutdown))
+```
+
+In an otherwise idle process this should show eight `:claimed-jobs`,
+with nonzero `:waited-parks`, `:wake-one-hits` and `:wake-jobs`.
+For a fork/join workload, load `coalton/threads/benchmarks` first and
+pass `#'coalton/threads/benchmarks:run-benchmarks`, or pass the
+application's own driver. Use a separate unmeasured run for throughput.
+An application that replaces the worker loop or dispatches private jobs
+may bypass the probes: zero observed jobs or wakes is not evidence that
+its workers did nothing.
+
+| Counters | What they measure |
+|---|---|
+| `park-calls`, `ready-permits`, `waited-parks` | Entries to `park` on a **worker's** parker; normal returns that consumed a permit without calling `condition-wait`; normal returns after at least one such call. Parkers for outside threads awaiting a job are excluded. |
+| `condition-waits`, `condition-returns`, `condition-ticks` | Individual calls, normal returns, and elapsed time in calls that returned. Includes spurious returns, OS scheduling and reacquiring the parker mutex; not a count or duration of kernel context switches. |
+| `unparks`, `permit-grants` | Calls to `unpark` on worker parkers and transitions from no permit to one permit. Duplicate grants coalesce. Includes job completion, nudges and shutdown, not just `wake-one`. |
+| `register-locks`, `leave-locks`, `wake-one-locks`; corresponding `*-ticks` | Acquisitions of the idle-list mutex from registration, removal (including cleanup), and `wake-one` (including misses). Elapsed time is from just before `with-mutex` until entry, **not** hold time. It includes uncontended cost, preemption and clock overhead: it estimates acquisition delay, not an exact contention count. |
+| `wake-one-hits`, `leave-after-pop`, `leave-after-pop-ticks` | Successful pops by `wake-one`; removals that found the worker already popped; acquisition delay for just those removals (a subset of `leave-ticks`). A pop does not imply the worker blocked. |
+| `spin-pauses`, `yields` | Unsuccessful rounds of `idle` that paused or yielded. Counted in batches; an interrupted partial batch is omitted. |
+| `claimed-jobs` | Jobs started by `run-claimed-job`, counted inside `run-job` before invoking the job function. Includes a future behind a ticket, not stale or lost claims, inline join branches, or continuation of a waiting task. |
+| `idle-wakes`, `wake-jobs`, `wake-job-ticks` | Waited park returns observed by `idle`; how many went on to start a claimed job; total time for those from the **first grant of the consumed permit** until dispatch. This includes mutex reacquisition, idle-list removal and searching past lost claims. Ready permits do not start a latency sample. |
+| `wake-reparks`, `wake-exits` | Wakes followed by another park attempt without a dispatch; wakes whose enclosing `wait-for-job` or `worker-loop` ended without either event (finished waiting, shutdown or unwind). Resuming a waiting computation can be useful without dispatching a new job. |
+
+Divide tick fields by `:ticks-per-second` to get seconds. `:wall-ticks`
+and `:cpu-ticks` time the thunk (elapsed and process CPU time). Worker
+durations are summed, so they can exceed elapsed time. Resolution is
+platform dependent; short acquisitions can take zero measured ticks.
+Snapshots do not stop the pool: starts, returns and wake outcomes can
+straddle either boundary. In particular, a wait that returns during
+the interval contributes its **whole** duration; one still in progress
+at the end contributes none. Counters are sharded by worker, outside
+wakers share shards under the existing idle-list mutex, and the normal
+pool allocates no counter banks and takes no timestamps.
+
 ## Porting
 
 Everything in `coalton/threads` that depends on the Lisp

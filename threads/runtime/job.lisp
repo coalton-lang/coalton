@@ -234,7 +234,7 @@ ON-CONDITION instead."
                    (return-from ,normal ,form)))))
          ,@on-condition))))
 
-(defun run-job (job)
+(defun run-job (job &optional statistics)
   "Run JOB, which the calling thread has claimed, storing its value or
 the serious condition it signaled, then complete it. JOB is completed
 even if it exits non-locally, for example because its thread is
@@ -246,6 +246,7 @@ interrupted, in which case its condition is a TASK-ABORTED error."
           (job-domain job) nil)
     (unwind-protect
          (progn
+           (when statistics (note-claimed-job statistics))
            (with-condition-capture (condition)
                (setf (job-result job) (funcall fn))
              (setf (job-condition job) condition))
