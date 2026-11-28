@@ -462,25 +462,3 @@
 (define-bit-length-and-ufix-shift-test IFix %wrap-ifix)
 (define-bit-length-and-ufix-shift-test I64 %wrap-i64)
 (define-bit-length-and-ufix-shift-test Integer %wrap-integer :fields %bounded-field-bounds)
-
-(coalton-toplevel
-  (declare %specialized-u64-lsh (U64 * UFix -> U64))
-  (define (%specialized-u64-lsh x n)
-    (math:lsh x n))
-  (declare %specialized-u64-rsh (U64 * UFix -> U64))
-  (define (%specialized-u64-rsh x n)
-    (math:rsh x n))
-  (declare %specialized-u64-bit-length (U64 -> UFix))
-  (define (%specialized-u64-bit-length x)
-    (bits:bit-length x)))
-
-(cl:eval-when (:load-toplevel :execute)
-  ;; Verify that the UFix shift and bit-length specializations are selected and
-  ;; inlined into direct `node-lisp` bodies rather than calling `bits:shift` or
-  ;; `math:toInteger`.
-  (cl:dolist (sym '(%specialized-u64-lsh %specialized-u64-rsh %specialized-u64-bit-length))
-    (cl:let ((node (coalton-impl/typechecker/environment:lookup-code
-                    coalton-impl/entry:*global-environment*
-                    sym)))
-      (cl:assert (coalton-impl/codegen/ast:node-locally-p
-                  (coalton-impl/codegen/ast:node-abstraction-subexpr node))))))

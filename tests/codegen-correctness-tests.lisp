@@ -1028,6 +1028,24 @@
     (is (eq coalton:True (codegen-test-eval "(propagated-boolean)")))
     (is (eq (intern "DIRECTION/NORTH") (codegen-test-eval "(propagated-direction)")))))
 
+(deftest codegen-inlines-u64-bit-specializations ()
+  (with-codegen-test-environment
+    (let ((coalton-impl/settings:*coalton-disable-specialization* nil))
+      (codegen-test-compile
+       "(declare u64-lsh (U64 * UFix -> U64))
+        (define (u64-lsh x n) (coalton/math:lsh x n))
+        (declare u64-rsh (U64 * UFix -> U64))
+        (define (u64-rsh x n) (coalton/math:rsh x n))
+        (declare u64-bit-length (U64 -> UFix))
+        (define (u64-bit-length x) (coalton/bits:bit-length x))"))
+    (dolist (name '("U64-LSH" "U64-RSH" "U64-BIT-LENGTH"))
+      (let* ((code (tc:lookup-code entry:*global-environment* (intern name)))
+             (body (ast:node-abstraction-subexpr code)))
+        ;; Ignore policy wrappers; the specialization should inline to Lisp.
+        (loop :while (ast:node-locally-p body)
+              :do (setf body (ast:node-locally-subexpr body)))
+        (is (ast:node-lisp-p body))))))
+
 (deftest codegen-constant-propagation-bind-and-release-globals ()
   (with-codegen-test-environment
     ;; Sequential `let x = ...` (node-bind) and constant `node-lisp` forms propagate.
