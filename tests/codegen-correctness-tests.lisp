@@ -1180,6 +1180,197 @@
           (is (= 42 (eval (coalton-impl/codegen/codegen-expression:codegen-expression
                            optimized entry:*global-environment*)))))))))
 
+(deftest codegen-constant-propagation-do-shadowing ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(declare scalar-do (Integer -> Result String (Tuple Integer Integer)))
+      (define (scalar-do n)
+        (do (x <- (Ok n)) (pure 7) (y <- (Ok n)) (pure (Tuple x y))))
+      (declare unit-do (Integer -> Result String (Tuple Integer Integer)))
+      (define (unit-do n)
+        (do (x <- (Ok n)) (pure Unit) (y <- (Ok n)) (pure (Tuple x y))))")
+    (is (codegen-test-eval "(== (scalar-do 3) (Ok (Tuple 3 3)))"))
+    (is (codegen-test-eval "(== (unit-do 3) (Ok (Tuple 3 3)))"))))
+
+(deftest codegen-constant-propagation-binder-scopes ()
+  (let ((ty tc:*integer-type*)
+        (x (gensym "X"))
+        (y (gensym "Y")))
+    (labels ((var (name) (ast:make-node-local-variable :type ty :value name))
+             (int (value) (ast:make-node-literal :type ty :value value))
+             (opaque (value)
+               (ast:make-node-lisp :type ty :vars nil :form (list `(identity ,value) value)))
+             (optimize-inner (inner)
+               (coalton-impl/codegen/constant-propagation:propagate-constants
+                (ast:make-node-bind :type (ast:node-type inner)
+                                    :name x :expr (int 7) :body inner)
+                entry:*global-environment*)))
+      ;; Non-recursive initializers still see the outer X.
+      (let ((node (optimize-inner
+                   (ast:make-node-bind :type ty :name x :expr (var x) :body (var x)))))
+        (is (= 7 (ast:node-literal-value node))))
+      (let ((node (optimize-inner
+                   (ast:make-node-dynamic-extent
+                    :type ty :name x :node (var x) :body (var x)))))
+        (is (= 7 (ast:node-literal-value (ast:node-dynamic-extent-node node))))
+        (is (ast:node-local-variable-p (ast:node-dynamic-extent-body node)))
+        (is (= 7 (eval (coalton-impl/codegen/codegen-expression:codegen-expression
+                       node entry:*global-environment*)))))
+      (let ((node (optimize-inner
+                   (ast:make-node-bind :type ty :name x :expr (opaque 3) :body (var x)))))
+        (is (ast:node-local-variable-p (ast:node-bind-body node))))
+      ;; LET initializers are mutually recursive, not in the outer scope.
+      (let ((node (optimize-inner
+                   (ast:make-node-let :type ty
+                                      :bindings (list (cons y (var x)) (cons x (opaque 3)))
+                                      :subexpr (var y)))))
+        (is (ast:node-local-variable-p (cdr (assoc y (ast:node-let-bindings node)))))
+        (is (= 3 (eval (coalton-impl/codegen/codegen-expression:codegen-expression
+                       node entry:*global-environment*)))))
+      (let ((node (optimize-inner
+                   (ast:make-node-values-bind :type ty :vars (list x)
+                                             :expr (var x) :body (var x)))))
+        (is (= 7 (ast:node-literal-value (ast:node-values-bind-expr node))))
+        (is (ast:node-local-variable-p (ast:node-values-bind-body node))))
+      (let ((node (optimize-inner
+                   (ast:make-node-abstraction
+                    :type (tc:make-function-ty :positional-input-types (list ty) :output-types (list ty))
+                    :vars (list x) :subexpr (var x)))))
+        (is (ast:node-local-variable-p (ast:node-abstraction-subexpr node))))
+      (dolist (supplied-p '(nil t))
+        (let* ((body-type (if supplied-p tc:*boolean-type* ty))
+               (node (optimize-inner
+                      (ast:make-node-abstraction
+                       :type (tc:make-function-ty :output-types (list body-type)
+                                                  :keyword-input-types
+                                                  (list (tc:make-keyword-ty-entry
+                                                         :keyword :value :type ty)))
+                       :vars nil
+                       :keyword-params (list (ast:make-keyword-param
+                                              :keyword :value
+                                              :var (if supplied-p y x)
+                                              :supplied-p-var (if supplied-p x y)))
+                       :subexpr (ast:make-node-local-variable :type body-type :value x)))))
+          (is (ast:node-local-variable-p (ast:node-abstraction-subexpr node)))))
+      (let* ((pattern (coalton-impl/codegen/pattern:make-pattern-binding
+                       :type ty
+                       :var (coalton-impl/codegen/pattern:make-pattern-var :type ty :name x)
+                       :pattern (coalton-impl/codegen/pattern:make-pattern-wildcard :type ty)))
+             (match (optimize-inner
+                     (ast:make-node-match
+                      :type ty :expr (var x)
+                      :branches (list (ast:make-match-branch :pattern pattern :body (var x))))))
+             (catch (optimize-inner
+                     (ast:make-node-catch
+                      :type ty :in-place-p nil :expr (var x)
+                      :branches (list (ast:make-catch-branch
+                                       :exception-type nil :pattern pattern :body (var x))))))
+             (resumable (optimize-inner
+                         (ast:make-node-resumable
+                          :type ty :expr (var x)
+                          :branches (list (ast:make-resumable-branch
+                                           :pattern pattern :body (var x)))))))
+        (is (ast:node-literal-p (ast:node-match-expr match)))
+        (is (ast:node-literal-p (ast:node-catch-expr catch)))
+        (is (ast:node-literal-p (ast:node-resumable-expr resumable)))
+        (is (ast:node-local-variable-p (ast:match-branch-body (first (ast:node-match-branches match)))))
+        (is (ast:node-local-variable-p (ast:catch-branch-body (first (ast:node-catch-branches catch)))))
+        (is (ast:node-local-variable-p (ast:resumable-branch-body
+                                      (first (ast:node-resumable-branches resumable))))))
+      (dolist (sequential-p '(nil t))
+        (let* ((node (optimize-inner
+                      (ast:make-node-for
+                       :type ty :label :scope-test :sequential-p sequential-p
+                       :bindings (list (ast:make-node-for-binding :name x :type ty
+                                                                  :init (var x) :step (var x))
+                                       (ast:make-node-for-binding :name y :type ty :init (var x)))
+                       :body (var x) :returns (var x) :termination-kind :repeat
+                       :termination-expr (var x))))
+               (bindings (ast:node-for-bindings node)))
+          (is (if sequential-p
+                  (ast:node-literal-p (ast:node-for-binding-init (first bindings)))
+                  (ast:node-local-variable-p (ast:node-for-binding-init (first bindings)))))
+          (is (ast:node-local-variable-p (ast:node-for-binding-init (second bindings))))
+          (is (ast:node-local-variable-p (ast:node-for-binding-step (first bindings))))
+          (is (ast:node-local-variable-p (ast:node-for-body node)))
+          (is (ast:node-local-variable-p (ast:node-for-returns node)))
+          (is (ast:node-local-variable-p (ast:node-for-termination-expr node))))))))
+
+(deftest codegen-constant-propagation-open-dictionary ()
+  (let* ((env entry:*global-environment*)
+         (d (gensym "D"))
+         (saved (gensym "SAVED"))
+         (eq-int (tc:make-ty-predicate :class 'coalton/classes:Eq
+                                       :types (list tc:*integer-type*)))
+         (eq-list (tc:make-ty-predicate
+                   :class 'coalton/classes:Eq
+                   :types (list (tc:apply-type-argument-list tc:*list-type*
+                                                            (list tc:*integer-type*)))))
+         (rhs (coalton-impl/codegen/resolve-instance:resolve-dict
+               eq-list (list (cons eq-int d)) env))
+         (inner-type (tc:make-function-ty :positional-input-types (list tc:*integer-type*)
+                                           :output-types (list (ast:node-type rhs))))
+         (node (ast:make-node-abstraction
+                :type (tc:make-function-ty
+                       :positional-input-types
+                       (list (coalton-impl/codegen/resolve-instance:pred-type eq-int env))
+                       :output-types (list inner-type))
+                :vars (list d)
+                :subexpr (ast:make-node-let
+                          :type inner-type :bindings (list (cons saved rhs))
+                          :subexpr (ast:make-node-abstraction
+                                    :type inner-type :vars (list d)
+                                    :subexpr (ast:make-node-local-variable
+                                              :type (ast:node-type rhs) :value saved)))))
+         (optimized (coalton-impl/codegen/constant-propagation:propagate-constants node env))
+         (body (ast:node-abstraction-subexpr optimized)))
+    (is (ast:node-let-p body))
+    (is (eq saved (ast:node-variable-value
+                   (ast:node-abstraction-subexpr (ast:node-let-subexpr body)))))
+    (let* ((function (eval (coalton-impl/codegen/codegen-expression:codegen-expression optimized env)))
+           (evidence (eval (coalton-impl/codegen/codegen-expression:codegen-expression
+                            (coalton-impl/codegen/resolve-instance:resolve-dict eq-int nil env) env)))
+           (result (funcall (funcall function evidence) 3)))
+      (is (typep result (tc:lisp-type (ast:node-type rhs) env))))
+    (let* ((closed-rhs (coalton-impl/codegen/resolve-instance:resolve-dict eq-list nil env))
+           (closed-let (ast:make-node-let :type (ast:node-type closed-rhs)
+                                         :bindings (list (cons saved closed-rhs))
+                                         :subexpr (ast:make-node-local-variable
+                                                   :type (ast:node-type closed-rhs) :value saved))))
+      (is (not (ast:node-let-p
+                (coalton-impl/codegen/constant-propagation:propagate-constants closed-let env)))))))
+
+(deftest codegen-binding-list-nonrecursive-initializers ()
+  (let* ((ty tc:*integer-type*)
+         (x (gensym "X"))
+         (var (ast:make-node-local-variable :type ty :value x)))
+    (dolist (node (list (ast:make-node-bind :type ty :name x :expr var :body var)
+                       (ast:make-node-dynamic-extent :type ty :name x :node var :body var)))
+      (let ((scopes nil))
+        (traverse:traverse-with-binding-list
+         node
+         (list (traverse:action (:before ast:node-local-variable node bound)
+                 (declare (ignore node))
+                 (push (not (null (member x bound))) scopes)
+                 (values))))
+        (is (equal '(t nil) scopes))))))
+
+(deftest codegen-constant-propagation-lisp-shadowing ()
+  (with-codegen-test-environment
+    (let ((*features* (cons ':coalton-release *features*)))
+      (codegen-test-compile "(declare shared Integer) (define shared 7)")
+      (let* ((name (intern "SHARED"))
+             (ty tc:*integer-type*)
+             (node (ast:make-node-abstraction
+                    :type (tc:make-function-ty :positional-input-types (list ty) :output-types (list ty))
+                    :vars (list name)
+                    :subexpr (ast:make-node-lisp
+                              :type ty :vars (list (cons 'input name)) :form '(input))))
+             (optimized (coalton-impl/codegen/constant-propagation:propagate-constants
+                         node entry:*global-environment*)))
+        (is (= 3 (funcall (eval (coalton-impl/codegen/codegen-expression:codegen-expression
+                                optimized entry:*global-environment*)) 3)))))))
+
 (defun count-tree-occurrences (target form)
   (cond
     ((equal target form) 1)
