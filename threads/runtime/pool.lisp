@@ -82,6 +82,11 @@ its processor.")
   ;; Written only by the worker's own thread.
   (failure nil))
 
+(defmethod print-object ((worker worker) stream)
+  (print-unreadable-object (worker stream :type t :identity t)
+    (format stream "~D ~(~A~)" (worker-index worker) (worker-phase worker)))
+  worker)
+
 (backend:freeze-type worker)
 
 (defvar *worker* nil
@@ -133,6 +138,13 @@ thread runs no jobs.")
   (shutdown nil :type boolean)
   ;; Special bindings established in every worker thread.
   (bindings '() :type list))
+
+(defmethod print-object ((pool pool) stream)
+  (print-unreadable-object (pool stream :type t :identity t)
+    (format stream "~D worker~:P~:[~; shutdown~]"
+            (pool-size pool)
+            (pool-shutdown pool)))
+  pool)
 
 (backend:freeze-type pool)
 
