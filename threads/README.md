@@ -255,11 +255,13 @@ threads. Timeouts, as in `channel:recv-timeout!`, are in seconds, as for
 - **The pool.** `set-worker-count!` and `shutdown!` must not be called
   from a task, nor while other threads are running parallel operations.
 - **Worker hooks.** Before and after calling `run`, a `:worker-around`
-  hook must not use parallel operations, wait for threads that use
-  them, or stop or resize the workers. It should not block either: the
-  operation that starts the workers waits until every hook calls `run`,
-  and `shutdown!` until every hook returns. Tasks cannot unwind `run`
-  through the hook's handlers or resumptions, which they do not see.
+  hook may inspect a future with `done?` or `try-await`. `await` delivers
+  a completed future's value or error, but signals `Panic` if the future
+  is still pending. The hook must not submit or wait for pool work, wait
+  for threads that use the pool, or stop or resize the workers. Startup
+  waits until every hook calls `run`, and `shutdown!` until every hook
+  returns. Tasks cannot unwind `run` through the hook's handlers or
+  resumptions, which they do not see.
   Unwinding `run` anyway, for example by terminating the worker thread
   or by a Lisp `throw` to a tag that the hook established, is not
   supported: the worker stops running tasks for the rest of the pool's

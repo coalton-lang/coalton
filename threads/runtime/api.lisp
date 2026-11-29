@@ -199,11 +199,13 @@ JOB signaled a serious condition, signal it again in the current thread.
 
 A worker awaiting a future that has not started runs it itself; one
 awaiting a future running elsewhere runs other tasks of its own
-computation meanwhile. Other threads block."
+computation meanwhile. Other threads block, except that a worker-around
+hook outside its thunk signals a Panic if the future is still pending."
   (declare (type future job))
   (unless (job-done-p job)
     (let ((worker *worker*))
       (cond ((null worker)
+             (check-pool-use)
              (block-until-done job))
             ((claim-job job)
              (retire-ticket worker job)
