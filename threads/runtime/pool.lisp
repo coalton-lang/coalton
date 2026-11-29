@@ -1028,11 +1028,13 @@ the condition handlers and restarts of a worker without a hook, rather
 than those that the hook establishes, through which they could
 otherwise unwind the thunk.
 
-Outside its thunk, the hook must not use the pool, nor wait for other
-threads that do, nor shut down or resize it. The operation that starts
-a pool waits until every hook has called its thunk; if one signals a
-serious condition that it does not handle, or exits without calling its
-thunk, that operation stops the partial pool and signals the failure.
+Outside its thunk, the hook may inspect a future but must not submit or
+wait for pool work, wait for threads that use the pool, or stop or
+resize it. AWAIT-FUTURE signals a Panic if the future is still pending.
+The operation that starts a pool waits until every hook has called its
+thunk; if one signals a serious condition that it does not handle, or
+exits without calling its thunk, that operation stops the partial pool
+and signals the failure.
 Failures that occur later are signaled when the pool is stopped (see
 SHUTDOWN). So is the unwinding of a thunk before then, by terminating
 its thread or by a deliberate non-local exit to the hook, such as a

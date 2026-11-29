@@ -444,11 +444,14 @@ COLLATZ> (coalton (collatz-report 1000000))
 #.(TUPLE #.(TUPLE 837799 524) 131434272)
 ```
 
-A future may be awaited any number of times, by any thread. To check for
-a result without waiting or running any tasks, use `(par:try-await future)`.
+A future may be awaited any number of times. To check for a result
+without waiting or running any tasks, use `(par:try-await future)`.
 It returns `None` if the computation is still pending, `Some` of its
 value if it succeeded, and re-signals its error if it failed. If you only
-need to know whether the future has finished, use `par:done?`.
+need to know whether the future has finished, use `par:done?`. A
+`:worker-around` hook may use either operation before or after `run`.
+There, `par:await` delivers a completed future's value or error as usual,
+but signals `Panic` instead of waiting for an unfinished future.
 
 Polling one future does not wait for progress from other tasks. If a
 coordinator thread needs to wake when *any* task reports progress, send

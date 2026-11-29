@@ -405,6 +405,32 @@ sensitive to order."
         (coalton/threads/runtime:set-worker-count cl:nil)
         (cl:values)))))
 
+(define-test threads-worker-hook-await ()
+  ;; The first worker to leave its loop must not wait for the other
+  ;; worker's future. The timeout bounds the test if that wait is allowed.
+  (let ((gate (semaphore:new 0))
+        (slot (atomic:new None))
+        (observations (atomic:new Nil)))
+    (protect
+        (progn
+          (par:set-worker-count! 2
+            :worker-around (Some (fn (_ run)
+                                   (run)
+                                   (let future = (unwrap (atomic:read slot)))
+                                   (let poll = (par:try-await future))
+                                   (let result = (catch (Some (par:await future))
+                                                   ((the Panic _) None)))
+                                   (atomic:push! observations (Tuple poll result))
+                                   (semaphore:signal! gate))))
+          (atomic:write! slot (Some (par:async (fn () (semaphore:wait-timeout! gate 10.0)))))
+          (par:shutdown!)
+          ;; The second cleanup sees the completed future.
+          (is (== [(Tuple (Some True) (Some True)) (Tuple None None)]
+                  (atomic:read observations))))
+      (lisp (-> Void) ()
+        (coalton/threads/runtime:set-worker-count cl:nil)
+        (cl:values)))))
+
 ;;; Data parallelism
 
 (define-test threads-parallel-ranges ()

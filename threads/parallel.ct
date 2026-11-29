@@ -122,7 +122,9 @@ the operation signal `TaskAborted`."))
   (define (set-worker-count! count &key (worker-around None))
     "Use `count` worker threads, which must be positive, for parallel tasks from now on. This stops the current workers, if any, after they finish all submitted work. It must not be called from a task, nor while other threads are running parallel operations.
 
-A `worker-around` hook, if given, is called by each worker thread when it starts, with the index of the worker and a function `run`, which the hook must call exactly once, from the same thread. `run` executes tasks until the workers are stopped, then returns. Before calling `run`, the hook can prepare the thread, for example by pinning it to a processor, by binding dynamic variables, which the worker's tasks see, or by allocating a resource for the worker; afterwards, it can clean up, as with `protect`. The hook's handlers and resumptions, on the other hand, are invisible to the tasks, which could otherwise unwind `run` through them. Outside `run`, the hook must not use parallel operations, nor wait for threads that do, nor stop or resize the workers; `worker-index` returns its index there too. Omitting `worker-around` removes any hook.
+A `worker-around` hook, if given, is called by each worker thread when it starts, with the index of the worker and a function `run`, which the hook must call exactly once, from the same thread. `run` executes tasks until the workers are stopped, then returns. Before calling `run`, the hook can prepare the thread, for example by pinning it to a processor, by binding dynamic variables, which the worker's tasks see, or by allocating a resource for the worker; afterwards, it can clean up, as with `protect`. The hook's handlers and resumptions, on the other hand, are invisible to the tasks, which could otherwise unwind `run` through them. Omitting `worker-around` removes any hook.
+
+Outside `run`, the hook may inspect a future with `done?` or `try-await`, but must not submit or wait for pool work, wait for threads that use the pool, or stop or resize the workers. `await` delivers a completed future's value or error as usual, but signals `Panic` if the future is still pending. `worker-index` returns the hook's worker index here too.
 
 The parallel operation that starts the workers waits until every hook has called `run`. If a hook signals an error that it does not handle, or returns without calling `run`, the operation stops the workers and signals that error. Errors that hooks signal later are reported by an error from `shutdown!` or `set-worker-count!`, once the workers have stopped. So is the unwinding of a hook's `run` before the workers stop, for example by terminating its thread, which is not supported: the other workers carry on without it, and if there are none, later parallel operations wait forever.
 
@@ -220,7 +222,7 @@ If a task signals an error, `scope` signals it again once all tasks have finishe
 
   (declare await (Future :a -> :a))
   (define (await future)
-    "Wait for `future` and return its value. If its computation signaled an error, signal it again. A future may be awaited any number of times, from any thread.
+    "Wait for `future` and return its value. If its computation signaled an error, signal it again. A future may be awaited any number of times. In a `worker-around` hook before or after `run`, `await` signals `Panic` instead of waiting for an unfinished future. Use `try-await` to poll it there.
 
 A worker awaiting a computation that has not started runs it itself; a worker awaiting a computation in progress runs other tasks of its own computation in the meantime."
     (lisp (-> :a) (future)
