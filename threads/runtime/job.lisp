@@ -126,6 +126,15 @@ above), and for latches, which are never run."
                    (:copier nil))
   (future nil))
 
+(defmethod print-object ((job job) stream)
+  (print-unreadable-object (job stream :type t :identity t)
+    (let ((kind (job-kind job))
+          (state (cond ((eq (job-waiters job) ':done) ':done)
+                       ((not (eql 0 (job-claim job))) ':claimed)
+                       (t ':pending))))
+      (format stream "~@[~(~A~) ~]~(~A~)" kind state)))
+  job)
+
 (backend:freeze-type job future ticket)
 
 (declaim (inline job-done-p claim-job job-claimed-p job-helpable-p
