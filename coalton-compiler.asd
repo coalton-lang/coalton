@@ -103,6 +103,7 @@
                              (:file "unused-variables")
                              (:file "underapplied-values")
                              (:file "discarded-results")
+                             (:file "shadowing")
                              (:file "analysis")
                              (:file "package")))
                (:module "codegen"

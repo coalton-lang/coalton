@@ -206,7 +206,9 @@
                package-name)))
     (is captured)
     (is (typep captured 'style-warning))
-    (is (typep captured 'source:source-warning))))
+    (is (typep captured 'source:source-style-warning))
+    (is (typep captured 'source:source-warning))
+    (is (eq ':style-warning (source:severity captured)))))
 
 (deftest exported-define-with-declare-does-not-signal-deprecation-warning ()
   "Exported definitions with declares do not warn."
@@ -275,3 +277,233 @@
        package-name
        (format nil "(package ~A~%  (export f))~%~%(define (f x) x)"
                package-name)))))
+
+(defun collect-shadowing-warnings-in-prelude (toplevel-string)
+  "Compile TOPLEVEL-STRING in a fresh package using `COALTON' and
+`COALTON-PRELUDE', returning all signaled `coalton:shadowing-warning'
+conditions and emitted source diagnostics."
+  (let* ((package-name (format nil "COALTON-SHADOW-TEST-~A" (gensym)))
+         (*package* (make-package package-name :use '("COALTON" "COALTON-PRELUDE")))
+         (warnings nil)
+         (diagnostics nil))
+    (unwind-protect
+         (let ((source:*source-diagnostic-hook*
+                 (lambda (condition)
+                   (push condition diagnostics)))
+               (source (source:make-source-string toplevel-string :name "test")))
+           (handler-bind ((coalton:shadowing-warning
+                            (lambda (condition)
+                              (push condition warnings)
+                              (muffle-warning condition))))
+             (with-open-stream (stream (source:source-stream source))
+               (let ((program (parser:with-reader-context stream
+                                (parser:read-program stream source))))
+                 (entry:entry-point program))))
+           (values (nreverse warnings) (nreverse diagnostics)))
+      (delete-package *package*))))
+
+(deftest shadowing-global-signals-shadowing-warning ()
+  "Lexically shadowing global values, functions, methods, and constructors signals `coalton:shadowing-warning'."
+  (multiple-value-bind (warnings diagnostics)
+      (collect-shadowing-warnings-in-prelude
+       "(define gval 1)
+        (define (gfn x) x)
+        (define-class (GClass :a)
+          (gmethod (:a -> :a)))
+        (define-type GType
+          (GCtor Integer))
+        (define-instance (GClass Integer)
+          (define (gmethod gval) gval))
+        (define (use-params gval &key (gfn 1)) (+ gval gfn))
+        (define (use-forms x)
+          (let ((gval 1))
+            (+ gval x))
+          (let* ((gfn 2))
+            (+ gfn x))
+          (let GCtor = 3)
+          (let (values gmethod _unused) = (values 4 5))
+          (match x
+            (gval gval))
+          ((fn (gval &key (gfn 1)) (+ gval gfn)) 1)
+          (rec gfn ((gval 0))
+            (if (== gval 0) 0 (gfn (- gval 1))))
+          (for ((gval 0 (+ gval 1))) :while (< gval 1) Unit)
+          (for* ((gfn 0 (+ gfn 1))) :while (< gfn 1) Unit)
+          (let _ = [gval :for gval :in [1 2]])
+          (let _ = (do (gval <- (Some 1)) (pure gval)))
+          (+ GCtor gmethod))")
+    (is (= 16 (length warnings)))
+    (is (equal warnings diagnostics))
+    (dolist (warning warnings)
+      (is (typep warning 'coalton:shadowing-warning))
+      (is (typep warning 'source:source-style-warning))
+      (is (typep warning 'source:source-warning))
+      (is (typep warning 'style-warning))
+      (is (not (typep warning 'coalton:deprecation-warning)))
+      (is (eq ':style-warning (source:severity warning)))
+      (is (string= "Shadowed global variable" (source:message warning))))
+    (let ((rendered (mapcar #'princ-to-string warnings)))
+      (is (some (lambda (s) (search "shadows global value GVAL" s)) rendered))
+      (is (some (lambda (s) (search "shadows global function GFN" s)) rendered))
+      (is (some (lambda (s) (search "shadows global method GMETHOD" s)) rendered))
+      (is (some (lambda (s) (search "shadows global constructor GCTOR" s)) rendered)))
+    (let* ((first-warning (first warnings))
+           (location (source:location (first (source:notes first-warning)))))
+      (is (string= "gval"
+                   (source:extract-source-text (source:location-source location)
+                                               (source:location-span location)))))))
+
+(deftest shadowing-warning-muffles-independently ()
+  "Muffling `coalton:shadowing-warning' does not suppress other style warnings."
+  (let ((package-name (format nil "COALTON-SHADOW-MUFFLE-~A" (gensym)))
+        (other-warnings nil)
+        (shadow-warnings nil))
+    (handler-bind ((coalton:shadowing-warning
+                     (lambda (condition)
+                       (push condition shadow-warnings)
+                       (muffle-warning condition)))
+                   (source:source-warning
+                     (lambda (condition)
+                       (push condition other-warnings)
+                       (muffle-warning condition))))
+      (run-file-program-in-fresh-package
+       package-name
+       (format nil "(package ~A~%  (export f))~%~%(inline)~%(define val \"v\")~%(define (f val) val)"
+               package-name)))
+    (is (= 1 (length shadow-warnings)))
+    (is (= 2 (length other-warnings)))
+    (is (some (lambda (c) (typep c 'coalton:deprecation-warning)) other-warnings))
+    (is (some (lambda (c) (string= "Ineffective inline attribute" (source:message c)))
+              other-warnings))))
+
+(deftest shadowing-warning-edge-cases ()
+  "Check nested rebinding, dynamic-bind, match constructors, package resolution, and standalone expressions."
+  ;; Nested rebinding warns once; sibling branches warn separately; dynamic-bind does not warn.
+  (multiple-value-bind (warnings)
+      (collect-shadowing-warnings-in-prelude
+       "(define g 1)
+        (declare *dyn* Integer)
+        (define *dyn* 1)
+        (define (nested g)
+          (let* ((g (+ g 1)))
+            (let g = (+ g 2))
+            g))
+        (define (siblings x)
+          (match x
+            ((Some g) g)
+            ((None) (let ((g 0)) g))))
+        (define (dynamic-ok)
+          (dynamic-bind ((*dyn* 2))
+            (let *dyn* = 3)
+            *dyn*))")
+    (is (= 3 (length warnings))))
+
+  ;; Match constructor variable gets Pattern warning only; non-match constructor binding warns.
+  (let* ((package-name (format nil "COALTON-SHADOW-CTOR-~A" (gensym)))
+         (*package* (make-package package-name :use '("COALTON" "COALTON-PRELUDE")))
+         (shadow-warnings nil)
+         (pattern-warnings nil))
+    (unwind-protect
+         (let ((source (source:make-source-string
+                        "(define-type Box (Box Integer))
+                         (define (use-match b)
+                           (match b
+                             ((Box x) x)))
+                         (define (bad-match b)
+                           (match b
+                             (Box 0)))
+                         (define (shadow-ctor)
+                           (let ((Box 1)) Box))"
+                        :name "test")))
+           (handler-bind ((coalton:shadowing-warning
+                            (lambda (c)
+                              (push c shadow-warnings)
+                              (muffle-warning c)))
+                          (source:source-warning
+                            (lambda (c)
+                              (when (string= "Pattern warning" (source:message c))
+                                (push c pattern-warnings))
+                              (muffle-warning c))))
+             (with-open-stream (stream (source:source-stream source))
+               (entry:entry-point
+                (parser:with-reader-context stream
+                  (parser:read-program stream source))))))
+      (delete-package *package*))
+    (is (= 1 (length pattern-warnings)))
+    (is (= 1 (length shadow-warnings))))
+
+  ;; Same-spelling unimported symbol does not warn; imported global does with package qualification.
+  (let* ((pkg-a-name (format nil "COALTON-SHADOW-A-~A" (gensym)))
+         (pkg-b-name (format nil "COALTON-SHADOW-B-~A" (gensym)))
+         (saved-env entry:*global-environment*)
+         (warnings-unimported nil)
+         (warnings-imported nil))
+    (unwind-protect
+         (progn
+           (let* ((pkg-a (make-package pkg-a-name :use '("COALTON" "COALTON-PRELUDE")))
+                  (sym (intern "SHARED-VAL" pkg-a)))
+             (export sym pkg-a)
+             (let ((*package* pkg-a)
+                   (source (source:make-source-string
+                            "(declare shared-val Integer) (define shared-val 1)"
+                            :name "test")))
+               (with-open-stream (stream (source:source-stream source))
+                 (setf entry:*global-environment*
+                       (nth-value 1
+                                  (entry:entry-point
+                                   (parser:with-reader-context stream
+                                     (parser:read-program stream source))))))))
+           ;; Package B does NOT import pkg-a: local symbol SHARED-VAL is distinct.
+           (let ((*package* (make-package pkg-b-name :use '("COALTON" "COALTON-PRELUDE")))
+                 (source (source:make-source-string
+                          "(define (f shared-val) shared-val)"
+                          :name "test")))
+             (handler-bind ((coalton:shadowing-warning
+                              (lambda (c)
+                                (push c warnings-unimported)
+                                (muffle-warning c))))
+               (with-open-stream (stream (source:source-stream source))
+                 (entry:entry-point
+                  (parser:with-reader-context stream
+                    (parser:read-program stream source))))))
+           ;; Package C imports pkg-a: SHARED-VAL resolves to pkg-a:shared-val.
+           (let* ((pkg-c (make-package (format nil "COALTON-SHADOW-C-~A" (gensym))
+                                       :use (list "COALTON" "COALTON-PRELUDE" pkg-a-name)))
+                  (*package* pkg-c)
+                  (source (source:make-source-string
+                           "(define (f shared-val) shared-val)"
+                           :name "test")))
+             (unwind-protect
+                  (handler-bind ((coalton:shadowing-warning
+                                   (lambda (c)
+                                     (push c warnings-imported)
+                                     (muffle-warning c))))
+                    (with-open-stream (stream (source:source-stream source))
+                      (entry:entry-point
+                       (parser:with-reader-context stream
+                         (parser:read-program stream source)))))
+               (delete-package pkg-c)))
+           ;; Standalone (coalton ...) expression entry point also warns.
+           (let* ((pkg-d (make-package (format nil "COALTON-SHADOW-D-~A" (gensym))
+                                       :use (list "COALTON" "COALTON-PRELUDE" pkg-a-name)))
+                  (*package* pkg-d)
+                  (expr-warnings nil)
+                  (source (source:make-source-string "(let ((shared-val 2)) shared-val)" :name "test")))
+             (unwind-protect
+                  (handler-bind ((coalton:shadowing-warning
+                                   (lambda (c)
+                                     (push c expr-warnings)
+                                     (muffle-warning c))))
+                    (with-open-stream (stream (source:source-stream source))
+                      (entry:expression-entry-point
+                       (parser:with-reader-context stream
+                         (parser:read-expressions stream source)))))
+               (delete-package pkg-d))
+             (is (= 1 (length expr-warnings)))))
+      (setf entry:*global-environment* saved-env)
+      (when (find-package pkg-b-name) (delete-package pkg-b-name))
+      (when (find-package pkg-a-name) (delete-package pkg-a-name)))
+    (is (null warnings-unimported))
+    (is (= 1 (length warnings-imported)))
+    (is (search (format nil "~A:SHARED-VAL" pkg-a-name)
+                (princ-to-string (first warnings-imported))))))

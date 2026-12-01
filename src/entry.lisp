@@ -62,6 +62,7 @@
 
   (let ((*package* (parser:program-lisp-package program))
 
+        (orig-program program)
         (program (parser:rename-variables program))
 
         (env *global-environment*))
@@ -167,6 +168,7 @@
                                                 (parser:instance-method-definition-calling-convention parsed-method))))))
 
                   (analysis:analyze-translation-unit translation-unit env)
+                  (analysis:find-global-shadowing orig-program env)
 
                   (multiple-value-bind (code env)
                       (codegen:compile-translation-unit translation-unit
@@ -207,7 +209,8 @@ contexts mention variables determined only by functional dependencies."
 (defun %expression-entry-point (node)
   (declare (type parser:node node))
 
-  (let ((env *global-environment*))
+  (let ((env *global-environment*)
+        (orig-node node))
 
     (multiple-value-bind (ty preds accessors node subs)
         (tc:infer-expression-type (tc:resolve-control-flow
@@ -249,6 +252,7 @@ contexts mention variables determined only by functional dependencies."
                (scheme (tc:quantify (tc:type-variables qual-ty) qual-ty)))
 
           (when (null preds)
+            (analysis:find-global-shadowing orig-node env)
             (return-from %expression-entry-point
               (codegen:codegen-expression
                (codegen:optimize-expression-node

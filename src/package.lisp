@@ -50,6 +50,7 @@
    #:unlikely
    #:specialize
    #:deprecation-warning
+   #:shadowing-warning
    #:unable-to-codegen)
 
   ;; Early Types

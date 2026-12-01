@@ -3,4 +3,5 @@
   (:mix-reexport
    #:coalton-impl/analysis/pattern-exhaustiveness
    #:coalton-impl/analysis/unused-variables
+   #:coalton-impl/analysis/shadowing
    #:coalton-impl/analysis/analysis))
