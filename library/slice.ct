@@ -101,33 +101,33 @@
   (declare iter-sliding ((Sliceable (:b :a)) => UFix * :b :a -> iter:Iterator (Slice :a)))
   (define (iter-sliding size s)
     "Returns an iterator that yields a series of overlapping slices of length `size`."
-    (let length = (%length s))
+    (let len = (%length s))
     (let offset_ = (cell:new 0))
     (iter:with-size
         (fn ()
           (let offset = (cell:read offset_))
-          (when (> (+ offset size) length)
+          (when (> (+ offset size) len)
             (return None))
 
           (cell:increment! offset_)
           (Some (new offset size s)))
-      (if (> size length)
+      (if (> size len)
           0
-          (- (+ length 1) size))))
+          (- (+ len 1) size))))
 
   (declare iter-chunked ((Sliceable (:b :a)) => UFix * :b :a -> iter:Iterator (Slice :a)))
   (define (iter-chunked size s)
     "Divide `s` into a series of slices of length `size`. Will return a final shorter slice if `s` does not divide evenly."
-    (let length = (%length s))
+    (let len = (%length s))
     (let offset_ = (cell:new 0))
     (iter:with-size
         (fn ()
           (let offset = (cell:read offset_))
-          (when (>= offset length)
+          (when (>= offset len)
             (return None))
 
-          (when (> (+ offset size) length)
-            (let remaining = (- length offset))
+          (when (> (+ offset size) len)
+            (let remaining = (- len offset))
             (cell:update! ƒx.(+ size x) offset_)
             (return (Some (new offset remaining s))))
 
@@ -135,28 +135,28 @@
           (Some (new offset size s)))
       (cond
         ;; If size is greater than length the iterator is empty
-        ((> size length) 0)
+        ((> size len) 0)
         ;; If size evenly divides length
-        ((zero? (mod length size))
-         (div length size))
+        ((zero? (mod len size))
+         (div len size))
         ;; If there is a final shorter slice
         (True
-         (+ 1 (div length size))))))
+         (+ 1 (div len size))))))
 
   (declare iter-chunked-exact ((Sliceable (:b :a)) => UFix * :b :a -> iter:Iterator (Slice :a)))
   (define (iter-chunked-exact size s)
     "Divide `s` into a series of slices of length `size`. Will skip trailing elements if `s` does not divide evenly."
-    (let length = (%length s))
+    (let len = (%length s))
     (let offset_ = (cell:new 0))
     (iter:with-size
         (fn ()
           (let offset = (cell:read offset_))
-          (when (> (+ offset size) length)
+          (when (> (+ offset size) len)
             (return None))
 
           (cell:update! ƒx.(+ size x) offset_)
           (Some (new offset size s)))
-      (div length size)))
+      (div len size)))
 
   ;;
   ;; Instances

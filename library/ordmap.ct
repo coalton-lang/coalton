@@ -221,8 +221,8 @@ If `coll` contains duplicate keys, later values will overwrite earlier values."
                                             (OrdMap :key :value))
     (define (begin-association-builder _ _size)
       empty)
-    (define (adjoin-to-association-builder _ assoc _index key value)
-      (adjoin assoc key value))
+    (define (adjoin-to-association-builder _ assoc _index k v)
+      (adjoin assoc k v))
     (define (finalize-association-builder _ assoc)
       assoc))
 
@@ -233,8 +233,8 @@ If `coll` contains duplicate keys, later values will overwrite earlier values."
                                                  (OrdMap :key :value))
     (define (begin-association-comprehension _ _size-hint)
       empty)
-    (define (adjoin-to-association-comprehension _ assoc key value)
-      (adjoin assoc key value))
+    (define (adjoin-to-association-comprehension _ assoc k v)
+      (adjoin assoc k v))
     (define (finalize-association-comprehension _ assoc)
       assoc))
 

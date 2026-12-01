@@ -224,11 +224,11 @@
   (define (split-at n xs)
     "Splits a list into a Tuple of the first N elements and all remaining elements. The return value is equivalent to `(Tuple (take n xs) (drop n xs)`."
     (rec % ((n n)
-            (tail xs)
+            (rest xs)
             (acc-head Nil))
       (if (== n 0)
-          (Tuple (%reverse! acc-head) tail)
-          (match tail
+          (Tuple (%reverse! acc-head) rest)
+          (match rest
             ((Cons x xs) (% (- n 1) xs (Cons x acc-head)))
             ((Nil) (Tuple (%reverse! acc-head) Nil))))))
 
@@ -236,8 +236,8 @@
   (define (split-around n xs)
     "Splits a list around N into a Tuple of the first N elements, the element at index N, and a tail of all remaining elements. N must be a valid index."
     (match (split-at n xs)
-      ((Tuple head (Cons x xs)) (Tuple3 head (Some x) xs))
-      ((Tuple head (Nil)) (Tuple3 head None Nil))))
+      ((Tuple prefix (Cons x xs)) (Tuple3 prefix (Some x) xs))
+      ((Tuple prefix (Nil)) (Tuple3 prefix None Nil))))
 
   (declare find ((:a -> Boolean) * List :a -> Optional :a))
   (define (find f xs)
@@ -303,14 +303,14 @@
   (declare findIndex ((:a -> Boolean) * List :a -> Optional UFix))
   (define (findIndex f xs)
     "Returns the index of the first element matching the predicate function F."
-    (let ((find (fn (xs n)
-                  (match xs
-                    ((Nil) None)
-                    ((Cons x xs)
-                     (if (f x)
-                         (Some n)
-                         (find xs (+ n 1))))))))
-      (find xs 0)))
+    (let ((search (fn (xs n)
+                    (match xs
+                      ((Nil) None)
+                      ((Cons x xs)
+                       (if (f x)
+                           (Some n)
+                           (search xs (+ n 1))))))))
+      (search xs 0)))
 
   (declare range ((Num :int) (Ord :int) => :int * :int -> List :int))
   (define (range start end)
@@ -509,10 +509,10 @@
   (declare countBy ((:a -> Boolean) * (List :a) -> UFix))
   (define (countBy f things)
     "Count the number of items in THINGS that satisfy the predicate F."
-    (fold (fn (sum x)
+    (fold (fn (acc x)
             (if (f x)
-                (+ 1 sum)
-                sum))
+                (+ 1 acc)
+                acc))
           0
           things))
 
