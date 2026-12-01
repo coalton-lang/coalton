@@ -40,6 +40,7 @@
    #:style-warn
    #:stream-span-to-char-span
    #:deprecation-warn
+   #:shadowing-warn
    #:span
    #:span-end
    #:span-start
@@ -66,8 +67,8 @@
   (let ((char (cond ((not (null (unread-characters stream)))
                      (pop (unread-characters stream)))
                     (t
-                     (read-char (inner-stream stream) nil :eof)))))
-    (unless (eq char :eof)
+                     (read-char (inner-stream stream) nil ':eof)))))
+    (unless (eq char ':eof)
       (incf (character-position stream)))
     char))
 
@@ -236,7 +237,7 @@ EXTERNAL-FORMAT."
 
 (defvar *source-external-format*
   #+sbcl '(:utf-8 :newline :lf)
-  #-sbcl :utf-8
+  #-sbcl ':utf-8
   "The external format for source files.
 On SBCL, this preserves CRLF as raw CR then LF characters.")
 
@@ -262,6 +263,13 @@ On SBCL, this preserves CRLF as raw CR then LF characters."
 
 In the case of source that is copied to a different location during compilation (e.g., by emacs+slime), original file name preserves the original location."))
 
+(defmethod make-load-form ((self source) &optional env)
+  (make-load-form-saving-slots self :environment env))
+
+(defmethod source-file-path ((self source))
+  (declare (ignore self))
+  nil)
+
 (defun source< (a b)
   (and (original-name a)
        (original-name b)
@@ -285,9 +293,6 @@ In the case of source that is copied to a different location during compilation 
               (file-offset self))
       (call-next-method)))
 
-(defmethod make-load-form ((self source-file) &optional env)
-  (make-load-form-saving-slots self :environment env))
-
 (defun ensure-namestring (file-designator)
   (when file-designator
     (etypecase file-designator
@@ -309,10 +314,6 @@ OFFSET indicates starting character offset within the file."
 (defmethod source-name ((self source-file))
   (or (original-name self)
       (input-name self)))
-
-(defmethod source-file-path ((self source))
-  (declare (ignore self))
-  nil)
 
 (defmethod source-file-path ((self source-file))
   (or (original-name self)
@@ -344,9 +345,6 @@ OFFSET indicates starting character offset within the file."
       (format stream "#.(make-instance 'coalton-impl/source::source-string :string ~s)"
               (source-string self))
       (call-next-method)))
-
-(defmethod make-load-form ((self source-string) &optional env)
-  (make-load-form-saving-slots self :environment env))
 
 (defun make-source-string (string &key name)
   "Make a source that supplies error context from a string."
@@ -719,23 +717,23 @@ CR characters elsewhere, including at EOF, are preserved."
   (destructuring-bind (offset-a . type-a) a
     (destructuring-bind (offset-b . type-b) b
       (if (= offset-a offset-b)
-          (and (eql type-a :start)
-               (eql type-b :end))
+          (and (eql type-a ':start)
+               (eql type-b ':end))
           (< offset-a offset-b)))))
 
 (defun location-points (location)
-  (list (cons (start-offset location) :start)
-        (cons (end-offset location) :end)))
+  (list (cons (start-offset location) ':start)
+        (cons (end-offset location) ':end)))
 
 (defun max-depth (notes)
   (let ((max-depth 0)
         (depth 0))
     (dolist (op (mapcar #'cdr (sort (mapcan #'location-points notes) #'location-point<)) max-depth)
-      (cond ((eql op :start)
+      (cond ((eql op ':start)
              (incf depth)
              (when (< max-depth depth)
                (setf max-depth depth)))
-            ((eql op :end)
+            ((eql op ':end)
              (decf depth))))
     max-depth))
 
@@ -979,7 +977,7 @@ CR characters elsewhere, including at EOF, are preserved."
   (:documentation "A user-facing error."))
 
 (defmethod severity ((condition source-error))
-  :error)
+  ':error)
 
 (defun error (message note &rest notes)
   "Signal an error related to one or more source locations"
@@ -994,7 +992,7 @@ CR characters elsewhere, including at EOF, are preserved."
   (:documentation "A user-facing warning."))
 
 (defmethod severity ((condition source-warning))
-  :warn)
+  ':warn)
 
 (define-condition source-style-warning (source-warning style-warning)
   ()
@@ -1003,14 +1001,17 @@ improved, such as inefficient code, deprecated features, or ineffective annotati
 These warnings can be muffled separately from more serious warnings."))
 
 (defmethod severity ((condition source-style-warning))
-  :style-warning)
+  ':style-warning)
 
-(define-condition coalton:deprecation-warning (source-warning style-warning)
+(define-condition coalton:deprecation-warning (source-style-warning)
   ()
   (:documentation "A user-facing warning for deprecated Coalton language features."))
 
-(defmethod severity ((condition coalton:deprecation-warning))
-  ':style-warning)
+(define-condition coalton:shadowing-warning (source-style-warning)
+  ()
+  (:documentation "A user-facing style warning signaled when a lexical binding shadows a
+global variable. These warnings can be muffled selectively with
+`cl:muffle-warning' without suppressing unrelated style warnings."))
 
 (defun warn (message note &rest notes)
   "Signal a warning related to one or more source locations."
@@ -1023,6 +1024,14 @@ These warnings can be muffled separately from more serious warnings."))
 (defun deprecation-warn (message note &rest notes)
   "Signal a deprecation warning related to one or more source locations."
   (let ((condition (make-condition 'coalton:deprecation-warning
+                                   :message message
+                                   :notes (cons note notes))))
+    (emit-source-diagnostic condition)
+    (cl:warn condition)))
+
+(defun shadowing-warn (message note &rest notes)
+  "Signal a shadowing style warning related to one or more source locations."
+  (let ((condition (make-condition 'coalton:shadowing-warning
                                    :message message
                                    :notes (cons note notes))))
     (emit-source-diagnostic condition)
