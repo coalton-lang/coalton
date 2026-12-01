@@ -182,11 +182,11 @@ of empty hashmap, or nodes at the maximum depth."
       (lisp (-> UFix) (hv) hv)))
 
   (declare trie-index (UFix * UFix -> UFix))
-  (define (trie-index hbits depth)
+  (define (trie-index hb depth)
     "Extract index of trie at depth from hash bits"
-    (lisp (-> UFix) (hbits depth trie-bit-mask trie-bits)
+    (lisp (-> UFix) (hb depth trie-bit-mask trie-bits)
       (cl:logand trie-bit-mask
-                 (cl:ash hbits (cl:- (cl:* trie-bits depth))))))
+                 (cl:ash hb (cl:- (cl:* trie-bits depth))))))
 
   ;; Performance hack.  Check if two objs are eq in CL sense.
   ;; Used to avoid unnecessary consing.
@@ -198,15 +198,15 @@ of empty hashmap, or nodes at the maximum depth."
   (declare chain-entries (HmNode :k :v -> List (HmEntry :k :v)))
   (define (chain-entries node)
     (match node
-      ((Chain entries) entries)
+      ((Chain es) es)
       (_ (lisp (-> :a) (node)
            (util:coalton-bug "Chain expected, but got ~s" node)))))
 
   (declare chain-replace (Eq :k => HmNode :k :v * :k * :v * Boolean
                              -> HmNode :k :v))
   (define (chain-replace chn key val insert?)
-    (let ((recur (fn (entries)
-                   (match entries
+    (let ((recur (fn (items)
+                   (match items
                      ((Nil) (if insert?
                                 (Cons (HmEntry key val) Nil)
                                 Nil))
@@ -223,19 +223,19 @@ of empty hashmap, or nodes at the maximum depth."
   ;; when list is unmodified.  It also assumes that KEY is unique in XS.
   (declare chain-remove (Eq :k => HmNode :k :v * :k -> HmNode :k :v))
   (define (chain-remove chn key)
-    (let entries = (chain-entries chn))
-    (let ((traverse (fn (entries)
-                     (match entries
-                       ((Nil) Nil)
-                       ((Cons e es)
-                        (if (== (entry-key e) key)
-                            es
-                            (let ((es2 (traverse es)))
-                              (if (unchanged? es es2)
-                                  es
-                                  (Cons e es2))))))))
-          (es (traverse entries)))
-      (if (unchanged? es entries)
+    (let items = (chain-entries chn))
+    (let ((recur (fn (xs)
+                   (match xs
+                     ((Nil) Nil)
+                     ((Cons e es)
+                      (if (== (entry-key e) key)
+                          es
+                          (let ((es2 (recur es)))
+                            (if (unchanged? es es2)
+                                es
+                                (Cons e es2))))))))
+          (es (recur items)))
+      (if (unchanged? es items)
           chn
           (Chain es))))
 
@@ -365,9 +365,9 @@ a new entry."
          (cond ((== key k1) (Some v1))
                ((== key k2) (Some v2))
                (True None)))
-        ((Chain entries)
+        ((Chain es)
          (map entry-value (iter:find! (fn (e) (== key (entry-key e)))
-                                      (iter:into-iter entries))))
+                                      (iter:into-iter es))))
         ((Tree mask arr)
          (let ind = (trie-index hb depth))
          (if (tree-has-entry? mask ind)
@@ -847,11 +847,11 @@ but not in both."
                      (cl:format cl:t "~vABud: ~W~%"
                                 indent #\space (cl:list entry1 entry2))
                      (cl:values))))
-                ((Chain entries)
-                 (lisp (-> Void) (entries indent)
+                ((Chain es)
+                 (lisp (-> Void) (es indent)
                    (cl:progn
                      (cl:format cl:t "~vAChain: ~W~%"
-                                indent #\space entries)
+                                indent #\space es)
                      (cl:values))))
                 ((Tree mask arr)
                  (lisp (-> Void) (mask indent arr)

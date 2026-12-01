@@ -520,8 +520,8 @@ mapped by the call on the chunk containing its first index."
   ;; at the end, in time proportional to the number of elements.
 
   (define-instance (FromItemizedCollection (Seq :a) :a (vector:Vector :a))
-    (define (begin-collection-builder _ size)
-      (vector:with-capacity size))
+    (define (begin-collection-builder _ count)
+      (vector:with-capacity count))
     (define (adjoin-to-collection-builder _ elements _index item)
       (vector:push! item elements)
       elements)
@@ -532,8 +532,8 @@ mapped by the call on the chunk containing its first index."
                                             :key
                                             :value
                                             (vector:Vector (Tuple :key :value)))
-    (define (begin-association-builder _ size)
-      (vector:with-capacity size))
+    (define (begin-association-builder _ count)
+      (vector:with-capacity count))
     (define (adjoin-to-association-builder _ entries _index key value)
       (vector:push! (Tuple key value) entries)
       entries)

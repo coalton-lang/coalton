@@ -580,8 +580,8 @@ Return `None` if ITER is empty."
       ((None) None)
       ((Some first)
        (Some
-        (fold! (fn (best new)
-                 (if (better? new best) new best))
+        (fold! (fn (best item)
+                 (if (better? item best) item best))
                first
                iter)))))
 
@@ -666,8 +666,8 @@ the Nth element of the second iterator."
 
 The empty iterator will hash as 0."
     (match (next! iter)
-      ((Some first) (fold! (fn (current new)
-                             (combine-hashes current (hash new)))
+      ((Some first) (fold! (fn (current item)
+                             (combine-hashes current (hash item)))
                            (hash first)
                            iter))
       ((None) mempty)))
@@ -697,7 +697,7 @@ The empty iterator will hash as 0."
 
   (define-instance (FromIterator :container :elt => FromIterator (Optional :container) (Optional :elt))
     (define (collect! iter)
-      (let error = (cell:new False))
+      (let failed = (cell:new False))
       (let out =
         (collect!
          (map-while! (fn
@@ -705,10 +705,10 @@ The empty iterator will hash as 0."
                        (match x
                          ((Some _) x)
                          ((None)
-                          (cell:write! error True)
+                          (cell:write! failed True)
                           None)))
                      iter)))
-      (if (cell:read error)
+      (if (cell:read failed)
           None
           (Some out)))))
 

@@ -238,17 +238,17 @@ computation that threw it is unwound before `try` returns."
 
   (define-instance (iter:FromIterator :container :elt => iter:FromIterator (Result :err :container) (Result :err :elt))
     (define (iter:collect! iter)
-      (let error = (cell:new None))
+      (let failure = (cell:new None))
       (let out =
         (iter:collect!
          (iter:map-while! (fn (x)
                             (match x
                               ((Ok x) (Some x))
                               ((Err e)
-                               (cell:write! error (Some e))
+                               (cell:write! failure (Some e))
                                None)))
                           iter)))
-      (match (cell:read error)
+      (match (cell:read failure)
         ((None) (Ok out))
         ((Some e) (Err e))))))
 

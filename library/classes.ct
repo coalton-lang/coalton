@@ -577,14 +577,14 @@ optimization restrictions, and separate-compilation details."
   (define-class (Unwrappable :container)
     "Containers which can be unwrapped to get access to their contents.
 
-`(unwrap-or-else succeed fail container)` should invoke the `succeed` continuation on the unwrapped contents of
-`container` when successful, or invoke the `fail` continuation with no arguments (i.e., with `Unit` as an argument)
+`(unwrap-or-else on-success on-failure container)` should invoke the `on-success` continuation on the unwrapped contents of
+`container` when successful, or invoke the `on-failure` continuation with no arguments (i.e., with `Unit` as an argument)
 when unable to unwrap a value.
 
-The `succeed` continuation will often, but not always, be the identity function. `as-optional` passes `Some` to
+The `on-success` continuation will often, but not always, be the identity function. `as-optional` passes `Some` to
 construct an `Optional`.
 
-Typical `fail` continuations are:
+Typical `on-failure` continuations are:
 - Return a default value, or
 - Signal an error."
     (unwrap-or-else
@@ -596,17 +596,17 @@ Typical `fail` continuations are:
 
   (define-instance (Unwrappable (Result :a))
     (inline)
-    (define (unwrap-or-else succeed fail res)
+    (define (unwrap-or-else on-success on-failure res)
       (match res
-        ((Ok elt) (succeed elt))
-        ((Err _) (fail)))))
+        ((Ok elt) (on-success elt))
+        ((Err _) (on-failure)))))
 
   (define-instance (Unwrappable Optional)
     (inline)
-    (define (unwrap-or-else succeed fail opt)
+    (define (unwrap-or-else on-success on-failure opt)
       (match opt
-        ((Some elt) (succeed elt))
-        ((None) (fail)))))
+        ((Some elt) (on-success elt))
+        ((None) (on-failure)))))
 
   (inline)
   (declare expect ((Unwrappable :container) =>
@@ -641,10 +641,10 @@ Typical `fail` continuations are:
                          :element
                          * (:container :element)
                          -> :element))
-  (define (with-default default container)
-    "Unwrap `container`, returning `default` on failure."
+  (define (with-default default-value container)
+    "Unwrap `container`, returning `default-value` on failure."
     (unwrap-or-else (fn (elt) elt)
-                    (fn () default)
+                    (fn () default-value)
                     container))
 
   (inline)
