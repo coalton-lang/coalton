@@ -68,6 +68,119 @@
     (funcall (intern "DISCARD-FOLD") (make-array 3 :initial-contents '(3 5 7) :adjustable t :fill-pointer t))
     (is (equal '(3 5 7) (reverse *codegen-events*)))))
 
+(deftest discard-lexical-call-keep-operands ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(declare consume ((Void -> F64) * (Void -> F64) * (Void -> Boolean) -> Void))
+      (define (consume left right choose)
+        (let ((declare product (F64 * F64 -> F64))
+              (product (fn (a b) (* a b)))
+              (declare wrapped (F64 * F64 -> F64))
+              (wrapped (fn (a b) (noinline (product a b)))))
+          (let _ = (noinline (wrapped (left)
+                                     (if (choose)
+                                         (noinline (product (right) 2.0d0))
+                                         (noinline (product (left) 3.0d0))))))
+          (values)))")
+    (is (not (codegen-test-tree-contains-p
+              (codegen-test-generated-lisp "CONSUME")
+              (lambda (form) (and (consp form) (member (car form) '(* labels flet)))))))
+    (dolist (choice '(t nil))
+      (let ((events nil))
+        (is (null (multiple-value-list
+                   (funcall (intern "CONSUME")
+                            (lambda () (push 'left events) 1d0)
+                            (lambda () (push 'right events) 2d0)
+                            (lambda () (push 'choose events) choice)))))
+        (is (equal (if choice '(left choose right) '(left choose left)) (reverse events)))))
+    (let ((events nil))
+      (catch 'stop
+        (funcall (intern "CONSUME")
+                 (lambda () (push 'left events) (throw 'stop 0d0))
+                 (lambda () (push 'right events) 2d0)
+                 (lambda () (push 'choose events) t)))
+      (is (equal '(left) events)))))
+
+(deftest retain-unknown-recursive-and-redefinable-calls ()
+  (with-codegen-test-environment
+    (codegen-test-event-recorder)
+    (codegen-test-compile
+     "(declare global (Integer -> Integer))
+      (define (global x) x)
+      (declare invoke ((Integer -> Integer) * Integer -> Void))
+      (define (invoke f x)
+        (let ((declare wrapped ((Integer -> Integer) * Integer -> Integer))
+              (wrapped (fn (g x) (g x))))
+          (let _ = (noinline (wrapped f x)))
+          (let _ = (noinline (global x)))
+          (values)))
+      (declare maybe-loop (Boolean -> Void))
+      (define (maybe-loop stop)
+        (let ((declare spin (Boolean -> Integer))
+              (spin (fn (s) (if s 0 (noinline (spin s))))))
+          (let _ = (noinline (spin stop)))
+          (values)))
+      (declare checked (I8 -> Void))
+      (define (checked x)
+        (let ((declare twice (I8 -> I8)) (twice (fn (y) (+ y y))))
+          (let _ = (noinline (twice x)))
+          (values)))")
+    (is (codegen-test-tree-contains-p (codegen-test-generated-lisp "MAYBE-LOOP")
+                                      (lambda (form) (and (consp form) (eq (car form) 'labels)))))
+    (is (null (multiple-value-list (funcall (intern "MAYBE-LOOP") t))))
+    (signals error (funcall (intern "CHECKED") 127))
+    (codegen-test-compile "(declare global (Integer -> Integer))
+                           (define (global x) (observe (+ x 1)))")
+    (funcall (intern "INVOKE") (symbol-function (intern "OBSERVE")) 4)
+    (is (equal '(4 5) (reverse *codegen-events*)))))
+
+(deftest discarded-initializers-keep-dependency-order ()
+  (with-codegen-test-environment
+    (codegen-test-event-recorder)
+    (codegen-test-compile
+     "(declare run (U8 -> U8))
+      (define (run x)
+        (let ((declare discard (Integer * Integer -> U8)) (discard (fn (_a _b) x))
+              (_dead (noinline (discard (observe dep) (observe 3))))
+              (dep (observe 2)))
+          (let (values _u _v) = (values (observe 4) (observe 5)))
+          (let _ = (observe 6))
+          x))")
+    (is (= 8 (funcall (intern "RUN") 8)))
+    (is (equal '(2 2 3 4 5 6) (reverse *codegen-events*)))
+    ;; Even a dead read can be the only edge ordering two live initializers.
+    (let ((first "(dep (observe 1))")
+          (second "(next (progn (let _ = (lisp (:flushable t) (-> Integer) (dep) dep))
+                                (observe 2)))"))
+      (dolist (bindings (list (list first second) (list second first)))
+        (setf *codegen-events* nil)
+        (is (= 2 (codegen-test-eval (format nil "(let (~{~A~^ ~}) next)" bindings))))
+        (is (equal '(1 2) (reverse *codegen-events*)))))))
+
+(deftest retain-calls-with-defaults-or-reassigned-functions ()
+  (with-codegen-test-environment
+    (codegen-test-event-recorder)
+    (codegen-test-eval
+     "(let ((declare f (Integer &key (:offset Integer) -> Integer))
+            (f (fn (x &key (offset (observe x))) (+ x offset))))
+        (let _ = (noinline (f 3)))
+        (values))")
+    (is (equal '(3) *codegen-events*))
+    (dolist (loop-name '("for" "for*"))
+      (setf *codegen-events* nil)
+      (codegen-test-eval
+       (format nil "(~A ((f (fn () (the Integer 0)) (fn () (observe 8))))
+                      :repeat 2 (let _ = (noinline (f))) (values))" loop-name))
+      (is (equal '(8) *codegen-events*)))))
+
+(deftest discarded-policy-region-reaches-fixpoint ()
+  (let* ((ty tc:*integer-type*)
+         (call (ast:make-node-lisp :type ty :vars nil :form '((random 2))))
+         (body (ast:make-node-seq :type ty :nodes (list call call)))
+         (region (ast:make-node-locally :type ty :type-check 0 :noinline-functions nil :subexpr body))
+         (node (ast:make-node-seq :type ty :nodes (list region call))))
+    (is (not (nth-value 1 (coalton-impl/codegen/lawnmower:lawnmow node))))))
+
 (deftest mutual-bindings-with-local-rec ()
   "Eliminating nonrecursive REC lambdas must preserve their enclosing mutual bindings."
   (with-codegen-test-environment
@@ -279,9 +392,8 @@
              :bindings
              (list
               (cons alias
-                    (ast:make-node-literal
-                     :type ty
-                     :value 1)))
+                    ;; Keep the shadowing binder alive under dead-result elimination.
+                    (ast:make-node-lisp :type ty :vars nil :form '((random 2)))))
              :subexpr
              (ast:make-node-local-variable
               :type fn-ty
@@ -483,9 +595,7 @@
              :bindings
              (list
               (cons captured
-                    (ast:make-node-literal
-                     :type ty
-                     :value 1)))
+                    (ast:make-node-lisp :type ty :vars nil :form '((random 2)))))
              :subexpr
              (lawnmower-constructor-node
               constructor

@@ -13,7 +13,7 @@
    #:constructor-slot-name)
   (:import-from
    #:coalton-impl/codegen/typecheck-node
-   #:explicit-nullary-callable-p)
+   #:application-invokes-result-p)
   (:import-from
    #:coalton-impl/codegen/transformations
    #:non-escaping-bind-function-p
@@ -419,14 +419,8 @@ return (VALUES COMPRESSED-REPR T)."
                                  positional-rands)
                        ,@(loop :for arg :in keyword-rands
                                :append (list (node-application-keyword-arg-keyword arg)
-                                             (codegen-expression (node-application-keyword-arg-value arg) env))))))
-           (residual-type
-             (tc:function-remove-arguments
-              (node-direct-application-rator-type node)
-              (length positional-rands))))
-      (if (and (tc:function-type-p residual-type)
-               (explicit-nullary-callable-p residual-type)
-               (not (tc:function-type-p (node-type node))))
+                                             (codegen-expression (node-application-keyword-arg-value arg) env)))))))
+      (if (application-invokes-result-p node)
           `(funcall ,call)
           call)))
 

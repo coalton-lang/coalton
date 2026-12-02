@@ -131,6 +131,7 @@
                              ;; Optimizations
                              (:file "constant-propagation")
                              (:file "inliner")
+                             (:file "effects")
                              (:file "lawnmower")
                              (:file "scalar-replacement")
                              (:file "calling-convention")

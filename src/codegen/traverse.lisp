@@ -418,16 +418,20 @@ ascendant list is empty."
 
 (defparameter *binding-list-actions* nil)
 
-(defun make-binding-list-actions (&optional extend)
+(defun make-binding-list-actions (&optional extend extend-bindings)
   "These are the custom traversal actions needed to ensure that
 `traverse`'s `args` consists of a list of the variable names which are
 bound at the given point. EXTEND receives new names and the outer scope,
-allowing callers to use the same scope rules with other environments."
+allowing callers to use the same scope rules with other environments.
+EXTEND-BINDINGS, when supplied, receives the bindings, the outer scope and
+whether the bindings are recursive. For LET and parallel FOR it returns both
+the body scope and the scope in which to visit the initializers."
   (declare (values action-list &optional))
-  (when (null extend)
+  (when (and (null extend) (null extend-bindings))
     (return-from make-binding-list-actions
       (or *binding-list-actions*
           (setf *binding-list-actions* (make-binding-list-actions #'append)))))
+  (setf extend (or extend #'append))
   (list
     (action (:traverse node-abstraction node bound-variables)
       (let ((keyword-bound-variables
@@ -445,13 +449,14 @@ allowing callers to use the same scope rules with other environments."
                                           keyword-bound-variables)
                                   bound-variables)))))
     (action (:traverse node-let node bound-variables)
-      (let ((new-bound-variables (funcall extend
-                                  (mapcar #'car (node-let-bindings node))
-                                  bound-variables)))
+      (multiple-value-bind (new-bound-variables initializer-scope)
+          (cond (extend-bindings (funcall extend-bindings (node-let-bindings node) bound-variables t))
+                (t (let ((inner (funcall extend (mapcar #'car (node-let-bindings node)) bound-variables)))
+                     (values inner inner))))
         (make-node-let
          :type (node-type node)
          :bindings (loop :for (name . node) :in (node-let-bindings node)
-                         :collect (cons name (funcall *traverse* node new-bound-variables)))
+                         :collect (cons name (funcall *traverse* node initializer-scope)))
          :subexpr (funcall *traverse* (node-let-subexpr node) new-bound-variables))))
     (action (:traverse node-dynamic-let node bound-variables)
       (let ((new-bound-variables
@@ -524,7 +529,11 @@ allowing callers to use the same scope rules with other environments."
          :node (funcall *traverse* (node-dynamic-extent-node node) bound-variables)
          :body (funcall *traverse* (node-dynamic-extent-body node) new-bound-variables))))
     (action (:traverse node-bind node bound-variables)
-      (let ((new-bound-variables (funcall extend (list (node-bind-name node)) bound-variables)))
+      (let ((new-bound-variables
+              (if extend-bindings
+                  (funcall extend-bindings (list (cons (node-bind-name node) (node-bind-expr node)))
+                           bound-variables nil)
+                  (funcall extend (list (node-bind-name node)) bound-variables))))
         (make-node-bind
          :type (node-type node)
          :name (node-bind-name node)
@@ -538,14 +547,19 @@ allowing callers to use the same scope rules with other environments."
          :expr (funcall *traverse* (node-values-bind-expr node) bound-variables)
          :body (funcall *traverse* (node-values-bind-body node) new-bound-variables))))
     (action (:traverse node-for node bound-variables)
-      (let ((new-bound-variables (funcall extend (mapcar #'node-for-binding-name (node-for-bindings node))
+      (multiple-value-bind (new-bound-variables init-scope)
+          (cond ((and extend-bindings (not (node-for-sequential-p node)))
+                 (funcall extend-bindings
+                          (loop :for b :in (node-for-bindings node)
+                                :collect (cons (node-for-binding-name b) (node-for-binding-init b)))
+                          bound-variables t))
+                (t (let ((inner (funcall extend (mapcar #'node-for-binding-name (node-for-bindings node))
                                          bound-variables)))
+                     (values inner (if (node-for-sequential-p node) bound-variables inner)))))
         (make-node-for
          :type (node-type node)
          :label (node-for-label node)
-         :bindings (loop :with init-bound-variables := (if (node-for-sequential-p node)
-                                                          bound-variables
-                                                          new-bound-variables)
+         :bindings (loop :with init-bound-variables := init-scope
                          :for binding :in (node-for-bindings node)
                          :collect (make-node-for-binding
                                    :name (node-for-binding-name binding)

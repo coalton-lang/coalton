@@ -268,12 +268,6 @@ reconstruct the full codegen-visible function type here."
                    (t
                     (util:coalton-bug "Invalid values binding subpattern ~S" subpattern)))))
 
-(defun zero-values-node ()
-  (declare (values node &optional))
-  (make-node-values
-   :type (tc:output-types-result-type nil)
-   :nodes nil))
-
 (defun discard-node-values (node)
   "Discard NODE's results, preserving tail position when it already returns Void."
   (declare (type node node)
