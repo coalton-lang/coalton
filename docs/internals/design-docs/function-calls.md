@@ -5,9 +5,9 @@ one function that takes two arguments. A type such as `A -> B -> C` denotes a
 function that takes one argument and returns another function; this is how
 user-written currying is represented.
 
-Keyword arguments are still fixed-arity at runtime. A visible type such as
-`A &key (:x B) (:y C) -> D` lowers to one Common Lisp function with one required
-positional argument and a `cl:&key` tail for the Coalton keywords.
+At the public entry point, a visible type such as `A &key (:x B) (:y C) -> D`
+has one required Common Lisp positional argument and a `cl:&key` tail for the
+Coalton keywords.
 
 Immediate calls stay direct. If the callee is constrained, the compiler resolves
 the needed dictionaries and prepends them at the same call site. It does not
@@ -18,17 +18,40 @@ At runtime, first-class Coalton functions are ordinary Common Lisp function
 objects. When a constrained function becomes a first-class value, the compiler
 captures the resolved hidden dictionaries in a closure whose Common Lisp lambda
 list matches the remaining visible positional and keyword interface, so Common
-Lisp performs the runtime arity and keyword checks.
+Lisp performs the runtime arity and keyword checks. `call-coalton-function`
+forwards its arguments unchanged. Generated indirect calls use `funcall` or `apply`.
 
-For keyword-bearing calls, the compiler evaluates the visible arguments once and
-emits an ordinary Common Lisp call with keyword arguments. The visible Coalton
-keyword syntax therefore maps directly onto the generated `cl:&key` call shape.
+## Keyword calls
 
-The generalized application path is still useful for explicit higher-order
-values and Common Lisp interop. In those cases, `call-coalton-function` calls
-raw Lisp function objects directly and forwards Lisp keyword arguments
-unchanged. Compiler-generated indirect calls use `funcall` or `apply` on raw
-function objects directly.
+A keyword function has a public `cl:&key` entry point. Development builds,
+definitions marked `(abi :lisp)`, and calls through a function value whose
+target is unknown use this interface. In a release build, a call to a known
+callee can instead go straight to a private positional worker. The worker
+contains the function body and is eligible for the same inlining,
+monomorphization, and specialized calling conventions as other positional functions.
+
+The compiler uses the typed public wrapper as a template for the direct call.
+The caller evaluates the supplied arguments once, in source order, then
+matches positional parameter patterns and evaluates only the missing defaults,
+in definition order. Each copy of the template has fresh lexical bindings.
+A `return` in a default exits the function being called, not its caller.
+Values captured by a closure are still evaluated when the closure is created.
+
+There is one positional worker for the definition, not one per keyword subset. The
+compiler can copy a small, call-free default into its caller. For a larger
+default or one containing a call or closure, it generates a shared helper
+that takes the earlier parameters the default needs. This keeps recursive
+defaults from expanding at every call site. A default containing embedded
+Lisp without [`:clonable t`](../lisp-annotations.md#clonable) also stays in a
+shared helper, so all callers use the same compiled occurrence. A helper can still inline if it
+becomes small and call-free, for example when a concrete dictionary lets a
+default fold to a literal.
+
+Loading a compiled definition from a FASL also restores its template, so
+callers in other files can use it. When a polymorphic function or a partially
+monomorphized copy can be specialized further, the compiler keeps a version
+that still names the original callee. Later specialization can then select
+the defaults of the definition it actually calls.
 
 ## Calling conventions and multi-entrypoint functions
 
@@ -39,8 +62,8 @@ one or more entrypoints recorded on its `function-env-entry`:
    - Bound to `(fdefinition 'f)` and the global lexical value `f`.
    - Uses standard Common Lisp boxed arguments and return values, including any
      `cl:&key` parameters.
-   - Used for higher-order values (`#'f`), `call-coalton-function`, keyword
-     calls, Common Lisp / FFI interop, and REPL inspection.
+   - Used for higher-order values (`#'f`), `call-coalton-function`, calls without a
+     statically selected worker, Common Lisp / FFI interop, and REPL inspection.
    - When `f` has a specialized primary worker entrypoint, the `:lisp`
      entrypoint is emitted as a lightweight trampoline that unpacks composite
      inputs, delegates to the primary worker, and packs the return value.
@@ -76,11 +99,12 @@ returns.
 
 ### Redefinition semantics
 
-- **Same-Signature Redefinition**: Redefining `f` with the same ABI layout
-  updates `f`, `f%UNPACKED`, and `f%UNBOXED` in place so existing callers see
-  the updated definition immediately.
-- **Type-Changing Redefinition**: If a redefinition removes or changes a
-  previously emitted worker entrypoint, `emit-stale-entrypoint-stubs` emits a
-  forwarding stub on the retired worker symbol that packs its old ABI arguments,
-  calls the canonical `f`, and unpacks the result to the old return layout.
+Redefining `f` with the same ABI layout updates `f` and its named `f%UNPACKED`
+and `f%UNBOXED` entry points in place. Calls that still go through those entry
+points see the new definition. If a redefinition retires one of those ABI workers,
+`emit-stale-entrypoint-stubs` installs a forwarding stub that packs the old
+arguments, calls the public `f`, and unpacks the result to the old layout.
+
+These updates do not rewrite compiled callers. Release mode assumes functions
+are not redefined.
 

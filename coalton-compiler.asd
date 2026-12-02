@@ -139,6 +139,7 @@
                               :if-feature (:and :sbcl (:or :x86-64 :arm64)))
                              (:file "specializer")
                              (:file "monomorphize")
+                             (:file "keyword-calls")
                              (:file "optimizer")
 
                              ;; Entry points

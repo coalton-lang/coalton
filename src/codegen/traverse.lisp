@@ -418,16 +418,19 @@ ascendant list is empty."
 
 (defparameter *binding-list-actions* nil)
 
-(defun make-binding-list-actions (&optional extend extend-bindings)
+(defun make-binding-list-actions (&optional extend extend-bindings
+                                   (name-in-scope (lambda (name scope) (declare (ignore scope)) name)
+                                                  rename-p))
   "These are the custom traversal actions needed to ensure that
 `traverse`'s `args` consists of a list of the variable names which are
 bound at the given point. EXTEND receives new names and the outer scope,
 allowing callers to use the same scope rules with other environments.
 EXTEND-BINDINGS, when supplied, receives the bindings, the outer scope and
 whether the bindings are recursive. For LET and parallel FOR it returns both
-the body scope and the scope in which to visit the initializers."
+the body scope and the scope in which to visit the initializers.
+NAME-IN-SCOPE supplies the emitted lexical binder name in the extended scope."
   (declare (values action-list &optional))
-  (when (and (null extend) (null extend-bindings))
+  (when (and (null extend) (null extend-bindings) (not rename-p))
     (return-from make-binding-list-actions
       (or *binding-list-actions*
           (setf *binding-list-actions* (make-binding-list-actions #'append)))))
@@ -456,7 +459,8 @@ the body scope and the scope in which to visit the initializers."
         (make-node-let
          :type (node-type node)
          :bindings (loop :for (name . node) :in (node-let-bindings node)
-                         :collect (cons name (funcall *traverse* node initializer-scope)))
+                         :collect (cons (funcall name-in-scope name new-bound-variables)
+                                        (funcall *traverse* node initializer-scope)))
          :subexpr (funcall *traverse* (node-let-subexpr node) new-bound-variables))))
     (action (:traverse node-dynamic-let node bound-variables)
       (let ((new-bound-variables
@@ -480,14 +484,12 @@ the body scope and the scope in which to visit the initializers."
        :expr (funcall *traverse* (node-match-expr node) bound-variables)
        :branches (mapcar
                   (lambda (branch)
-                    (make-match-branch
-                     :pattern (map-pattern (match-branch-pattern branch)
-                                           :test-function (lambda (test)
-                                                            (funcall *traverse* test bound-variables)))
-                     :body (funcall *traverse*
-                                    (match-branch-body branch)
-                                    (funcall extend (pattern-variables (match-branch-pattern branch))
-                                            bound-variables))))
+                    (let ((scope (funcall extend (pattern-variables (match-branch-pattern branch)) bound-variables)))
+                      (make-match-branch
+                       :pattern (map-pattern (match-branch-pattern branch)
+                                             :name-function (lambda (name) (funcall name-in-scope name scope))
+                                             :test-function (lambda (test) (funcall *traverse* test bound-variables)))
+                       :body (funcall *traverse* (match-branch-body branch) scope))))
                   (node-match-branches node))))
     (action (:traverse node-catch node bound-variables)
       (make-node-catch
@@ -496,15 +498,13 @@ the body scope and the scope in which to visit the initializers."
        :expr (funcall *traverse* (node-catch-expr node) bound-variables)
        :branches (mapcar
                   (lambda (branch)
-                    (make-catch-branch
-                     :exception-type (catch-branch-exception-type branch)
-                     :pattern (map-pattern (catch-branch-pattern branch)
-                                           :test-function (lambda (test)
-                                                            (funcall *traverse* test bound-variables)))
-                     :body (funcall *traverse*
-                                    (catch-branch-body branch)
-                                    (funcall extend (pattern-variables (catch-branch-pattern branch))
-                                            bound-variables))))
+                    (let ((scope (funcall extend (pattern-variables (catch-branch-pattern branch)) bound-variables)))
+                      (make-catch-branch
+                       :exception-type (catch-branch-exception-type branch)
+                       :pattern (map-pattern (catch-branch-pattern branch)
+                                             :name-function (lambda (name) (funcall name-in-scope name scope))
+                                             :test-function (lambda (test) (funcall *traverse* test bound-variables)))
+                       :body (funcall *traverse* (catch-branch-body branch) scope))))
                   (node-catch-branches node))))
     (action (:traverse node-resumable node bound-variables)
       (make-node-resumable
@@ -512,20 +512,18 @@ the body scope and the scope in which to visit the initializers."
        :expr (funcall *traverse* (node-resumable-expr node) bound-variables)
        :branches (mapcar
                   (lambda (branch)
-                    (make-resumable-branch
-                     :pattern (map-pattern (resumable-branch-pattern branch)
-                                           :test-function (lambda (test)
-                                                            (funcall *traverse* test bound-variables)))
-                     :body (funcall *traverse*
-                                    (resumable-branch-body branch)
-                                    (funcall extend (pattern-variables (resumable-branch-pattern branch))
-                                            bound-variables))))
+                    (let ((scope (funcall extend (pattern-variables (resumable-branch-pattern branch)) bound-variables)))
+                      (make-resumable-branch
+                       :pattern (map-pattern (resumable-branch-pattern branch)
+                                             :name-function (lambda (name) (funcall name-in-scope name scope))
+                                             :test-function (lambda (test) (funcall *traverse* test bound-variables)))
+                       :body (funcall *traverse* (resumable-branch-body branch) scope))))
                   (node-resumable-branches node))))
     (action (:traverse node-dynamic-extent node bound-variables)
       (let ((new-bound-variables (funcall extend (list (node-dynamic-extent-name node)) bound-variables)))
         (make-node-dynamic-extent
          :type (node-type node)
-         :name (node-dynamic-extent-name node)
+         :name (funcall name-in-scope (node-dynamic-extent-name node) new-bound-variables)
          :node (funcall *traverse* (node-dynamic-extent-node node) bound-variables)
          :body (funcall *traverse* (node-dynamic-extent-body node) new-bound-variables))))
     (action (:traverse node-bind node bound-variables)
@@ -536,41 +534,43 @@ the body scope and the scope in which to visit the initializers."
                   (funcall extend (list (node-bind-name node)) bound-variables))))
         (make-node-bind
          :type (node-type node)
-         :name (node-bind-name node)
+         :name (funcall name-in-scope (node-bind-name node) new-bound-variables)
          :expr (funcall *traverse* (node-bind-expr node) bound-variables)
          :body (funcall *traverse* (node-bind-body node) new-bound-variables))))
     (action (:traverse node-values-bind node bound-variables)
       (let ((new-bound-variables (funcall extend (node-values-bind-vars node) bound-variables)))
         (make-node-values-bind
          :type (node-type node)
-         :vars (node-values-bind-vars node)
+         :vars (loop :for name :in (node-values-bind-vars node) :collect (funcall name-in-scope name new-bound-variables))
          :expr (funcall *traverse* (node-values-bind-expr node) bound-variables)
          :body (funcall *traverse* (node-values-bind-body node) new-bound-variables))))
     (action (:traverse node-for node bound-variables)
-      (multiple-value-bind (new-bound-variables init-scope)
-          (cond ((and extend-bindings (not (node-for-sequential-p node)))
+      (multiple-value-bind (new-bound-variables init-scope init-scopes)
+          (cond ((node-for-sequential-p node)
+                 (loop :with scope := bound-variables
+                       :for binding :in (node-for-bindings node)
+                       :collect scope :into scopes
+                       :do (setf scope (funcall extend (list (node-for-binding-name binding)) scope))
+                       :finally (return (values scope nil scopes))))
+                (extend-bindings
                  (funcall extend-bindings
                           (loop :for b :in (node-for-bindings node)
                                 :collect (cons (node-for-binding-name b) (node-for-binding-init b)))
                           bound-variables t))
                 (t (let ((inner (funcall extend (mapcar #'node-for-binding-name (node-for-bindings node))
                                          bound-variables)))
-                     (values inner (if (node-for-sequential-p node) bound-variables inner)))))
+                     (values inner inner))))
         (make-node-for
          :type (node-type node)
          :label (node-for-label node)
-         :bindings (loop :with init-bound-variables := init-scope
-                         :for binding :in (node-for-bindings node)
+         :bindings (loop :for binding :in (node-for-bindings node)
                          :collect (make-node-for-binding
-                                   :name (node-for-binding-name binding)
+                                   :name (funcall name-in-scope (node-for-binding-name binding) new-bound-variables)
                                    :type (node-for-binding-type binding)
-                                   :init (funcall *traverse* (node-for-binding-init binding) init-bound-variables)
+                                   :init (funcall *traverse* (node-for-binding-init binding)
+                                                  (if (node-for-sequential-p node) (pop init-scopes) init-scope))
                                    :step (and (node-for-binding-step binding)
-                                              (funcall *traverse* (node-for-binding-step binding) new-bound-variables)))
-                         :do (when (node-for-sequential-p node)
-                               (setf init-bound-variables
-                                     (funcall extend (list (node-for-binding-name binding))
-                                              init-bound-variables))))
+                                              (funcall *traverse* (node-for-binding-step binding) new-bound-variables))))
          :sequential-p (node-for-sequential-p node)
          :returns (and (node-for-returns node)
                        (funcall *traverse* (node-for-returns node) new-bound-variables))

@@ -59,6 +59,7 @@
    #:make-keyword-param                 ; CONSTRUCTOR
    #:keyword-param-keyword              ; READER
    #:keyword-param-var                  ; READER
+   #:keyword-param-name                 ; READER
    #:keyword-param-supplied-p-var       ; READER
    #:keyword-param-list                 ; TYPE
    #:node-let                           ; STRUCT
@@ -198,6 +199,7 @@
    #:node-application-symbol-rator      ; FUNCTION
    #:node-rands                         ; FUNCTION
    #:node-keyword-rands                 ; FUNCTION
+   #:keyword-invocation-p               ; FUNCTION
    #:node-rator-name                    ; FUNCTION
    #:node-rator-type                    ; FUNCTION
    #:node-properties                    ; FUNCTION
@@ -288,6 +290,8 @@ coalton symbols (`parser:identifier`)"
 
 (defstruct keyword-param
   "A keyword parameter in a compiled lambda list."
+  ;; The default-resolved binding in the body. Forwarding lambdas have none.
+  (name           nil                             :type (or null parser:identifier) :read-only t)
   (keyword        (util:required 'keyword)        :type keyword           :read-only t)
   (var            (util:required 'var)            :type parser:identifier :read-only t)
   (supplied-p-var (util:required 'supplied-p-var) :type parser:identifier :read-only t))
@@ -309,9 +313,18 @@ coalton symbols (`parser:identifier`)"
 (util:define-list-type keyword-arg-list node-application-keyword-arg-p)
 
 (defstruct (node-application (:include node))
-  "Function application (f x)"
-  ;; Extra information for use in optimizer can be stored here.
-  ;; Currently its only valid keys are `:inline' and `:noinline'
+  "Function application (f x). PROPERTIES is an optimizer plist, or NIL for an
+unmarked call. NODE-DIRECT-APPLICATION uses the same keys:
+
+  :INLINE T          Request inlining at this call site.
+  :NOINLINE T        Prevent Coalton from inlining this call.
+  :INLINE-DEFAULT T  Mark a keyword default helper call for bounded inlining:
+                     the simplified body must be small and free of Coalton calls.
+  :KEYWORD-WORKER TOKEN
+                     Mark the call a keyword wrapper makes to its worker or
+                     forwarded callee. TOKEN is the symbol naming the first
+                     keyword parameter's supplied-p variable, not the callee.
+                     Rename it together with that lexical binding."
   (properties (util:required 'properties) :type list      :read-only t)
   (rator      (util:required 'rator)      :type node      :read-only t)
   (rands      (util:required 'rands)      :type node-list :read-only t)
@@ -319,8 +332,7 @@ coalton symbols (`parser:identifier`)"
 
 (defstruct (node-direct-application (:include node))
   "Fully saturated function application of a known function"
-  ;; Extra information for use in optimizer can be stored here.
-  ;; Currently its only valid keys are `:inline' and `:noinline'
+  ;; Preserve the optimizer plist documented on NODE-APPLICATION.
   (properties (util:required 'properties) :type list              :read-only t)
   (rator-type (util:required 'rator-type) :type tc:ty             :read-only t)
   (rator      (util:required 'rator)      :type parser:identifier :read-only t)
@@ -569,6 +581,18 @@ to their owning binding in BINDINGS."
     (node-application (node-application-keyword-rands node))
     (node-direct-application (node-direct-application-keyword-rands node))))
 
+(defun keyword-invocation-p (node)
+  "Distinguish a saturated keyword call (including one with every key omitted)
+from binding dictionaries to produce a keyword-bearing function value."
+  (let ((type (node-rator-type node))
+        (n (length (node-rands node))))
+    (and (typep type 'tc:function-ty)
+         (tc:function-ty-keyword-input-types type)
+         (= n (tc:function-input-arity type))
+         (or (node-keyword-rands node)
+             (not (tc:function-type-p (node-type node)))
+             (not (tc:ty= (node-type node) (tc:function-remove-arguments type n)))))))
+
 (defun node-rator-name (node)
   "Return the stable local or global callee name when it is known."
   (declare (type (or node-application node-direct-application))
@@ -597,6 +621,7 @@ to their owning binding in BINDINGS."
      (node-type (node-application-rator node)))))
 
 (defun node-properties (node)
+  "Return the optimizer plist of NODE. See NODE-APPLICATION for its keys and values."
   (declare (type (or node-application node-direct-application))
            (values list &optional))
 

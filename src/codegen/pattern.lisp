@@ -120,12 +120,12 @@
 ;;; Methods
 ;;;
 
-(defun map-pattern (pattern &key (type-function #'identity) (test-function #'identity))
-  "Copy PATTERN, mapping its types and embedded literal tests."
+(defun map-pattern (pattern &key (type-function #'identity) (test-function #'identity) (name-function #'identity))
+  "Copy PATTERN, mapping its types, bound names and embedded literal tests."
   (labels ((walk (pat)
              (let ((type (funcall type-function (pattern-type pat))))
                (etypecase pat
-                 (pattern-var (make-pattern-var :type type :name (pattern-var-name pat)))
+                 (pattern-var (make-pattern-var :type type :name (funcall name-function (pattern-var-name pat))))
                  (pattern-wildcard (make-pattern-wildcard :type type))
                  (pattern-literal
                   (make-pattern-literal :type type :value (pattern-literal-value pat)

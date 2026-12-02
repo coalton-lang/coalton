@@ -74,28 +74,21 @@
                                (tc:specialization-entry-from specialization)
                                (tc:specialization-entry-to specialization))))
                    (cond
-                     ((= num-preds (length (node-rands node)))
+                     ((and (= num-preds (length (node-rands node)))
+                           (not (keyword-invocation-p node)))
                       (make-node-global-variable
                        :type rator-type
                        :value (tc:specialization-entry-to specialization)))
 
-                     ((< num-preds (length (node-rands node)))
-                     (make-node-application
+                     (t
+                      (make-node-application
                        :type (node-type node)
                        :properties (node-properties node)
                        :rator (make-node-global-variable
                                :type rator-type
                                :value (tc:specialization-entry-to specialization))
                        :rands (subseq (node-rands node) num-preds)
-                       :keyword-rands
-                       (etypecase node
-                         (node-application
-                          (node-application-keyword-rands node))
-                         (node-direct-application
-                          (node-direct-application-keyword-rands node)))))
-
-                     (t
-                      (util:coalton-bug "Invalid specialization ~A~%" specialization))))))))
+                       :keyword-rands (node-keyword-rands node)))))))))
     (traverse
      node
      (list

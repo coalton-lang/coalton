@@ -231,7 +231,7 @@ redefinition cleans ENV."
                            inline-p-table
                            *package*
                            env
-                           calling-convention-table)
+                           calling-convention-table offsets)
 
       (let* ((definition-names (collect-block-compilation-names definitions env))
              (*current-block-compilation-names*

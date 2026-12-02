@@ -468,7 +468,7 @@ Key its specialization by that binding, dictionaries and type, not the fresh x's
              (rewrite (call scope)
                (let* ((name (node-rator-name call))
                       (code (and name (not (node-keyword-rands call))
-                                 (tc:lookup-code env name :no-error t)))
+                                 (tc:lookup-reusable-code env name :no-error t)))
                       (rands (node-rands call)))
                  (unless (and (node-abstraction-p code) (not (node-abstraction-keyword-params code)))
                    (return-from rewrite nil))
@@ -542,7 +542,7 @@ Key its specialization by that binding, dictionaries and type, not the fresh x's
         (tr:make-binding-list-actions #'extend))
        nil))))
 
-(defun monomorphize (name manager package resolve-table inline-p-table optimize-node env)
+(defun monomorphize (name manager package resolve-table inline-p-table optimize-node env &optional prepare-candidate)
   (declare (type symbol name)
            (type candidate-manager manager)
            (type package package)
@@ -552,7 +552,8 @@ Key its specialization by that binding, dictionaries and type, not the fresh x's
            (type tc:environment env)
            (values binding-list &optional))
 
-  (let* ((initial-code (tc:lookup-code env name))
+  (let* ((code (tc:lookup-code env name))
+         (initial-code (if prepare-candidate (funcall prepare-candidate name code name) code))
 
          (binding-group nil))
 
@@ -562,17 +563,18 @@ Key its specialization by that binding, dictionaries and type, not the fresh x's
           :while candidate
 
           :for name := (compile-candidate-name candidate)
-          :for code := (tc:lookup-code env name)
+          :for code := (tc:lookup-reusable-code env name)
           :for function-env-entry := (tc:lookup-function env name :no-error t)
           :for inline-p := (and (node-abstraction-p code)
                                 function-env-entry
                                 (tc:function-env-entry-inline-p function-env-entry))
-          :for new-code := (funcall optimize-node (compile-candidate candidate code manager env) env)
+          :for candidate-name := (candidate-manager-get manager candidate)
+          :for reusable := (funcall optimize-node (compile-candidate candidate code manager env) env name)
+          :for new-code := (if prepare-candidate (funcall prepare-candidate candidate-name reusable name) reusable)
 
           :for new-code_ := (rewrite-callsites new-code manager resolve-table package env)
 
-          :for new-code__ := (funcall optimize-node new-code_ env)
-          :for candidate-name := (candidate-manager-get manager candidate)
+          :for new-code__ := (funcall optimize-node new-code_ env name)
 
           :do (push (cons candidate-name (rewrite-callsites new-code__ manager resolve-table package env))
                     binding-group)

@@ -253,9 +253,7 @@ value, and a function returning `:a * :b * ...` returns multiple Lisp values in 
 
 ### Keyword-bearing functions
 
-Keyword-bearing Coalton functions compile to ordinary Common Lisp functions with `&key`
-lambda lists. Coalton keywords are still part of Coalton's own source-level function types and
-arity rules, but the generated Lisp interface uses native Common Lisp keyword arguments.
+If a Coalton function declares `&key`, its public Lisp function accepts the same keywords.
 
 For example:
 
@@ -265,20 +263,15 @@ For example:
   (+ (* x factor) offset))
 ```
 
-The raw Lisp function for `scale` takes the visible positional arguments followed by ordinary
-Common Lisp keyword arguments. Omitted Coalton keywords are omitted from the Lisp call as well.
-
-So the raw Lisp calling convention is:
+From Common Lisp, pass the positional arguments first, then any keywords:
 
 ```lisp
-(scale 10)
-(scale 10 :offset 3 :factor 4)
+(scale 10)                     ; => 10
+(scale 10 :offset 3 :factor 4) ; => 43
 ```
 
-The same rule applies when calling a keyword-bearing first-class Coalton function through
-`call-coalton-function`: pass the positional arguments first and then ordinary Lisp keyword
-arguments. For constrained higher-order Coalton values, any hidden type class
-dictionaries are already bound into the function value before Lisp sees it.
+Use the same argument order with `call-coalton-function`. A constrained function passed
+from Coalton as a value already captures its typeclass dictionaries; do not pass them again.
 
 ## Lisp-calls-Coalton bridge
 

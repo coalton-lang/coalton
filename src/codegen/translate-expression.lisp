@@ -26,7 +26,9 @@
    #:translate-toplevel                   ; FUNCTION
    #:translate-expression                 ; FUNCTION
    #:make-keyword-forwarders             ; FUNCTION
+   #:keyword-forwarding-properties       ; FUNCTION
    #:bind-hidden-function-arguments      ; FUNCTION
+   #:block-return-target-used-p          ; FUNCTION
    #:physical-callable-type              ; FUNCTION
    #:physical-callable-argument-types    ; FUNCTION
    ))
@@ -112,6 +114,14 @@ preserve a nested function-valued result."
               args)))
     (values (nreverse params) (nreverse args))))
 
+(defun keyword-forwarding-properties (args)
+  ;; Identify this wrapper's tail call even if optimization replaces it with
+  ;; a positional worker. An alias or a fresh copy need not have the same name.
+  (when args
+    (let ((flag (node-application-keyword-arg-supplied-p (first args))))
+      (when (node-local-variable-p flag)
+        (list :keyword-worker (node-variable-value flag))))))
+
 (defun bind-hidden-function-arguments (inner-node visible-type hidden-argument-nodes)
   "Bind HIDDEN-ARGUMENT-NODES onto INNER-NODE when it denotes a function value."
   (declare (type node inner-node)
@@ -146,7 +156,7 @@ preserve a nested function-valued result."
                   :subexpr
                   (make-node-application
                    :type (tc:function-return-type visible-type)
-                   :properties '()
+                   :properties (keyword-forwarding-properties keyword-rands)
                    :rator (make-node-local-variable
                            :type (node-type inner-node)
                            :value function-var)
@@ -182,6 +192,7 @@ preserve a nested function-valued result."
            (values keyword-param-list &optional))
   (mapcar (lambda (param)
             (make-keyword-param
+             :name (tc:keyword-param-name param)
              :keyword (tc:keyword-param-keyword param)
              :var (tc:keyword-param-value-var param)
              :supplied-p-var (tc:keyword-param-supplied-p-var param)))
@@ -216,7 +227,7 @@ preserve a nested function-valued result."
          (dict-types (mapcar #'node-type dicts)))
     (make-node-application
      :type result-type
-     :properties '()
+     :properties (keyword-forwarding-properties keyword-rands)
      :rator (make-translated-variable
              (physical-callable-type
               (prepend-codegen-hidden-input-types
@@ -447,7 +458,7 @@ needs to synthesize those trailing parameters explicitly."
       (t
        (make-node-application
         :type (tc:function-return-type (tc:qualified-ty-type qual-ty))
-        :properties '()
+        :properties (keyword-forwarding-properties eta-keyword-rands)
         :rator translated-body
         :rands eta-rands
         :keyword-rands eta-keyword-rands)))))
@@ -925,12 +936,7 @@ Returns a `node'.")
 
       (let* ((visible-type (tc:qualified-ty-type qual-ty))
              (translated-keyword-params
-               (mapcar (lambda (param)
-                         (make-keyword-param
-                          :keyword (tc:keyword-param-keyword param)
-                          :var (tc:keyword-param-value-var param)
-                          :supplied-p-var (tc:keyword-param-supplied-p-var param)))
-                       (tc:node-abstraction-keyword-params expr)))
+               (translate-keyword-params (tc:node-abstraction-keyword-params expr)))
              (abstraction-type
                (physical-callable-type
                 (prepend-codegen-hidden-input-types
@@ -986,7 +992,7 @@ Returns a `node'.")
                                env)
                               (make-node-application
                                :type (tc:function-return-type visible-type)
-                               :properties '()
+                               :properties (keyword-forwarding-properties eta-keyword-rands)
                                :rator inner
                                :rands eta-rands
                                :keyword-rands eta-keyword-rands)))))
