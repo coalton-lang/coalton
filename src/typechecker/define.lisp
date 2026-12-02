@@ -793,6 +793,7 @@ The returned predicate list has fresh cons cells and may be destructively combin
           (tc-env-add-variable env binder-name)
           (tc-env-replace-type env binder-name (tc:to-scheme visible-ty))
           (push (make-keyword-param
+                 :name binder-name
                  :keyword key
                  :value-var value-name
                  :supplied-p-var present-name)

@@ -15,6 +15,8 @@
    #:*inliner-max-unroll*               ; VARIABLE
    #:inline-code-from-application       ; FUNCTION
    #:inline-applications                ; FUNCTION
+   #:small-default-p                    ; FUNCTION
+   #:*inline-exclusions*
    #:function-declared-inline-p         ; FUNCTION
    ))
 
@@ -37,6 +39,19 @@
   "Allow inlining of known global functions.")
 (defvar *inline-lambdas-p* t
   "Allow inlining of lambdas.")
+
+(defvar *inline-exclusions* nil
+  "Bindings in the SCC currently being optimized; do not inline it into itself.")
+
+(defvar *simplify-default* nil
+  "Optional hook for calls to keyword default helpers. It takes the call node,
+the callee's abstraction, and the compiler environment. It returns a replacement
+node, or NIL to keep the original call.")
+
+(defvar *inline-leaves-only* nil
+  "When true, inline only function bodies that are small and contain no Coalton
+calls or nested lambdas. Default simplification uses this restriction to avoid
+copying entire call chains into the caller.")
 
 ;;; Dynamic Variable
 
@@ -85,7 +100,7 @@ controlled by `settings:*print-inlining-occurences*' is enabled."
            (values (or null ast:node-abstraction) &optional))
 
   (a:if-let ((name (ast:node-rator-name application)))
-    (let ((abstraction (tc:lookup-code env name :no-error t)))
+    (let ((abstraction (tc:lookup-reusable-code env name :no-error t)))
       (if (ast:node-abstraction-p abstraction) abstraction nil))
     nil))
 
@@ -137,9 +152,41 @@ controlled by `settings:*print-inlining-occurences*' is enabled."
 
   (getf (ast:node-properties application) ':noinline))
 
+(defconstant +keyword-default-inline-budget+ 24
+  "Maximum combined count of AST nodes and embedded Lisp cons cells for a
+keyword default to be considered small enough to inline.")
+
+(defun small-default-p (expr &key allow-calls)
+  "Bound duplicated code, including after a later pass resolves more calls.
+A call-free default cannot in turn expand another keyword template."
+  (let ((budget +keyword-default-inline-budget+))
+    (labels ((spend ()
+               (when (minusp (decf budget)) (return-from small-default-p nil)))
+             (count-form (form)
+               (when (consp form)
+                 (spend)
+                 (count-form (car form))
+                 (count-form (cdr form)))))
+      (traverse:traverse
+       expr
+       (list (traverse:action (:before ast:node n)
+               (spend)
+               (typecase n
+                 (ast:node-abstraction (return-from small-default-p nil))
+                 ((or ast:node-application ast:node-direct-application)
+                  (unless (and allow-calls (null (getf (ast:node-properties n) :inline-default))
+                               (not (ast:keyword-invocation-p n)))
+                    (return-from small-default-p nil)))
+                 (ast:node-lisp
+                  (unless (getf (ast:node-lisp-options n) ':clonable)
+                    (return-from small-default-p nil))
+                  (count-form (ast:node-lisp-form n))))
+               (values))))
+      t)))
+
 ;;; Inlining
 
-(defun inline-code-from-application (application abstraction)
+(defun inline-code-from-application (application abstraction &key forwarded-variables)
   "Bind call arguments sequentially before evaluating the inlined function body."
   (declare (type (or ast:node-application ast:node-direct-application) application)
            (type ast:node-abstraction abstraction)
@@ -180,8 +227,16 @@ controlled by `settings:*print-inlining-occurences*' is enabled."
                         (tc:unify new-substitutions expected-type actual-type))
                   (setf binding-type
                         (tc:apply-substitution new-substitutions expected-type))))
-               (push (cons new-var (tc:apply-substitution new-substitutions val))
-                     bindings)
+               ;; An optional raw CL argument is not necessarily a value of
+               ;; its declared type until its supplied-p test succeeds. Alias
+               ;; these immutable forwarding slots; never eagerly load them.
+               (cond
+                 ((member var forwarded-variables)
+                  (assert (ast:node-local-variable-p val))
+                  (setf new-var (ast:node-variable-value val)))
+                 (t
+                  (push (cons new-var (tc:apply-substitution new-substitutions val))
+                        bindings)))
                (push (substitutions:make-ast-substitution
                       :from var
                       :to (ast:make-node-local-variable
@@ -247,13 +302,26 @@ and user-supplied inline declarations to determine if it is appropriate."
        (debug! ";; Max depth reached ~a" name)
        application)
 
+      ((and *simplify-default* (getf (ast:node-properties application) :inline-default))
+       (let* ((fn (or (lookup-global-application-body application env)
+                      (and (ast:node-application-p application) (lookup-anonymous-application-body application))))
+              (result (and fn (application-saturates-abstraction-p application fn)
+                           (not (call-marked-for-noinline-p application))
+                           (funcall *simplify-default* application fn env))))
+         (cond
+           (result (push name *functions-inlined*) result)
+           (t application))))
+
       ;; Case #1: (f e1 ... en) where f is global, known, and arity n.
       ((let ((abstraction (lookup-global-application-body application env)))
          (and *inline-globals-p*
               abstraction
               (not (call-marked-for-noinline-p application))
               (application-saturates-abstraction-p application abstraction)
+              (or (not *inline-leaves-only*) (small-default-p (ast:node-abstraction-subexpr abstraction)))
               (or (call-marked-for-inline-p application)
+                  (and (getf (ast:node-properties application) :inline-default)
+                       (small-default-p (ast:node-abstraction-subexpr abstraction)))
                   (function-declared-inline-p name env))))
        (print-inline-success! ";; Inlining global function ~a" name)
        (push name *functions-inlined*)
@@ -272,7 +340,10 @@ and user-supplied inline declarations to determine if it is appropriate."
               (and abstraction
                    (not (call-marked-for-noinline-p application))
                    (application-saturates-abstraction-p application abstraction)
-                   (call-marked-for-inline-p application))))
+                   (or (not *inline-leaves-only*) (small-default-p (ast:node-abstraction-subexpr abstraction)))
+                   (or (call-marked-for-inline-p application)
+                       (and (getf (ast:node-properties application) :inline-default)
+                            (small-default-p (ast:node-abstraction-subexpr abstraction)))))))
        (print-inline-success! ";; Inlining anonymous function")
        (push name *functions-inlined*)
        (inline-applications*
@@ -363,6 +434,19 @@ and user-supplied inline declarations to determine if it is appropriate."
          :type (tc:make-function-type* nil result-type)
          :value method-name)))))))
 
+(defun keyword-method-application (node method-name inner-rands)
+  (let ((type (ast:node-rator-type node)))
+    (when (and (settings:coalton-release-p) (ast:keyword-invocation-p node))
+      (ast:make-node-application
+       :type (ast:node-type node) :properties (ast:node-properties node)
+       :rator (ast:make-node-global-variable
+               :type (tc:make-function-ty
+                      :positional-input-types (mapcar #'ast:node-type inner-rands)
+                      :keyword-input-types (tc:function-ty-keyword-input-types type)
+                      :output-types (tc:function-ty-output-types type))
+               :value method-name)
+       :rands inner-rands :keyword-rands (ast:node-keyword-rands node)))))
+
 (defun inline-method (node env)
   (declare (type ast:node-application node)
            (type tc:environment env)
@@ -372,7 +456,7 @@ and user-supplied inline declarations to determine if it is appropriate."
     (return-from inline-method
       node))
 
-  (when (ast:node-application-keyword-rands node)
+  (when (and (ast:node-application-keyword-rands node) (not (settings:coalton-release-p)))
     (return-from inline-method node))
 
   (let ((rator (ast:node-application-rator node))
@@ -380,10 +464,15 @@ and user-supplied inline declarations to determine if it is appropriate."
     (multiple-value-bind (dict inner-rands) (extract-dict rands env)
       (if (or (null dict) (not (ast:node-global-variable-p rator)))
           node
-          (let ((method-name (tc:lookup-method-inline env (ast:node-variable-value rator) dict :no-error t)))
+          (let* ((method-name (tc:lookup-method-inline env (ast:node-variable-value rator) dict :no-error t))
+                 (keyword-call (and method-name (keyword-method-application node method-name inner-rands))))
             (cond
               ((null method-name)
                node)
+
+              (keyword-call
+               (push method-name *functions-inlined*)
+               keyword-call)
 
               ((null inner-rands)
                (print-inline-success! ";; Inlining method to nullary application ~a" method-name)
@@ -417,17 +506,22 @@ and user-supplied inline declarations to determine if it is appropriate."
     (return-from inline-direct-method
       node))
 
-  (when (ast:node-direct-application-keyword-rands node)
+  (when (and (ast:node-direct-application-keyword-rands node) (not (settings:coalton-release-p)))
     (return-from inline-direct-method node))
 
   (let ((rands (ast:node-direct-application-rands node)))
     (multiple-value-bind (dict inner-rands) (extract-dict rands env)
       (if (null dict)
           node
-          (let ((method-name (tc:lookup-method-inline env (ast:node-direct-application-rator node) dict :no-error t)))
+          (let* ((method-name (tc:lookup-method-inline env (ast:node-direct-application-rator node) dict :no-error t))
+                 (keyword-call (and method-name (keyword-method-application node method-name inner-rands))))
             (cond
               ((null method-name)
                node)
+
+              (keyword-call
+               (push method-name *functions-inlined*)
+               keyword-call)
 
               ((null inner-rands)
                (print-inline-success! ";; Inlining direct method to nullary application ~a" method-name)
@@ -498,13 +592,15 @@ and user-supplied inline declarations to determine if it is appropriate."
                   methods-inlined)))
         (pop stack))))))
 
-(defun inline-applications (node env)
+(defun inline-applications (node env &key simplify-default leaves-only)
   "Traverse node, inlining methods, functions, and lambdas where possible."
   (declare (type ast:node node)
            (type tc:environment env)
            (values ast:node list &optional))
 
-  (let ((*functions-inlined* '()))
+  (let ((*functions-inlined* '())
+        (*simplify-default* simplify-default)
+        (*inline-leaves-only* leaves-only))
     (values
-     (inline-applications* node env '() '(coalton:cons))
+     (inline-applications* node env nil (cons 'coalton:cons *inline-exclusions*))
      *functions-inlined*)))

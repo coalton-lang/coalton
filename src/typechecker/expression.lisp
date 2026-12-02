@@ -51,6 +51,7 @@
    #:node-abstraction-p                 ; FUNCTION
    #:keyword-param                      ; STRUCT
    #:make-keyword-param                 ; CONSTRUCTOR
+   #:keyword-param-name                  ; ACCESSOR
    #:keyword-param-keyword              ; ACCESSOR
    #:keyword-param-value-var            ; ACCESSOR
    #:keyword-param-supplied-p-var       ; ACCESSOR
@@ -287,6 +288,7 @@
 
 (defstruct (keyword-param
             (:copier nil))
+  (name           (util:required 'name)           :type parser:identifier :read-only t)
   (keyword        (util:required 'keyword)        :type keyword          :read-only t)
   (value-var      (util:required 'value-var)      :type parser:identifier :read-only t)
   (supplied-p-var (util:required 'supplied-p-var) :type parser:identifier :read-only t))

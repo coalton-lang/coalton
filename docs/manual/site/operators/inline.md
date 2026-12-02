@@ -39,7 +39,7 @@ weight: 75
   - When its argument is syntactically a function application `(f a1 ...)`, it marks that specific call site for inlining even if `f` was not declared with `(inline)`.
   - If its argument is not a syntactic function application, `(inline expr)` evaluates directly to `expr`.
 - **Inlining rules**:
-  - Only saturated positional applications of functions with known bodies (and without keyword parameters) are inlined.
+  - For a positional call, the inliner needs a known function body and all positional arguments. In release mode, it can also inline a direct [`&key`](/manual/operators/keyword-tail/) call compiled this way, even when the caller omits keywords.
   - Arguments are bound sequentially left-to-right before the inlined body executes, preserving call-by-value evaluation order.
   - Recursive functions are unrolled up to `*inliner-max-unroll*` (default `3`) and total inlining depth is bounded by `*inliner-max-depth*` (default `16`).
 

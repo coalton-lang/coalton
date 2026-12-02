@@ -117,7 +117,7 @@ Scalar replacement eliminates allocations *within* a single function body, but r
 
 1. **`:lisp` (Boxed Common Lisp Entrypoint, `f`)**:
    - Bound to `(cl:fdefinition 'f)` and the global lexical value `f`.
-   - Uses standard boxed Common Lisp arguments and return values so higher-order calls (`(map f xs)`), first-class function values, [`call-coalton-function`](/manual/topics/lisp-interop/), keyword arguments, and REPL callers work unchanged.
+   - Lisp callers, including [`call-coalton-function`](/manual/topics/lisp-interop/), and calls through a function value whose target is unknown use this boxed interface. It accepts ordinary Lisp keywords for functions declared with `&key`.
 2. **`:unpacked` (Flattened Composite Entrypoint, `f%UNPACKED`)**:
    - Portable across all Common Lisp implementations (`cl:defun` + `cl:values`).
    - Flattens single-constructor product parameters ([`define-struct`](/manual/operators/define-struct/) and single-constructor [`define-type`](/manual/operators/define-type/) ADTs such as `Tuple`) into separate positional arguments when the parameter is only destructured inside the function.
@@ -126,7 +126,9 @@ Scalar replacement eliminates allocations *within* a single function body, but r
    - Available on SBCL (`:x86-64` and `:arm64`) when type annotations are enabled.
    - Combines the flattened `:unpacked` signature with unboxed register passing so `U64`, `I64`, `F32`, and `F64` arguments and return values remain in CPU general-purpose and floating-point registers across non-inlined and cross-file call boundaries without heap boxing.
 
-When a direct call `(f a1 ... an)` targets a function with a specialized entrypoint, the compiler calls `f%UNBOXED` (or `f%UNPACKED`) directly and cancels intermediate pack/unpack steps across chained calls and `match` expressions:
+In release mode, the compiler can pass [keyword arguments](/manual/operators/keyword-tail/) by position when it knows the callee. The call is then eligible for the same unpacking and unboxing as an ordinary positional call, even when the caller and callee are compiled separately.
+
+When a direct call targets a specialized worker, the compiler can also eliminate intermediate packing and unpacking across chained calls and `match` expressions:
 
 ```lisp
 (coalton-toplevel

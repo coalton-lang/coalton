@@ -48,7 +48,18 @@
    #:propagate-constants)
   (:import-from
    #:coalton-impl/codegen/inliner
+   #:*inline-exclusions*
+   #:inline-code-from-application
+   #:small-default-p
    #:inline-applications)
+  (:import-from
+   #:coalton-impl/codegen/keyword-calls
+   #:*lower-polymorphic-keywords*
+   #:prepare-keyword-bindings
+   #:prepare-local-keyword-bindings
+   #:lift-keyword-closure
+   #:keyword-forwarding-abstraction
+   #:lower-keyword-calls)
   (:import-from
    #:coalton-impl/codegen/lawnmower
    #:lawnmow)
@@ -109,6 +120,14 @@
                        :name name
                        :arity arity
                        :inline-p (and (gethash name inline-p-table) t)
+                       :keyword-template
+                       (or (alexandria:when-let ((old (tc:lookup-function env name :no-error t)))
+                             (tc:function-env-entry-keyword-template old))
+                           ;; Simplification, dictionary hoisting or pointfree
+                           ;; expansion can expose a forwarding closure.
+                           (and (settings:coalton-release-p) (not (eq requested-conv :lisp))
+                                (node-abstraction-keyword-params node)
+                                node))
                        :primary-convention primary-convention
                        :entrypoints entrypoints)))))
     (dolist (name toplevel-values)
@@ -137,13 +156,22 @@ mapping known function names to their arity."
         :do (setf env (tc:set-code env name node)))
   (update-function-env bindings inline-p-table env calling-convention-table))
 
+(defun finalize-keyword-calls (node env)
+  "Commit still-polymorphic calls only after normal optimization has exposed
+their available type and dictionary information."
+  (let ((*lower-polymorphic-keywords* t))
+    (multiple-value-bind (lowered changed) (lower-keyword-calls node env)
+      (if changed (values (optimize-node lowered env) t) (values node nil)))))
+
 (defun optimize-expression-node (node env)
   "Optimize a standalone Coalton expression NODE, including direct-application,
 calling-convention entrypoint selection, and scalar replacement."
   (declare (type node node)
            (type tc:environment env)
            (values node &optional))
-  (let* ((node (optimize-node node env))
+  (let* ((node (if (settings:coalton-release-p) (prepare-local-keyword-bindings node) node))
+         (node (optimize-node node env))
+         (node (if (settings:coalton-release-p) (finalize-keyword-calls node env) node))
          (node (direct-application node (make-function-table env)))
          (node (lawnmow-to-fixpoint
                 (rewrite-callsite-entrypoints
@@ -158,7 +186,7 @@ calling-convention entrypoint selection, and scalar replacement."
     node))
 
 (defun optimize-bindings (bindings monomorphize-table inline-p-table package env
-                          &optional calling-convention-table)
+                          &optional calling-convention-table offsets)
   (declare (type binding-list bindings)
            (type hash-table monomorphize-table)
            (type hash-table inline-p-table)
@@ -167,7 +195,13 @@ calling-convention entrypoint selection, and scalar replacement."
            (type (or null hash-table) calling-convention-table)
            (values binding-list tc:environment))
 
-  (let ((bindings
+  (when (settings:coalton-release-p)
+    (multiple-value-setq (bindings env)
+      (prepare-keyword-bindings bindings env inline-p-table monomorphize-table
+                                calling-convention-table offsets)))
+
+  (let* ((scc-table (make-hash-table))
+         (bindings
           ;; Optimize each dependency SCC once, publishing completed SCCs into
           ;; the environment before optimizing later SCCs. This enables
           ;; same-translation-unit inlining and specialization without exposing
@@ -177,37 +211,58 @@ calling-convention entrypoint selection, and scalar replacement."
                 :for scc-bindings := (loop :for binding :in initial-bindings
                                           :when (member (car binding) scc)
                                             :collect binding)
-                :for optimized-scc := (optimize-bindings-initial scc-bindings package env)
-                :do (setf env (update-binding-env optimized-scc inline-p-table env calling-convention-table))
+                :for optimized-scc := (optimize-bindings-initial scc-bindings package env offsets
+                                                                 calling-convention-table inline-p-table monomorphize-table)
+                :for members := (mapcar #'car optimized-scc)
+                :do (dolist (name members) (setf (gethash name scc-table) members))
+                    (setf env (update-binding-env optimized-scc inline-p-table env calling-convention-table))
                 :append optimized-scc)))
 
     (let* ((resolve-table (when (plusp (hash-table-count monomorphize-table))
                             (alexandria:alist-hash-table bindings)))
+           (reusable-code (make-hash-table))
 
            (bindings
              (loop :with function-table := (make-function-table env)
                    :for (name . node) :in bindings
                    :collect (cons name (pointfree node function-table env)))))
 
-      (loop :for (name . node) :in bindings
-            :do (typecheck-node node env)
-            :do (setf env (tc:set-code env name node)))
-
-      (when resolve-table
-        (setf bindings
-              (loop :with manager := (make-candidate-manager)
-                    :for (name . node) :in bindings
-                    :if (gethash name monomorphize-table)
-                      :append (optimize-bindings-initial
-                               (monomorphize name manager package resolve-table inline-p-table
-                                             #'optimize-node env)
-                               package env)
-                    :else
-                      :collect (cons name node))))
-
-      ;; Update function env (including multi-entrypoint descriptors)
+      (loop :for (nil . node) :in bindings :do (typecheck-node node env))
       (setf env (update-binding-env bindings inline-p-table env calling-convention-table))
 
+      ;; Run the monomorphizer
+      (let ((hoister (make-hoister)))
+        (labels ((optimize-candidate (node env origin)
+                   (let ((*inline-exclusions* (or (gethash origin scc-table) (list origin))))
+                     (optimize-node node env)))
+                 (finalize (name node origin)
+                   (let ((*inline-exclusions* (or (gethash origin scc-table) (list origin))))
+                     (multiple-value-bind (lowered changed) (finalize-keyword-calls node env)
+                       (cond
+                         (changed
+                          ;; A later clone may learn more than this clone did.
+                          ;; Retain a callable body, never its pre-eta initializer.
+                          (when (and (node-abstraction-p node) (node-abstraction-p lowered))
+                            (unless (gethash name reusable-code)
+                              (setf (gethash name reusable-code) node)))
+                          (static-dict-lift lowered name hoister package env))
+                         (t node))))))
+          (when resolve-table
+            (setf bindings
+                  (loop :with manager := (make-candidate-manager)
+                        :for (name . node) :in bindings
+                        :if (gethash name monomorphize-table)
+                          :append (let ((*inline-exclusions* (gethash name scc-table)))
+                                    (optimize-bindings-initial
+                                     (monomorphize name manager package resolve-table inline-p-table
+                                                   #'optimize-candidate env (when (settings:coalton-release-p) #'finalize))
+                                     package env))
+                        :else :collect (cons name node))))
+          (when (settings:coalton-release-p)
+            (setf bindings (loop :for (name . node) :in bindings
+                                 :collect (cons name (finalize name node name)))))
+          (setf bindings (append bindings (pop-final-hoist-point hoister)))))
+      (setf env (update-binding-env bindings inline-p-table env calling-convention-table))
 
       (let ((function-table (make-function-table env)))
 
@@ -222,7 +277,7 @@ calling-convention entrypoint selection, and scalar replacement."
         ;; Refine calling-convention entrypoints now that direct applications
         ;; are exposed, ensuring no worker unpacks an input parameter that
         ;; would need to be re-boxed inside the worker body.
-        (setf env (refine-scc-function-entrypoints bindings inline-p-table env calling-convention-table))
+        (setf env (refine-scc-function-entrypoints bindings inline-p-table env calling-convention-table reusable-code))
 
         ;; Select specialized calling-convention entrypoints at direct call sites
         (setf bindings
@@ -317,7 +372,7 @@ arity. TABLE will be mutated with additional entries."
       (action (:before node-let) #'add-local-funs)
       (action (:before node-bind) #'add-bind-fun)))))
 
-(defun optimize-bindings-initial (bindings package env)
+(defun optimize-bindings-initial (bindings package env &optional offsets abi-table inline-table mono-table)
   (declare (type binding-list bindings)
            (type package package)
            (type tc:environment env)
@@ -325,9 +380,15 @@ arity. TABLE will be mutated with additional entries."
   (let ((hoister (make-hoister)))
     (append
      (loop :for (name . node) :in bindings
-           :collect (cons name (static-dict-lift
-                                (optimize-node node env)
-                                name hoister package env)))
+           :for optimized := (static-dict-lift (optimize-node node env) name hoister package env)
+           :append (multiple-value-bind (fn lifted)
+                       (if (and (settings:coalton-release-p) (not (util:dynamic-variable-name-p name))
+                                (not (and abi-table (eq :lisp (gethash name abi-table)))))
+                           (lift-keyword-closure name optimized package abi-table inline-table mono-table)
+                           optimized)
+                     (when offsets
+                       (dolist (binding lifted) (setf (gethash (car binding) offsets) (gethash name offsets 0))))
+                     (acons name fn lifted)))
      (pop-final-hoist-point hoister))))
 
 (declaim (type (integer 0) *maximum-optimization-passes*))
@@ -346,6 +407,24 @@ arity. TABLE will be mutated with additional entries."
                (return node)))
         :finally
            (return node)))
+
+(defun simplify-default-call (call fn env)
+  "A generic default such as (fromInt dict 10) can become a literal with the
+caller's dictionary. Try only small positional expressions, inline only leaf
+bodies, and commit only a small result with no remaining Coalton calls."
+  (let ((body (node-abstraction-subexpr fn)))
+    (cond
+      ((small-default-p body) (inline-code-from-application call fn))
+      ((and (small-default-p body :allow-calls t)
+            (every (lambda (n) (typep n '(or node-variable node-literal))) (node-rands call)))
+       (loop :with expr := (inline-code-from-application call fn)
+             :repeat 3
+             :while (small-default-p expr :allow-calls t)
+             :do (setf expr (propagate-constants expr env)
+                       expr (apply-specializations expr env)
+                       expr (inline-applications expr env :leaves-only t)
+                       expr (lawnmow expr env))
+                 (when (small-default-p expr) (return expr)))))))
 
 (defun optimize-node (node env)
   "Perform a series of optimizations on NODE in the environment
@@ -366,7 +445,11 @@ ENV. Return a new node which is optimized."
      (setf node (propagate-constants node env))
      (setf node (apply-specializations node env))
      (setf node (resolve-static-superclass node env))
-     (multiple-value-bind (new-node inlined?) (inline-applications node env)
+     (when (settings:coalton-release-p)
+       (multiple-value-bind (new-node lowered?) (lower-keyword-calls node env)
+         (setf redo? lowered?
+               node new-node)))
+     (multiple-value-bind (new-node inlined?) (inline-applications node env :simplify-default #'simplify-default-call)
        (setf redo? (or redo? inlined?))
        (setf node new-node))
      (multiple-value-bind (new-node lawnmowed?) (lawnmow node env)
@@ -548,16 +631,19 @@ speaking, the following kinds of transformations happen:
 
            (new-args (append args param-nodes)))
 
-      (make-node-abstraction
-       :type (node-type node)
-       :vars param-names
-       :subexpr (make-node-application
-                 :type (tc:function-remove-arguments
-                        (node-type function)
-                        (length new-args))
-                 :properties '()
-                 :rator function
-                 :rands new-args)))))
+      (if (and (typep (node-type node) 'tc:function-ty)
+               (tc:function-ty-keyword-input-types (node-type node)))
+          (keyword-forwarding-abstraction (node-type node) param-names function new-args)
+          (make-node-abstraction
+           :type (node-type node)
+           :vars param-names
+           :subexpr (make-node-application
+                     :type (tc:function-remove-arguments
+                            (node-type function)
+                            (length new-args))
+                     :properties '()
+                     :rator function
+                     :rands new-args))))))
 
 (defun static-dict-lift (node name hoister package env)
   (declare (type node node)

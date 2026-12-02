@@ -33,9 +33,8 @@ weight: 40
 
 - **In definitions (`define`, `fn`, and instance methods)**:
   - Positional parameters always precede `&key`.
-  - Each keyword parameter is written `(⟨kw-var⟩ ⟨default-expr⟩)`, where `⟨kw-var⟩` is an ordinary variable name (not a pattern or dynamic variable) bound inside the body, and `:⟨kw-var⟩` is the keyword used by callers.
-  - Every keyword parameter requires a `⟨default-expr⟩`. When a caller omits `:⟨kw-var⟩`, `⟨default-expr⟩` is evaluated at call time.
-  - Keyword defaults are checked and evaluated sequentially left-to-right: a later `⟨default-expr⟩` may reference earlier positional parameters and earlier keyword parameters.
+  - Write each keyword parameter as `(⟨kw-var⟩ ⟨default-expr⟩)`. For example, `(step 1)` binds `step` in the function body and lets callers supply `:step`. The name must be an ordinary variable, not a pattern or dynamic variable.
+  - Every keyword parameter needs a default. Its expression may refer to positional parameters and earlier keyword parameters.
   - Duplicate keyword parameter names are rejected at compile time.
 - **In function types**:
   - Each keyword entry is written `(:⟨kw⟩ ⟨type⟩)` between `&key` and `->`.
@@ -45,6 +44,7 @@ weight: 40
 - **At call sites**:
   - Keyword arguments `:⟨kw⟩ ⟨expr⟩` must appear after all positional arguments.
   - Callers may supply any subset of the declared keywords in any order; unknown or duplicate keywords at a call site are compile-time errors.
+  - Supplied arguments are evaluated once, from left to right. Then the defaults for omitted arguments are evaluated in declaration order.
 - **Higher-order compatibility**:
   - A function value that accepts optional keyword parameters can be passed to a higher-order context expecting a function type with a subset of those keywords (including no keywords); omitted keywords use their defaults.
 
@@ -52,7 +52,7 @@ weight: 40
 
 ```lisp
 (coalton-toplevel
-  ;; Function with positional and sequential keyword defaults
+  ;; The default for :stop depends on start.
   (declare make-range (Integer &key (:stop Integer) (:step Integer) -> (List Integer)))
   (define (make-range start &key (stop (+ start 10)) (step 1))
     (for ((i start (+ i step))
@@ -71,8 +71,10 @@ weight: 40
 ; => #.(TUPLE (0 2 4) (0 1 2 3 4 5 6 7 8 9))
 ```
 
+In `(make-range n :step 2)`, the compiler knows that `:stop` was omitted. Its default, `(+ start 10)`, runs at call time with `start` bound to the value of `n`.
+
 ## Other notes
 
-- Functions with keyword parameters are not inlined by Coalton's AST inliner or cloned by [`monomorphize`](/manual/operators/monomorphize/).
+- In release mode, if the compiler knows which function is being called, it can pass the arguments by position. The public Lisp function still accepts `&key`. See [calling conventions](/manual/operators/abi/).
 - See [`->`](/manual/operators/arrow/), [`define`](/manual/operators/define/), and [`fn`](/manual/operators/fn/).
 

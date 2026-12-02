@@ -17,9 +17,11 @@ later passes and Lisp compilers see simpler code.")
    #:rename-type-variables)
   (:import-from
    #:coalton-impl/codegen/ast-substitutions
-   #:apply-ast-substitution
-   #:make-ast-substitution)
+   #:apply-ast-substitution)
   (:import-from #:coalton-impl/codegen/effects #:traverse-with-effects)
+  (:import-from
+   #:coalton-impl/codegen/inliner
+   #:small-default-p)
   (:import-from
    #:coalton-impl/codegen/traverse
    #:action
@@ -325,6 +327,10 @@ The replacement is skipped inside nested binders for the same name."
            (values boolean &optional))
   (and (null (node-abstraction-keyword-params abstraction))
        (null (node-application-keyword-rands application))
+       (not (getf (node-properties application) :noinline))
+       (not (getf (node-properties application) :keyword-worker))
+       (or (not (getf (node-properties application) :inline-default))
+           (small-default-p (node-abstraction-subexpr abstraction)))
        (single-value-node-p application)
        (= (length (node-abstraction-vars abstraction))
           (length (node-application-rands application)))
@@ -751,54 +757,35 @@ Returns a status keyword and a replacement body. Status is one of:
         (values))))
     count))
 
-(defun direct-application-occurrence-count (node name)
+(defun direct-application-occurrence-count (node name abstraction)
   "Count direct calls eligible for local beta reduction."
   (declare (type node node)
            (type parser:identifier name)
+           (type node-abstraction abstraction)
            (values (integer 0) &optional))
   (let ((count 0))
-    (traverse
-     node
-     (list
-      ;; Do not beta-reduce a lexical function into a different safety or
-      ;; inlining policy. Its call can still use the local function directly.
-      (action (:traverse node-locally n)
-        (unless (or (node-locally-type-check n) (node-locally-noinline-functions n))
-          (funcall coalton-impl/codegen/traverse:*traverse* (node-locally-subexpr n)))
-        n)
-      (action (:after node-application node)
-        (when (and (eq name (node-rator-name node)) (not (getf (node-properties node) ':noinline)))
-          (incf count))
-        (values))
-      (action (:after node-direct-application node)
-        (when (and (eq name (node-rator-name node)) (not (getf (node-properties node) ':noinline)))
-          (incf count))
-        (values))))
+    (flet ((count-call (call)
+             (when (and (eq name (node-rator-name call))
+                        (not (getf (node-properties call) ':noinline))
+                        (not (getf (node-properties call) ':keyword-worker))
+                        (or (not (getf (node-properties call) ':inline-default))
+                            (small-default-p (node-abstraction-subexpr abstraction))))
+               (incf count))
+             (values)))
+      (traverse node (list ;; Keep the lexical function's safety and inlining policy.
+                           (action (:traverse node-locally n)
+                             (unless (or (node-locally-type-check n) (node-locally-noinline-functions n))
+                               (funcall coalton-impl/codegen/traverse:*traverse* (node-locally-subexpr n)))
+                             n)
+                           (action (:after node-application) #'count-call)
+                           (action (:after node-direct-application) #'count-call))))
     count))
 
 (defun freshen-abstraction (abstraction)
-  "Return a copy of ABSTRACTION with fresh type variables and fresh parameter variables."
+  "Return a copy of ABSTRACTION with fresh type variables and lexical binders."
   (declare (type node-abstraction abstraction)
            (values node-abstraction &optional))
-  (let* ((fresh-types-abs (rename-type-variables abstraction))
-         (old-vars (node-abstraction-vars fresh-types-abs))
-         (param-types (tc:function-type-arguments (node-type fresh-types-abs)))
-         (new-vars (loop :for v :in old-vars
-                         :collect (gensym (symbol-name v))))
-         (ast-subs (loop :for old-v :in old-vars
-                         :for new-v :in new-vars
-                         :for ty :in param-types
-                         :collect (make-ast-substitution
-                                   :from old-v
-                                   :to (make-node-local-variable :type ty :value new-v)))))
-    (make-node-abstraction
-     :type (node-type fresh-types-abs)
-     :vars new-vars
-     :keyword-params (node-abstraction-keyword-params fresh-types-abs)
-     :subexpr (apply-ast-substitution
-               ast-subs
-               (node-abstraction-subexpr fresh-types-abs)
-               t))))
+  (apply-ast-substitution nil (rename-type-variables abstraction) t))
 
 (defun replace-direct-applications (node name rator &key (freshen-p nil))
   (declare (type node node rator)
@@ -832,7 +819,7 @@ Returns a status keyword and a replacement body. Status is one of:
           :when (and (node-abstraction-p expr)
                      (single-value-function-p expr)
                      (not (member name (node-variables expr) :test #'eq))
-                     (= 1 (direct-application-occurrence-count subexpr name))
+                     (= 1 (direct-application-occurrence-count subexpr name expr))
                      (= 1 (node-name-occurrence-count subexpr name))
                      (not (binding-name-used-in-bindings-p
                            name
@@ -926,6 +913,26 @@ Returns a status keyword and a replacement body. Status is one of:
                           :test #'eq)))
     subexpr))
 
+(defun captured-keyword-function-p (node)
+  (and (typep node '(or node-bind node-let))
+       (typep (node-type node) 'tc:function-ty)
+       (tc:function-ty-keyword-input-types (node-type node))))
+
+(defun expose-function-captures (expr continuation)
+  "Keep captures at the point of closure creation, but give direct callers
+lexical access to them. Never duplicate a capture at a use of the closure."
+  (labels ((walk (expr)
+             (typecase expr
+               (node-bind
+                (let ((tail (walk (node-bind-body expr))))
+                  (make-node-bind :type (node-type tail) :name (node-bind-name expr)
+                                  :expr (node-bind-expr expr) :body tail)))
+               (node-let
+                (let ((tail (walk (node-let-subexpr expr))))
+                  (make-node-let :type (node-type tail) :bindings (node-let-bindings expr) :subexpr tail)))
+               (t (funcall continuation expr)))))
+    (walk (apply-ast-substitution nil expr t))))
+
 (defun maybe-collapse-bind (node)
   (declare (type node-bind node)
            (values node boolean &optional))
@@ -933,6 +940,10 @@ Returns a status keyword and a replacement body. Status is one of:
         (expr (node-bind-expr node))
         (body (node-bind-body node)))
     (cond
+      ((captured-keyword-function-p expr)
+       (values (expose-function-captures
+                expr (lambda (fn) (make-node-bind :type (node-type body) :name name :expr fn :body body)))
+               t))
       ;; (bind x e x) -> e
       ((and (node-local-variable-p body)
             (eq name (node-variable-value body))
@@ -958,7 +969,7 @@ Returns a status keyword and a replacement body. Status is one of:
             (single-value-function-p expr)
             (not (member name (node-variables expr) :test #'eq))
             (null (intersection (node-variables expr) *mutated-variables* :test #'eq))
-            (let ((direct-count (direct-application-occurrence-count body name))
+            (let ((direct-count (direct-application-occurrence-count body name expr))
                   (total-count (node-name-occurrence-count body name)))
               (and (plusp direct-count)
                    (= direct-count total-count)
@@ -968,7 +979,7 @@ Returns a status keyword and a replacement body. Status is one of:
                 body
                 name
                 expr
-                :freshen-p (> (direct-application-occurrence-count body name) 1))
+                :freshen-p (> (direct-application-occurrence-count body name expr) 1))
                t))
 
       (t
@@ -1011,15 +1022,22 @@ Returns a status keyword and a replacement body. Status is one of:
   (let ((bindings (node-let-bindings node))
         (subexpr (node-let-subexpr node)))
     ;; (let ((x e)) x) -> e
-    (if (and (null (cdr bindings))
+    (cond
+      ((and (null (cdr bindings))
              (node-local-variable-p subexpr)
              (eq (caar bindings)
                  (node-variable-value subexpr))
              (not (member (caar bindings)
                           (node-variables (cdar bindings))
                           :test #'eq)))
-        (values (copy-node (cdar bindings) (node-type node)) t)
-        (values node nil))))
+       (values (copy-node (cdar bindings) (node-type node)) t))
+      ((and (= 1 (length bindings)) (captured-keyword-function-p (cdar bindings))
+            (not (member (caar bindings) (node-variables (cdar bindings)))))
+       (values (expose-function-captures
+                (cdar bindings)
+                (lambda (fn) (make-node-bind :type (node-type node) :name (caar bindings) :expr fn :body subexpr)))
+               t))
+      (t (values node nil)))))
 
 (defun maybe-collapse-let-alias-chain (node)
   (declare (type node-let node)
@@ -1062,6 +1080,11 @@ Returns a status keyword and a replacement body. Status is one of:
 
       (t
        (typecase rator
+         (node-bind
+          (when (captured-keyword-function-p rator)
+            (return-from maybe-sink-application-into-rator
+              (values (expose-function-captures rator (lambda (fn) (application-with-rator node fn))) t)))
+          (values node nil))
          (node-let
           ;; ((let bindings f) args...) -> (let bindings (f args...))
           (if (application-can-enter-let-p node rator)

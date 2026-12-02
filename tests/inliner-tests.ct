@@ -503,11 +503,14 @@
            (coalton:lookup-code
             'coalton-native-tests::keyword-call-shape-regression))))
     (is (typep call 'ast:node-direct-application))
-    (is (= 1 (length (ast:node-direct-application-rands call))))
-    (is (= 1 (length (ast:node-direct-application-keyword-rands call))))
-    (is (eq :offset
-            (ast:node-application-keyword-arg-keyword
-             (first (ast:node-direct-application-keyword-rands call)))))))
+    (cond
+      ((coalton-impl/settings:coalton-release-p)
+       (is (= 2 (length (ast:node-direct-application-rands call))))
+       (is (null (ast:node-direct-application-keyword-rands call))))
+      (t
+       (is (= 1 (length (ast:node-direct-application-rands call))))
+       (is (equal '(:offset) (mapcar #'ast:node-application-keyword-arg-keyword
+                                     (ast:node-direct-application-keyword-rands call))))))))
 
 (deftest keyword-nullary-pointfree-code ()
   (let ((node

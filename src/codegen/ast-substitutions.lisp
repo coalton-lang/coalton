@@ -6,197 +6,157 @@
    #:coalton-impl/codegen/traverse
    #:action
    #:*traverse*
+   #:make-binding-list-actions
    #:traverse)
   (:local-nicknames
    (#:parser #:coalton-impl/parser)
    (#:util #:coalton-impl/util)
    (#:tc #:coalton-impl/typechecker))
   (:export
-   #:ast-substitution                   ; STRUCT
-   #:make-ast-substitution              ; CONSTRUCTOR
-   #:ast-substitution-from              ; ACCESSOR
-   #:ast-substitution-to                ; ACCESSOR
-   #:ast-substitution-list              ; TYPE
-   #:apply-ast-substitution             ; FUNCTION
-   ))
+   #:ast-substitution
+   #:make-ast-substitution
+   #:ast-substitution-from
+   #:ast-substitution-to
+   #:ast-substitution-list
+   #:apply-ast-substitution))
 
 (in-package #:coalton-impl/codegen/ast-substitutions)
 
 (defstruct ast-substitution
   (from (util:required 'from) :type parser:identifier :read-only t)
-  (to   (util:required 'to)   :type node              :read-only t))
+  (to   (util:required 'to)   :type node              :read-only t)
+  ;; A new name for the same binding, not a value with a new type.
+  (renaming-p nil             :type boolean           :read-only t))
 
 (util:define-list-type ast-substitution-list ast-substitution-p)
 
-(defun apply-ast-substitution (subs node &optional (rename-bound-variables nil))
-  "Substitute variables in the tree of `node` with other nodes specified
-in `subs`. Throw an error if a variable to be substituted is bound in
-a subtree of `node`. Also rename all bound variables if `rename-bound-variables`
-is true."
+(defun apply-ast-substitution (subs node &optional rename-bound-variables)
+  "Substitute free lexical references in NODE. When copying code into a new
+scope, give every copied lexical binder its own identity. Renaming a reference
+preserves its use-site type, including instantiations of polymorphic locals."
   (declare (type ast-substitution-list subs)
            (type node node)
            (type boolean rename-bound-variables)
            (values node &optional))
-
-  ;; In the case that `rename-bound-variables` is `t`, we keep track
-  ;; of bound variable renaming in `new-subs`.  Otherwise, `new-subs`
-  ;; will remain `nil` throughout the traversal.
-  (traverse
-   node
-   (list
-    (action (:after node-local-variable node new-subs)
-      (alexandria:when-let
-          ((res (or (find (node-variable-value node) subs :key #'ast-substitution-from)
-                    (find (node-variable-value node) new-subs :key #'ast-substitution-from))))
-        (let ((replacement (ast-substitution-to res)))
-          (if (and (node-local-variable-p replacement)
-                   (typep (node-type replacement) 'tc:forall-ty))
-              (make-node-local-variable
-               :type (node-type node)
-               :value (node-variable-value replacement))
-              replacement))))
-    (action (:after node-setq node new-subs)
-      (alexandria:when-let
-          ((res (or (find (node-setq-name node) subs :key #'ast-substitution-from)
-                    (find (node-setq-name node) new-subs :key #'ast-substitution-from))))
-        (unless (node-local-variable-p (ast-substitution-to res))
-          (util:coalton-bug
-           "Failure to apply ast substitution on variable ~A to node-setq"
-           (node-setq-name node)))
-        (make-node-setq
-         :type (node-type node)
-         :name (node-variable-value (ast-substitution-to res))
-         :expr (node-setq-expr node))))
-    (action (:after node-lisp node new-subs)
-      (multiple-value-bind (let-bindings lisp-var-bindings)
-          (loop :for (lisp-var . coalton-var) :in (node-lisp-vars node)
-                :for new-var := (gensym (symbol-name coalton-var))
-                :for res := (or (find coalton-var subs :key #'ast-substitution-from)
-                                (find coalton-var new-subs :key #'ast-substitution-from))
-                :if (and res (node-local-variable-p (ast-substitution-to res)))
-                  :collect (cons lisp-var (node-variable-value (ast-substitution-to res)))
-                    :into lisp-var-bindings
-                :else :if res
-                        :collect (cons lisp-var new-var) :into lisp-var-bindings
-                        :and :collect (cons new-var (ast-substitution-to res))
-                               :into let-bindings
-                :else
-                  :collect (cons lisp-var coalton-var) :into lisp-var-bindings
-                :finally (return (values let-bindings lisp-var-bindings)))
-        (let ((new-lisp-node (make-node-lisp
-                              :options (node-lisp-options node)
-                              :type (node-type node)
-                              :vars lisp-var-bindings
-                              :form (node-lisp-form node))))
-          (if (endp let-bindings)
-              new-lisp-node
-              (make-node-let
-               :type (node-type node)
-               :bindings let-bindings
-               :subexpr new-lisp-node)))))
-    (action (:before node-direct-application node new-subs)
-      (when (find (node-direct-application-rator node) subs :key #'ast-substitution-from)
-        (util:coalton-bug
-         "Failure to apply ast substitution on variable ~A to node-direct-application"
-         (node-direct-application-rator node)))
-      (alexandria:when-let
-          ((res (find (node-direct-application-rator node) new-subs :key #'ast-substitution-from)))
-        (make-node-direct-application
-         :type (node-type node)
-         :properties (node-properties node)
-         :rator-type (node-direct-application-rator-type node)
-         :rator (node-variable-value (ast-substitution-to res))
-         :rands (node-direct-application-rands node)
-         :keyword-rands (node-direct-application-keyword-rands node))))
-    (action (:traverse node-let node new-subs)
-      (loop :for (name . expr) :in (node-let-bindings node)
-            :do (when (find name subs :key #'ast-substitution-from)
-                  (util:coalton-bug
-                   "Failure to apply ast substitution on variable ~A to node-let"
-                   name))
-            :do (when rename-bound-variables
-                  (push (make-ast-substitution
-                         :from name
-                         :to (make-node-local-variable
-                              :type (node-type expr)
-                              :value (gensym (symbol-name name))))
-                        new-subs)))
-      (make-node-let
-       :type (node-type node)
-       :bindings
-       (loop :for (name . node) :in (node-let-bindings node)
-             :collect
-             (cons (if rename-bound-variables
-                       (node-variable-value
-                        (ast-substitution-to
-                         (find name new-subs :key #'ast-substitution-from)))
-                       name)
-                   (funcall *traverse* node new-subs)))
-       :subexpr (funcall *traverse* (node-let-subexpr node) new-subs)))
-    (action (:traverse node-values-bind node new-subs)
-      (let* ((output-pack-type (node-type (node-values-bind-expr node)))
-             (components (tc:multiple-value-output-types output-pack-type)))
-        (loop :for name :in (node-values-bind-vars node)
-              :do (when (find name subs :key #'ast-substitution-from)
-                    (util:coalton-bug
-                     "Failure to apply ast substitution on variable ~A to node-values-bind"
-                     name))
-              :do (when rename-bound-variables
-                    (push (make-ast-substitution
-                           :from name
-                           :to (make-node-local-variable
-                                :type (pop components)
-                                :value (gensym (symbol-name name))))
-                          new-subs))))
-      (make-node-values-bind
-       :type (node-type node)
-       :vars (loop :for name :in (node-values-bind-vars node)
-                   :collect (if rename-bound-variables
-                                (node-variable-value
-                                 (ast-substitution-to
-                                  (find name new-subs :key #'ast-substitution-from)))
-                                name))
-       :expr (funcall *traverse* (node-values-bind-expr node) new-subs)
-       :body (funcall *traverse* (node-values-bind-body node) new-subs)))
-    (action (:traverse node-for node new-subs)
-      (let ((loop-subs new-subs))
-        (loop :for binding :in (node-for-bindings node)
-              :for name := (node-for-binding-name binding)
-              :do (when (find name subs :key #'ast-substitution-from)
-                    (util:coalton-bug
-                     "Failure to apply ast substitution on variable ~A to node-for"
-                     name))
-              :do (when rename-bound-variables
-                    (push (make-ast-substitution
-                           :from name
-                           :to (make-node-local-variable
-                                :type (node-for-binding-type binding)
-                                :value (gensym (symbol-name name))))
-                          loop-subs)))
-        (make-node-for
-         :type (node-type node)
-         :label (node-for-label node)
-         :bindings (loop :with init-subs := (if (node-for-sequential-p node) new-subs loop-subs)
-                         :for binding :in (node-for-bindings node)
-                         :for name := (node-for-binding-name binding)
-                         :collect (make-node-for-binding
-                                   :name (if rename-bound-variables
-                                             (node-variable-value
-                                              (ast-substitution-to
-                                               (find name loop-subs :key #'ast-substitution-from)))
-                                             name)
-                                   :type (node-for-binding-type binding)
-                                   :init (funcall *traverse* (node-for-binding-init binding) init-subs)
-                                   :step (and (node-for-binding-step binding)
-                                              (funcall *traverse* (node-for-binding-step binding) loop-subs)))
-                         :do (when (and rename-bound-variables (node-for-sequential-p node))
-                               (push (find name loop-subs :key #'ast-substitution-from) init-subs)))
-         :sequential-p (node-for-sequential-p node)
-         :returns (and (node-for-returns node)
-                       (funcall *traverse* (node-for-returns node) loop-subs))
-         :termination-kind (node-for-termination-kind node)
-         :termination-expr (and (node-for-termination-expr node)
-                                (funcall *traverse* (node-for-termination-expr node) loop-subs))
-         :body (funcall *traverse* (node-for-body node) loop-subs))))
-   )
-   nil))
+  (labels ((fresh (name)
+             (if rename-bound-variables (gensym (symbol-name name)) name))
+           (extend (names scope)
+             (loop :with keywords := (cdr (assoc :keyword-binders scope))
+                   :for name :in names
+                   :for new := (if (util:dynamic-variable-name-p name) name (fresh name))
+                   :for param := (assoc name keywords)
+                   :do (push (cons name new) scope)
+                       (when (and param (null (cdr param))) (setf (cdr param) new))
+                   :finally (return scope)))
+           (bound-name (name scope)
+             (or (cdr (assoc name scope)) name))
+           (replacement (name scope &optional use-type)
+             (unless (assoc name scope)
+               (alexandria:when-let ((sub (find name subs :key #'ast-substitution-from)))
+                 (let ((to (ast-substitution-to sub)))
+                   (if (and use-type
+                            (or (ast-substitution-renaming-p sub)
+                                (and (node-local-variable-p to) (typep (node-type to) 'tc:forall-ty))))
+                       (copy-node to use-type)
+                       to)))))
+           (reference-name (name scope)
+             (let ((to (replacement name scope)))
+               (cond
+                 ((null to) (bound-name name scope))
+                 ((node-local-variable-p to) (node-variable-value to))
+                 (t (util:coalton-bug "Expected a lexical name when substituting ~S, not ~S" name to)))))
+           (call-props (call scope)
+             (let* ((props (node-properties call))
+                    (token (getf props :keyword-worker))
+                    (new (and token (bound-name token scope))))
+               (cond
+                 ((eq new token) props)
+                 (t (let ((props (copy-list props)))
+                      (setf (getf props :keyword-worker) new)
+                      props))))))
+    (traverse
+     node
+     (append
+      (list
+       (action (:after node-local-variable var scope)
+         (let* ((name (node-variable-value var))
+                (to (replacement name scope (node-type var))))
+           (cond
+             (to to)
+             ((not (eq name (bound-name name scope)))
+              (make-node-local-variable :type (node-type var) :value (bound-name name scope))))))
+       (action (:after node-setq form scope)
+         (make-node-setq :type (node-type form) :name (reference-name (node-setq-name form) scope)
+                         :expr (node-setq-expr form)))
+       (action (:after node-lisp form scope)
+         (let ((bindings nil))
+           (let* ((vars
+                    (loop :for (lisp-name . name) :in (node-lisp-vars form)
+                          :for to := (replacement name scope)
+                          :collect (cons lisp-name
+                                         (cond
+                                           ((null to) (bound-name name scope))
+                                           ((node-local-variable-p to) (node-variable-value to))
+                                           (t (let ((var (gensym (symbol-name name))))
+                                                (push (cons var to) bindings)
+                                                var))))))
+                  (body (make-node-lisp :type (node-type form) :options (node-lisp-options form)
+                                        :vars vars :form (node-lisp-form form))))
+             (if bindings (make-node-let :type (node-type form) :bindings bindings :subexpr body) body))))
+       (action (:after node-application call scope)
+         (let ((props (call-props call scope)))
+           (unless (eq props (node-properties call))
+             (make-node-application :type (node-type call) :rator (node-application-rator call)
+                                    :rands (node-rands call) :keyword-rands (node-keyword-rands call)
+                                    :properties props))))
+       (action (:after node-direct-application call scope)
+         (let ((to (replacement (node-rator-name call) scope (node-rator-type call)))
+               (props (call-props call scope)))
+           (cond
+             (to
+              (make-node-application :type (node-type call) :properties props :rator to
+                                     :rands (node-rands call) :keyword-rands (node-keyword-rands call)))
+             (t
+              (make-node-direct-application
+               :type (node-type call) :properties props :rator-type (node-rator-type call)
+               :rator (bound-name (node-rator-name call) scope) :rands (node-rands call)
+               :keyword-rands (node-keyword-rands call))))))
+       (action (:after node-locally form scope)
+         (make-node-locally
+          :type (node-type form) :type-check (node-locally-type-check form)
+          :noinline-functions (mapcar (lambda (name) (bound-name name scope)) (node-locally-noinline-functions form))
+          :subexpr (node-locally-subexpr form)))
+       (action (:traverse node-abstraction fn scope)
+         (let* ((params (node-abstraction-keyword-params fn))
+                ;; NAME describes a later binding, not a lambda-list variable.
+                ;; Record that binder's fresh identity when entering its scope.
+                (keywords (loop :for p :in params :for name := (keyword-param-name p)
+                                :when name :collect (list name)))
+                (scope (extend (append (node-abstraction-vars fn)
+                                       (loop :for p :in params
+                                             :append (list (keyword-param-var p) (keyword-param-supplied-p-var p))))
+                               (acons :keyword-binders keywords scope)))
+                (body (funcall *traverse* (node-abstraction-subexpr fn) scope)))
+           (make-node-abstraction
+            :type (node-type fn)
+            :vars (mapcar (lambda (name) (bound-name name scope)) (node-abstraction-vars fn))
+            :keyword-params (loop :for p :in params
+                                  :collect (make-keyword-param
+                                            :keyword (keyword-param-keyword p)
+                                            :name (when (keyword-param-name p)
+                                                    (or (cdr (assoc (keyword-param-name p) keywords))
+                                                        (fresh (keyword-param-name p))))
+                                            :var (bound-name (keyword-param-var p) scope)
+                                            :supplied-p-var (bound-name (keyword-param-supplied-p-var p) scope)))
+            :subexpr body)))
+       (action (:traverse node-block block scope)
+         (let* ((name (node-block-name block)) (new (fresh name))
+                (blocks (acons name new (cdr (assoc :blocks scope)))))
+           (make-node-block :name new :type (node-type block)
+                            :body (funcall *traverse* (node-block-body block) (acons :blocks blocks scope)))))
+       (action (:after node-return-from form scope)
+         (make-node-return-from :type (node-type form)
+                                :name (bound-name (node-return-from-name form) (cdr (assoc :blocks scope)))
+                                :expr (node-return-from-expr form))))
+      (make-binding-list-actions #'extend nil #'bound-name))
+     nil)))

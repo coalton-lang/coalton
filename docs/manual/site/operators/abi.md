@@ -28,7 +28,8 @@ weight: 72
 ## Semantics
 
 - `(abi ⟨convention⟩)` must appear immediately before a top-level [`declare`](/manual/operators/declare/), a top-level [`define`](/manual/operators/define/), or a method definition inside [`define-instance`](/manual/operators/define-instance/). At most one `abi` attribute may be attached to a declaration or definition, and dynamic variables (`*name*`), types, and classes cannot carry an `abi` attribute.
-- Every top-level function `f` always retains its canonical **`:lisp`** entrypoint on the symbol `f` (both `(cl:fdefinition 'f)` and the global lexical value `f`), so higher-order calls (`(map f xs)`), first-class function values, [`call-coalton-function`](/manual/topics/lisp-interop/), keyword-bearing calls, and REPL/FFI callers continue to use standard boxed Common Lisp calling conventions.
+- Every top-level function `f` has a public **`:lisp`** entry point, available as `(cl:fdefinition 'f)` and as the function value `f`. Lisp callers and calls through a function value whose target is unknown use this boxed interface.
+- If `f` declares [`&key`](/manual/operators/keyword-tail/), its public entry point accepts ordinary Lisp keywords. In release mode, when the compiler knows the callee, it can pass the values by position to a private worker. That worker can use `:unpacked` or `:unboxed` when eligible. `(abi :lisp)` keeps only the public entry point.
 - When a specialized convention is active and eligible, the compiler generates one or more worker entrypoints alongside `f` and rewrites saturated direct calls `(f a1 ... an)` to invoke the specialized entrypoint directly:
   - **`:lisp`**:
     - Emits only the canonical boxed Common Lisp entrypoint `f`.
@@ -48,7 +49,6 @@ weight: 72
     - This is the default for all eligible top-level functions and instance methods in release mode (`COALTON_ENV=release`).
 - **Whole-value parameters**:
   - A struct or tuple parameter is flattened in `f%UNPACKED` / `f%UNBOXED` only when all uses of that parameter inside the function are field reads or pattern matches. If the parameter is also used as a whole value (for example, stored into a data structure, passed to a higher-order function, or captured in the variable list of a [`lisp`](/manual/operators/lisp/) form), it remains a single boxed parameter so the callee never re-allocates a duplicate copy.
-- Functions with keyword parameters ([`&key`](/manual/operators/keyword-tail/)) always use the `:lisp` convention.
 
 ## Examples
 
@@ -84,5 +84,5 @@ weight: 72
 
 ## Other notes
 
-- When a function with `:unpacked` or `:unboxed` worker entrypoints is redefined with a compatible type signature, all of its entrypoints are updated in lockstep. When it is redefined with an incompatible signature, Coalton installs forwarding stubs on any retired worker symbols so existing compiled callers continue to route through the new definition.
+- In development mode, redefining a function updates its named `:unpacked` and `:unboxed` entry points when their layouts are compatible. If one of those entry points is retired, Coalton leaves a forwarding stub. Neither change updates code already copied into a caller.
 - See [Performance and Optimization](/manual/topics/performance-and-optimization/) and [`repr`](/manual/operators/repr/).

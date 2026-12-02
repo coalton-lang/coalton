@@ -1522,7 +1522,7 @@ this function:
                            worker-abs)))
         replaced))))
 
-(defun refine-scc-function-entrypoints (bindings inline-p-table env &optional calling-convention-table)
+(defun refine-scc-function-entrypoints (bindings inline-p-table env &optional calling-convention-table reusable-code)
   "Compute and refine multi-entrypoint specifications for the functions in
 BINDINGS to a fixed point so that no worker entrypoint unpacks an input
 parameter whose synthetic repack binding would survive scalar replacement.
@@ -1535,7 +1535,7 @@ or captured in the variable list of a `node-lisp` form), `scalar-replace` leaves
   (declare (type list bindings)
            (type hash-table inline-p-table)
            (type tc:environment env)
-           (type (or null hash-table) calling-convention-table)
+           (type (or null hash-table) calling-convention-table reusable-code)
            (values tc:environment &optional))
   (let ((functions (loop :for (name . node) :in bindings
                          :when (and (node-abstraction-p node)
@@ -1558,6 +1558,10 @@ or captured in the variable list of a `node-lisp` form), `scalar-replace` leaves
                            (tc:make-function-env-entry
                             :name name
                             :arity (length (node-abstraction-vars node))
+                            :reusable-code (and reusable-code (gethash name reusable-code))
+                            :keyword-template
+                            (alexandria:when-let ((old (tc:lookup-function env name :no-error t)))
+                              (tc:function-env-entry-keyword-template old))
                             :inline-p (and (gethash name inline-p-table) t)
                             :primary-convention primary-convention
                             :entrypoints entrypoints)))))

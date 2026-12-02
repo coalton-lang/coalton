@@ -140,6 +140,7 @@
    #:function-env-entry-inline-p            ; ACCESSOR
    #:function-env-entry-primary-convention  ; ACCESSOR
    #:function-env-entry-entrypoints         ; ACCESSOR
+   #:function-env-entry-keyword-template    ; ACCESSOR
    #:abi-leaf                               ; STRUCT
    #:make-abi-leaf                          ; CONSTRUCTOR
    #:abi-leaf-p                             ; FUNCTION
@@ -246,6 +247,7 @@
    #:lookup-method-inline                   ; FUNCTION
    #:set-code                               ; FUNCTION
    #:lookup-code                            ; FUNCTION
+   #:lookup-reusable-code                   ; FUNCTION
    #:add-specialization                     ; FUNCTION
    #:lookup-specialization                  ; FUNCTION
    #:lookup-specialization-by-type          ; FUNCTION
@@ -1565,7 +1567,12 @@ associated with a top-level Coalton function."
   (primary-convention ':lisp                    :type keyword :read-only t)
   ;; List of specialized `entrypoint-spec`s generated for this function, ordered
   ;; from lowest to highest priority (excluding the canonical `:lisp` entrypoint).
-  (entrypoints        nil                       :type list    :read-only t))
+  (entrypoints        nil                       :type list    :read-only t)
+  ;; Unoptimized codegen wrapper, including defaults, for compiling direct calls.
+  (keyword-template   nil                                     :read-only t)
+  ;; When executable lowering fixed a polymorphic keyword target, keep the
+  ;; earlier IR for callers that may specialize it differently.
+  (reusable-code      nil                                     :read-only t))
 
 (defmethod make-load-form ((self function-env-entry) &optional env)
   (make-load-form-saving-slots self :environment env))
@@ -1831,7 +1838,11 @@ only once."
                   (scan (entrypoint-spec-output-layout object))
                   (scan (entrypoint-spec-function-type object)))
                  (function-env-entry
-                  (scan (function-env-entry-entrypoints object)))
+                  (scan (function-env-entry-entrypoints object))
+                  (when (function-env-entry-keyword-template object)
+                    (scan (type-variables (function-env-entry-keyword-template object))))
+                  (when (function-env-entry-reusable-code object)
+                    (scan (type-variables (function-env-entry-reusable-code object)))))
                  (immutable-map
                   (do-immutable-map (_ value object)
                     (declare (ignore _))
@@ -2446,6 +2457,12 @@ predicate containing inference variables through such an instance."
     name)
    (unless no-error
      (error "Unable to find code for function ~A." name))))
+
+(defun lookup-reusable-code (env name &key no-error)
+  (alexandria:when-let ((entry (lookup-function env name :no-error t)))
+    (alexandria:when-let ((code (function-env-entry-reusable-code entry)))
+      (return-from lookup-reusable-code code)))
+  (lookup-code env name :no-error no-error))
 
 (define-env-updater add-specialization (env entry)
   (declare (type environment env)
