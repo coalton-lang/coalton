@@ -47,7 +47,7 @@
 
 \title{The type system of Coalton}
 \author{}
-\date{Source revision \texttt{72a3a587962c}, based on \texttt{fd01c1db}}
+\date{Source revision \texttt{5d2885dcd226}, based on \texttt{fd01c1db}}
 \begin{document}
 \maketitle
 
@@ -1644,9 +1644,12 @@ wildcards. \code{resumable} requires a \emph{single} result for its guarded
 expression and branches, and resumption-constructor patterns. These
 checks do not ensure that a dynamically applicable handler exists.
 \code{protect} preserves the guarded expression's result sequence and
-discards the cleanup result. \code{type-of} infers its operand, solves
-its constraints/accessors and returns a quoted $\mathsf{TypeScheme}$;
-it does not evaluate that operand to determine its type.
+discards the cleanup result. \code{type-of} captures its operand's inferred
+scheme after constraint reduction and accessor resolution. The typed
+operand remains available for pattern checking: a later use of an enclosing
+variable can still rule out a constructor written inside \code{type-of}.
+Only the quoted $\mathsf{TypeScheme}$ reaches runtime; the operand is
+not evaluated.
 
 \paragraph{Foreign terms and representation.}
 A \code{lisp} form declares zero, one or several outputs. Parse these
