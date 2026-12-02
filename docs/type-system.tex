@@ -47,7 +47,7 @@
 
 \title{The type system of Coalton}
 \author{}
-\date{Source revision \texttt{9f7e34e399f3}, based on \texttt{fd01c1db}}
+\date{Source revision \texttt{72a3a587962c}, based on \texttt{fd01c1db}}
 \begin{document}
 \maketitle
 
@@ -1558,9 +1558,11 @@ input shapes, body, keyword defaults and result with local evidence;
 catch/resumption pattern scopes have their own checks. In a separate
 analysis pass the pattern matrix specializes candidate constructor results
 against a column type and propagates equations to remaining columns.
-It checks compatibility again after later uses may have specialized
-the scrutinee. A non-exhaustive \code{match} expression produces a
-\emph{warning}; a refutable function parameter row or a refutable
+It checks each written test against the final input type, in standalone
+expressions as well as definitions. An empty input domain makes coverage
+vacuous, not an incompatible constructor legal. A non-exhaustive
+\code{match} expression produces a \emph{warning}; a refutable function
+parameter row or a refutable
 \code{let} binding pattern is an error. Do not infer totality from the
 success of expression typing.
 
@@ -1571,7 +1573,8 @@ success of expression typing.
 \src{project-branch-result}, \src{solve-branch-result-choices},
 \src{resolve-branch-result-predicates}, \src{discharge-hidden-obligations},
 \src{check-pattern-scope}; \src{src/analysis/analysis.lisp}:
-\src{analyze-translation-unit}; \src{src/analysis/pattern-exhaustiveness.lisp}:
+\src{analyze-expression-patterns}, \src{analyze-translation-unit};
+\src{src/analysis/pattern-exhaustiveness.lisp}:
 \src{possible-constructor-pattern}, \src{find-non-matching-value}.
 The input-shape and pattern-row walks both use
 \src{visit-pattern-queue}; matrix specialization and defaulting share
@@ -1656,7 +1659,10 @@ predicate is an error, not a defaulting request. The checker does
 deliver the claimed representation and arity, respect captured values and
 obey representation invariants. For example, a \code{lisp} form claiming
 $\Int$ can contain host code producing a string; the declared output
-alone cannot prove otherwise. The optional \code{:flushable} and
+alone cannot prove otherwise. A transparent type can have a precise field
+type at a given index, but a \code{LispArray} of its values uses the
+element storage specified by the definition's erased \code{RuntimeRepr}.
+The optional \code{:flushable} and
 \code{:clonable} permissions are independent promises: the former allows a
 host operation to be omitted when all its results are unused; the latter
 allows a copy of its code to run in place of the original. Neither promise
@@ -1670,8 +1676,10 @@ equals the requested unqualified specialization, is not scheme-equal to
 the original, and that the original's fresh body type one-way matches the
 replacement's. This is a type test, not observational equivalence of the
 two definitions. In development mode redefinition checks guard, among
-other things, changes to the representation/constructor evidence of a
-GADT. Release mode assumes functions are not redefined. The metatheory
+other things, the representation and constructor evidence of a GADT.
+Quantified binder positions identify constructor openings; constructor
+positions identify unpacked sum tags. An enum instead uses symbol tags.
+Release mode assumes functions are not redefined. The metatheory
 below fixes the signature throughout a run.
 
 \sources \src{control-flow.lisp}: \src{resolve-control-flow};
