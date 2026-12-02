@@ -61,7 +61,7 @@
      (inline)
      (define (== a b)
        (coalton++:unsafe
-         (lisp (-> Boolean) (a b)
+         (lisp (:clonable cl:t) (-> Boolean) (a b)
            ;; Use cl:= so that (== 0.0 -0.0) => True
            (cl:= a b))))))
 
@@ -83,7 +83,7 @@
          (inline)
          (define (<=> a b)
            (coalton++:unsafe
-             (lisp (-> Ordering) (a b)
+             (lisp (:clonable cl:t) (-> Ordering) (a b)
                (cl:cond
                  ((cl:< a b)
                   LT)
@@ -97,7 +97,7 @@
        (declare ,>-spec (,type * ,type -> Boolean))
        (define (,>-spec a b)
          (coalton++:unsafe
-           (lisp (-> Boolean) (a b)
+           (lisp (:clonable cl:t) (-> Boolean) (a b)
              (to-boolean (cl:> a b)))))
 
        (specialize >= ,>=-spec (,type * ,type -> Boolean))
@@ -105,7 +105,7 @@
        (declare ,>=-spec (,type * ,type -> Boolean))
        (define (,>=-spec a b)
          (coalton++:unsafe
-           (lisp (-> Boolean) (a b)
+           (lisp (:clonable cl:t) (-> Boolean) (a b)
              (to-boolean (cl:>= a b)))))
 
        (specialize < ,<-spec (,type * ,type -> Boolean))
@@ -113,7 +113,7 @@
        (declare ,<-spec (,type * ,type -> Boolean))
        (define (,<-spec a b)
          (coalton++:unsafe
-           (lisp (-> Boolean) (a b)
+           (lisp (:clonable cl:t) (-> Boolean) (a b)
              (to-boolean (cl:< a b)))))
 
        (specialize <= ,<=-spec (,type * ,type -> Boolean))
@@ -121,7 +121,7 @@
        (declare ,<=-spec (,type * ,type -> Boolean))
        (define (,<=-spec a b)
          (coalton++:unsafe
-           (lisp (-> Boolean) (a b)
+           (lisp (:clonable cl:t) (-> Boolean) (a b)
              (to-boolean (cl:<= a b)))))
 
        (specialize min ,min-spec (,type * ,type -> ,type))
@@ -129,7 +129,7 @@
        (declare ,min-spec (,type * ,type -> ,type))
        (define (,min-spec a b)
          (coalton++:unsafe
-           (lisp (-> ,type) (a b)
+           (lisp (:clonable cl:t) (-> ,type) (a b)
              (cl:min a b))))
 
        (specialize max ,max-spec (,type * ,type -> ,type))
@@ -137,7 +137,7 @@
        (declare ,max-spec (,type * ,type -> ,type))
        (define (,max-spec a b)
          (coalton++:unsafe
-           (lisp (-> ,type) (a b)
+           (lisp (:clonable cl:t) (-> ,type) (a b)
              (cl:max a b)))))))
 
 
@@ -174,25 +174,25 @@
      (inline)
      (define (+ a b)
        (coalton++:unsafe
-         (lisp (-> ,type) (a b)
+         (lisp (:clonable cl:t) (-> ,type) (a b)
            (,overflow-handler (cl:+ a b)))))
 
      (inline)
      (define (- a b)
        (coalton++:unsafe
-         (lisp (-> ,type) (a b)
+         (lisp (:clonable cl:t) (-> ,type) (a b)
            (,overflow-handler (cl:- a b)))))
 
      (inline)
      (define (* a b)
        (coalton++:unsafe
-         (lisp (-> ,type) (a b)
+         (lisp (:clonable cl:t) (-> ,type) (a b)
            (,overflow-handler (cl:* a b)))))
 
      (inline)
      (define (fromInt x)
        (coalton++:unsafe
-         (lisp (-> ,type) (x)
+         (lisp (:clonable cl:t) (-> ,type) (x)
            (,overflow-handler x))))))
 
 (cl:defmacro define-num-wrapping (type bits)
@@ -201,25 +201,25 @@
      (inline)
      (define (+ a b)
        (coalton++:unsafe
-         (lisp (-> ,type) (a b)
+         (lisp (:clonable cl:t) (-> ,type) (a b)
            (cl:values (cl:mod (cl:+ a b) ,(cl:expt 2 bits))))))
 
      (inline)
      (define (- a b)
        (coalton++:unsafe
-         (lisp (-> ,type) (a b)
+         (lisp (:clonable cl:t) (-> ,type) (a b)
            (cl:values (cl:mod (cl:- a b) ,(cl:expt 2 bits))))))
 
      (inline)
      (define (* a b)
        (coalton++:unsafe
-         (lisp (-> ,type) (a b)
+         (lisp (:clonable cl:t) (-> ,type) (a b)
            (cl:values (cl:mod (cl:* a b) ,(cl:expt 2 bits))))))
 
      (inline)
      (define (fromInt x)
        (coalton++:unsafe
-         (lisp (-> ,type) (x)
+         (lisp (:clonable cl:t) (-> ,type) (x)
            (cl:values (cl:mod x ,(cl:expt 2 bits))))))))
 
 
@@ -241,7 +241,7 @@
      (inline)
      (define (+ a b)
        (coalton++:unsafe
-         (lisp (-> ,type) (a b)
+         (lisp (:clonable cl:t) (-> ,type) (a b)
            (#+(not ccl) cl:progn
               #+ccl ff:with-float-traps-masked #+ccl cl:t
               (cl:+ a b)))))
@@ -249,7 +249,7 @@
      (inline)
      (define (- a b)
        (coalton++:unsafe
-         (lisp (-> ,type) (a b)
+         (lisp (:clonable cl:t) (-> ,type) (a b)
            (#+(not ccl) cl:progn
               #+ccl ff:with-float-traps-masked #+ccl cl:t
               (cl:- a b)))))
@@ -257,14 +257,14 @@
      (inline)
      (define (* a b)
        (coalton++:unsafe
-         (lisp (-> ,type) (a b)
+         (lisp (:clonable cl:t) (-> ,type) (a b)
            (#+(not ccl) cl:progn
               #+ccl ff:with-float-traps-masked #+ccl cl:t
               (cl:* a b)))))
 
      (inline)
      (define (fromInt x)
-       (lisp (-> ,type) (x)
+       (lisp (:clonable cl:t) (-> ,type) (x)
          (cl:or (cl:ignore-errors (cl:coerce x ',lisp-type))
                 (cl:if (cl:< x 0)
                        ,minus-inf

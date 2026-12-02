@@ -1223,7 +1223,7 @@ after variable renaming and before type inference."
      :keyword-rands keyword-rands
      :location (form-location source form))))
 
-(defparameter *lisp-option-keys* '(:flushable))
+(defparameter *lisp-option-keys* '(:flushable :clonable))
 
 (defun parse-lisp-option-boolean (form source)
   (let ((value (cst:raw form)))

@@ -13,6 +13,7 @@
   (:export
    #:*inliner-max-depth*                ; VARIABLE
    #:*inliner-max-unroll*               ; VARIABLE
+   #:inline-code-from-application       ; FUNCTION
    #:inline-applications                ; FUNCTION
    #:function-declared-inline-p         ; FUNCTION
    ))

@@ -13,12 +13,13 @@
    #:*traverse*
    #:traverse)
   (:import-from
-   #:coalton-impl/codegen/monomorphize
+   #:coalton-impl/codegen/resolve-instance
    #:dictionary-node-p)
   (:import-from
    #:coalton-impl/codegen/transformations
    #:node-mutated-variables)
   (:export
+   #:closed-dictionary-node-p
    #:propagate-constants))
 
 (in-package #:coalton-impl/codegen/constant-propagation)

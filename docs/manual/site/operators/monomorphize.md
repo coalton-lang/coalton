@@ -22,12 +22,24 @@ weight: 72
 
 - `(monomorphize)` takes no arguments and must appear immediately before a top-level `declare` or `define` form (and may be combined with [`inline`](/manual/operators/inline/)).
 - It marks `⟨name⟩` as a root for Coalton's call-graph monomorphization pass during optimization.
-- Starting from `⟨name⟩`, the monomorphizer traverses the call graph for applications of known top-level functions (without keyword arguments) that are passed one or more statically known typeclass dictionaries alongside runtime arguments.
-- For each distinct combination of function and static dictionary arguments, the compiler generates a specialized top-level function with those dictionary parameters constant-propagated and removed, then re-runs inlining, specialization, and constant folding on the specialized body.
+- Starting from `⟨name⟩`, the monomorphizer looks for calls to known helpers with static typeclass dictionaries or callbacks alongside runtime arguments. It can remove those parameters from a specialized copy and optimize the copy without inlining the helper into its caller.
+- A saturated positional call can specialize on a monomorphic `fn` with no runtime captures. The helper calls the parameter directly (possibly inside a non-escaping local function) and must forward it unchanged in the same slot on every self-recursive call. Returning or storing the callback, exposing it to `lisp`, or passing an ordinary global function value does not qualify. A callback cannot transfer control to a block or loop outside itself.
+- A helper or callback containing embedded [`lisp`](/manual/operators/lisp/) can be copied by this pass only when those forms specify `:clonable t`.
+- Callback specializations share a budget per callee and compilation unit. Once it is exhausted, later call sites can reuse an existing specialization or fall back to dictionary specialization without specializing the callback.
 - `monomorphize` is most effective on functions declared with a concrete type (or partially known types) whose implementation calls polymorphic, typeclass-constrained helpers (including recursive polymorphic functions that cannot be fully inlined).
 - `monomorphize` does not alter program semantics.
 
 ## Examples
+
+```lisp
+(coalton-toplevel
+  (monomorphize)
+  (declare sum-doubles ((List F64) -> F64))
+  (define (sum-doubles xs)
+    (fold (fn (acc x) (+ acc x)) 0.0d0 xs)))
+```
+
+The specialized list fold still recurses, but no longer takes a function object on each iteration. A callback can also become capture-free **after** specialization: for example, the `+` passed to `fold!` inside `iter:sum!` no longer needs a local `Num` dictionary when the element type is known.
 
 ```lisp
 (coalton-toplevel
@@ -61,6 +73,6 @@ COALTON-USER> (disassemble #'axpy)
 
 ## Other notes
 
-- Monomorphized helper clones are deduplicated across all `(monomorphize)` entry points within the same `coalton-toplevel` unit.
+- The candidate table is shared by all roots in a `coalton-toplevel` unit. A particular callback binding and static dictionaries can reuse a clone; separate lambda expressions are not assumed to have the same identity merely because they look alike.
 - During monomorphization, any matching [`specialize`](/manual/operators/specialize/) rules are also applied automatically once types become concrete.
 - See [`inline`](/manual/operators/inline/), [`specialize`](/manual/operators/specialize/), and [Performance and Optimization](/manual/topics/performance-and-optimization/).

@@ -196,6 +196,7 @@
    #:node-free-p                        ; FUNCTION
    #:node-application-symbol-rator      ; FUNCTION
    #:node-rands                         ; FUNCTION
+   #:node-keyword-rands                 ; FUNCTION
    #:node-rator-name                    ; FUNCTION
    #:node-rator-type                    ; FUNCTION
    #:node-properties                    ; FUNCTION
@@ -556,6 +557,13 @@ to their owning binding in BINDINGS."
 
     (node-application
      (node-application-rands node))))
+
+(defun node-keyword-rands (node)
+  (declare (type (or node-application node-direct-application) node)
+           (values keyword-arg-list &optional))
+  (etypecase node
+    (node-application (node-application-keyword-rands node))
+    (node-direct-application (node-direct-application-keyword-rands node))))
 
 (defun node-rator-name (node)
   "Return the stable local or global callee name when it is known."

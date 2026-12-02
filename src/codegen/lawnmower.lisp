@@ -30,6 +30,7 @@ later passes and Lisp compilers see simpler code.")
    (#:util #:coalton-impl/util)
    (#:tc #:coalton-impl/typechecker))
   (:export
+   #:freshen-abstraction
    #:lawnmow))
 
 (in-package #:coalton-impl/codegen/lawnmower)
@@ -63,7 +64,7 @@ Reading one takes a snapshot, not an immutable alias.")
     (mapcan #'node-variables
             (copy-list (node-rands node)))
     (mapcan #'keyword-arg-variables
-            (copy-list (keyword-rands node))))
+            (copy-list (node-keyword-rands node))))
    :test #'eq))
 
 (defun application-with-rator (node rator)
@@ -75,21 +76,12 @@ Reading one takes a snapshot, not an immutable alias.")
    :properties (node-properties node)
    :rator rator
    :rands (node-rands node)
-   :keyword-rands (keyword-rands node)))
+   :keyword-rands (node-keyword-rands node)))
 
 (defun let-bound-names (node)
   (declare (type node-let node)
            (values parser:identifier-list &optional))
   (mapcar #'car (node-let-bindings node)))
-
-(defun keyword-rands (node)
-  (declare (type (or node-application node-direct-application) node)
-           (values keyword-arg-list &optional))
-  (etypecase node
-    (node-application
-     (node-application-keyword-rands node))
-    (node-direct-application
-     (node-direct-application-keyword-rands node))))
 
 (defun application-can-enter-let-p (application let-node)
   "Return true when ((let BINDINGS F) ARGS...) can become (let BINDINGS (F ARGS...))."
@@ -402,7 +394,7 @@ and result types before beta-reducing."
   (typecase node
     ((or node-application node-direct-application)
      (let ((name (node-rator-name node)))
-       (if (and name (null (keyword-rands node)))
+       (if (and name (null (node-keyword-rands node)))
            (let ((rands (node-rands node)))
              (values name
                      rands
@@ -760,6 +752,7 @@ Returns a status keyword and a replacement body. Status is one of:
     count))
 
 (defun direct-application-occurrence-count (node name)
+  "Count direct calls eligible for local beta reduction."
   (declare (type node node)
            (type parser:identifier name)
            (values (integer 0) &optional))
@@ -767,12 +760,18 @@ Returns a status keyword and a replacement body. Status is one of:
     (traverse
      node
      (list
+      ;; Do not beta-reduce a lexical function into a different safety or
+      ;; inlining policy. Its call can still use the local function directly.
+      (action (:traverse node-locally n)
+        (unless (or (node-locally-type-check n) (node-locally-noinline-functions n))
+          (funcall coalton-impl/codegen/traverse:*traverse* (node-locally-subexpr n)))
+        n)
       (action (:after node-application node)
-        (when (eq name (node-rator-name node))
+        (when (and (eq name (node-rator-name node)) (not (getf (node-properties node) :noinline)))
           (incf count))
         (values))
       (action (:after node-direct-application node)
-        (when (eq name (node-rator-name node))
+        (when (and (eq name (node-rator-name node)) (not (getf (node-properties node) :noinline)))
           (incf count))
         (values))))
     count))

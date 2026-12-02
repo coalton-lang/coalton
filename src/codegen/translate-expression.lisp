@@ -1477,6 +1477,7 @@ Returns a `node'.")
                         (translate-expression (tc:node-cond-clause-body (first reverse-clauses)) ctx env))
                        (t
                         (make-node-lisp
+                        :options '(:clonable t)
                          :type (tc:qualified-ty-type qual-ty)
                          :vars nil
                          :form '((cl:error "Non-exhaustive COND.")))))

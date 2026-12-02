@@ -924,20 +924,20 @@ NIL when no zero-cost placeholder is available."
          (cond
            ((or (eq lisp-ty 't)
                 (ignore-errors (typep nil lisp-ty)))
-            (make-node-lisp :type ty :vars nil :form '(cl:nil)))
+            (make-node-lisp :type ty :vars nil :form '(cl:nil) :options '(:clonable t :flushable t)))
            ((ignore-errors (typep 0 lisp-ty))
-            (make-node-lisp :type ty :vars nil :form '(0)))
+            (make-node-lisp :type ty :vars nil :form '(0) :options '(:clonable t :flushable t)))
            ((ignore-errors (typep 0.0f0 lisp-ty))
-            (make-node-lisp :type ty :vars nil :form '(0.0f0)))
+            (make-node-lisp :type ty :vars nil :form '(0.0f0) :options '(:clonable t :flushable t)))
            ((ignore-errors (typep 0.0d0 lisp-ty))
-            (make-node-lisp :type ty :vars nil :form '(0.0d0)))
+            (make-node-lisp :type ty :vars nil :form '(0.0d0) :options '(:clonable t :flushable t)))
            ((ignore-errors (typep #C(0.0f0 0.0f0) lisp-ty))
-            (make-node-lisp :type ty :vars nil :form '(#C(0.0f0 0.0f0))))
+            (make-node-lisp :type ty :vars nil :form '(#C(0.0f0 0.0f0)) :options '(:clonable t :flushable t)))
            ((ignore-errors (typep #C(0.0d0 0.0d0) lisp-ty))
-            (make-node-lisp :type ty :vars nil :form '(#C(0.0d0 0.0d0))))
+            (make-node-lisp :type ty :vars nil :form '(#C(0.0d0 0.0d0)) :options '(:clonable t :flushable t)))
            #+sbcl
            ((eq lisp-ty 'sb-sys:system-area-pointer)
-            (make-node-lisp :type ty :vars nil :form '((sb-sys:int-sap 0))))
+            (make-node-lisp :type ty :vars nil :form '((sb-sys:int-sap 0)) :options '(:clonable t)))
            (t
             nil)))))))
 

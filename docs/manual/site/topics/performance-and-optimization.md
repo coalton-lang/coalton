@@ -191,7 +191,7 @@ Coalton provides several directives for guiding the optimizer:
 - [`inline`](/manual/operators/inline/) and [`noinline`](/manual/operators/noinline/): Control function inlining at definition sites or individual call sites. Inlining higher-order helpers and small constructors often exposes local `Cell`s and structs to scalar replacement.
 - [`abi`](/manual/operators/abi/): Control the calling convention (`:auto`, `:lisp`, `:unpacked`, or `:unboxed`) and worker entrypoints generated for a top-level function or instance method.
 - [`specialize`](/manual/operators/specialize/): Register type-directed rewrite rules that replace generic typeclass-constrained functions with specialized implementations when concrete types are known.
-- [`monomorphize`](/manual/operators/monomorphize/): Inline and specialize a polymorphic definition at its call sites to eliminate runtime dictionary dispatch.
+- [`monomorphize`](/manual/operators/monomorphize/): Specialize calls reachable from a marked definition on known dictionaries and capture-free callbacks, without requiring the helper to be inlined.
 - [`repr`](/manual/operators/repr/): Choose the underlying runtime representation of a `define-type` (`:enum`, `:transparent`, `:lisp`, or `:native`).
 - [`likely`](/manual/operators/likely/) and [`unlikely`](/manual/operators/unlikely/): Provide branch probability hints on conditionals.
 - [`unsafe`](/manual/operators/unsafe/): Locally compile a body with `(optimize (safety 0) (sb-c::type-check 0))`.

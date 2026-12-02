@@ -209,7 +209,7 @@ length of `v` are ignored."
   (declare index-unsafe (UFix * Vector :a -> :a))
   (define (index-unsafe idx v)
     "Return the `idx`th element of `v` without checking if the element exists."
-    (lisp (-> :a) (idx v)
+    (lisp (:clonable t) (-> :a) (idx v)
       (cl:aref v idx)))
 
   (inline)
@@ -217,7 +217,7 @@ length of `v` are ignored."
   (define (set! idx item v)
     "Set the `idx`th element of `v` to `item`. This function left intentionally unsafe because it does not have a return value to check."
     (progn
-      (lisp (-> :any) (idx item v)
+      (lisp (:clonable t) (-> :any) (idx item v)
         (cl:setf (cl:aref v idx) item))
       (values)))
 

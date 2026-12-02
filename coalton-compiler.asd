@@ -129,7 +129,6 @@
                              (:file "intrinsic-applications")
 
                              ;; Optimizations
-                             (:file "monomorphize")
                              (:file "constant-propagation")
                              (:file "inliner")
                              (:file "lawnmower")
@@ -138,6 +137,7 @@
                              (:file "calling-convention-sbcl"
                               :if-feature (:and :sbcl (:or :x86-64 :arm64)))
                              (:file "specializer")
+                             (:file "monomorphize")
                              (:file "optimizer")
 
                              ;; Entry points

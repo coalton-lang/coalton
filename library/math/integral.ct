@@ -278,14 +278,14 @@ are floored and truncated division, respectively."
          (declare ,even? (,type -> Boolean))
          (define (,even? n)
            (coalton++:unsafe
-             (lisp (-> Boolean) (n) (to-boolean (cl:evenp n)))))
+             (lisp (:clonable cl:t :flushable cl:t) (-> Boolean) (n) (to-boolean (cl:evenp n)))))
 
          (specialize odd? ,odd? (,type -> Boolean))
          (inline)
          (declare ,odd? (,type -> Boolean))
          (define (,odd? n)
            (coalton++:unsafe
-             (lisp (-> Boolean) (n) (to-boolean (cl:oddp n)))))
+             (lisp (:clonable cl:t :flushable cl:t) (-> Boolean) (n) (to-boolean (cl:oddp n)))))
 
          (specialize ^ ,^ (,type * ,type -> ,type))
          (inline)
