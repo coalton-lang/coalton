@@ -92,6 +92,10 @@
    #:node-lisp-vars                     ; ACCESSOR
    #:node-lisp-var-names                ; ACCESSOR
    #:node-lisp-body                     ; ACCESSOR
+   #:node-type-of                       ; STRUCT
+   #:make-node-type-of                  ; CONSTRUCTOR
+   #:node-type-of-expr                  ; ACCESSOR
+   #:node-type-of-scheme                ; ACCESSOR
    #:node-match-branch                  ; STRUCT
    #:make-node-match-branch             ; CONSTRUCTOR
    #:node-match-branch-pattern          ; ACCESSOR
@@ -357,6 +361,13 @@
   (vars      (util:required 'vars)      :type node-variable-list :read-only t)
   (var-names (util:required 'var-names) :type util:symbol-list   :read-only t)
   (body      (util:required 'body)      :type t                  :read-only t))
+
+(defstruct (node-type-of
+            (:include node)
+            (:copier nil))
+  ;; The operand still receives enclosing refinements; the scheme records what TYPE-OF inferred.
+  (expr   (util:required 'expr)   :type node         :read-only t)
+  (scheme (util:required 'scheme) :type tc:ty-scheme :read-only t))
 
 (defstruct (node-match-branch
             (:copier nil))
@@ -692,6 +703,14 @@
    :vars (tc:apply-substitution subs (node-lisp-vars node))
    :var-names (node-lisp-var-names node)
    :body (node-lisp-body node)))
+
+(defmethod tc:apply-substitution (subs (node node-type-of))
+  (if (null subs)
+      node
+      (make-node-type-of :type (node-type node)
+                         :location (source:location node)
+                         :expr (tc:apply-substitution subs (node-type-of-expr node))
+                         :scheme (node-type-of-scheme node))))
 
 (defmethod tc:apply-substitution (subs (node node-match-branch))
   (declare (type tc:substitution-list subs)

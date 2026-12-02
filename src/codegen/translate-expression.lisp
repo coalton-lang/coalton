@@ -987,6 +987,12 @@ Returns a `node'.")
                                          env)))
        :subexpr (translate-expression (tc:node-dynamic-let-subexpr expr) ctx env))))
 
+  (:method ((expr tc:node-type-of) ctx env)
+    (declare (ignore ctx env))
+    (make-node-lisp :type (tc:qualified-ty-type (tc:node-type expr))
+                    :vars nil
+                    :form (list (util:runtime-quote (tc:node-type-of-scheme expr)))))
+
   (:method ((expr tc:node-lisp) ctx env)
     (declare (type pred-context ctx)
              (type tc:environment env)

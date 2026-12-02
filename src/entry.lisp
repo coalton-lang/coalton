@@ -255,8 +255,8 @@ contexts mention variables determined only by functional dependencies."
                (qual-ty (tc:qualify preds ty))
                (scheme (tc:quantify (tc:type-variables qual-ty) qual-ty)))
 
+          (analysis:analyze-expression-patterns node env)
           (when (null preds)
-            (analysis:analyze-expression-patterns node env)
             (analysis:find-global-shadowing orig-node env)
             (return-from %expression-entry-point
               (codegen:codegen-expression

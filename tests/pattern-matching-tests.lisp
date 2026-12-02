@@ -378,11 +378,38 @@
                       ("Non-exhaustive match" "(the (Tag :a -> Integer) (fn ((IsInt)) 0))")
                       ("Non-exhaustive match" "(the (Tag :a -> Integer) (fn (x) (let (IsInt) = x) 0))")
                       ("Incompatible match pattern"
-                       "(fn (x) (let y = ((fn ((JustInt n)) n) x)) (let _ = (the (Only Boolean) x)) y)")))
-        (handler-case
-            (progn (expand (second case)) (is nil "Accepted ~A" (second case)))
-          (tc:tc-error (c) (is (string= (first case) (source:message c))))))
+                       "(fn (x) (let y = ((fn ((JustInt n)) n) x)) (let _ = (the (Only Boolean) x)) y)")
+                      ("Incompatible match pattern"
+                       "(fn (x y) (Tuple (== y y) (Tuple (match x ((IsInt) True)) (wants-bool x))))")))
+        (dolist (form (list (second case) (format nil "(coalton:type-of ~A)" (second case))))
+          (handler-case
+              (progn (expand form) (is nil "Accepted ~A" form))
+            (tc:tc-error (c) (is (string= (first case) (source:message c)))))))
       (finishes (expand "(fn (x) (let y = ((fn ((JustInt n)) n) x)) (let _ = (the (Only Integer) x)) y)")))))
+
+(deftest reflected-patterns-follow-enclosing-types ()
+  (with-codegen-test-environment
+    (codegen-test-inspect
+     "(define-type (Tag :a) (declare IsInt (Tag Integer)) (declare IsBool (Tag Boolean)))")
+    (flet ((inspect-at (index)
+             (codegen-test-inspect
+              (format nil "(define (inspect-tag x)
+                             (let _ = (type-of (type-of (match x ((IsInt) 1)))))
+                             (the (Tag ~A) x))" index))))
+      (handler-case
+          (progn (inspect-at "Boolean") (is nil "Accepted a reflected IsInt test on Tag Boolean"))
+        (tc:tc-error (c) (is (string= "Incompatible match pattern" (source:message c)))))
+      (let ((warnings nil))
+        (handler-bind ((source:source-warning
+                         (lambda (c) (push (source:message c) warnings) (muffle-warning c))))
+          (inspect-at "Integer")
+          (codegen-test-inspect
+           "(declare inspect-branch (Tag :a * Tag :a -> coalton/types:TypeScheme))
+            (define (inspect-branch tag other)
+              (match tag
+                ((IsInt) (type-of (match other ((IsInt) 1))))
+                ((IsBool) (type-of (match other ((IsBool) 2))))))"))
+        (is (not (member "non-exhaustive match" warnings :test #'string=)))))))
 
 (deftest gadt-binder-evidence-cannot-escape ()
   (dolist (body '("(let (Pack x) = p) x"

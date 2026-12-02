@@ -15,6 +15,7 @@
 
 (defstruct (traverse-block
             (:conc-name traverse-))
+  (include-reflected-operands-p nil :type boolean :read-only t)
   (variable           #'identity :type function :read-only t)
   (accessor           #'identity :type function :read-only t)
   (literal            #'identity :type function :read-only t)
@@ -148,6 +149,20 @@ Leaves need no constructor; wrapper records need no callback."
   (make-node-lisp :type node-type :location source:location
                   :options node-lisp-options :var-names node-lisp-var-names :body node-lisp-body)
   :vars node-lisp-vars)
+
+;; Static pattern passes inspect TYPE-OF's operand. Passes over runtime
+;; references and effects see only the reflected constant.
+(defmethod visit ((node node-type-of) block)
+  (when (traverse-include-reflected-operands-p block)
+    (visit (node-type-of-expr node) block))
+  (values))
+
+(defmethod traverse ((node node-type-of) block)
+  (if (traverse-include-reflected-operands-p block)
+      (make-node-type-of :type (node-type node) :location (source:location node)
+                         :expr (traverse (node-type-of-expr node) block)
+                         :scheme (node-type-of-scheme node))
+      node))
 
 (define-traversal (node-match-branch traverse-match-branch node-match-branch)
   (make-node-match-branch :id node-match-branch-id :pattern node-match-branch-pattern :location source:location)

@@ -105,7 +105,8 @@
                                    (list (tc:qualified-ty-type (tc:node-type (tc:node-bind-expr node))))
                                    env)))
 
-    (tc:make-traverse-block :match #'analysis-match-traversal
+    (tc:make-traverse-block :include-reflected-operands-p t
+                            :match #'analysis-match-traversal
                             :abstraction #'analysis-abstraction-traversal
                             :bind #'analysis-bind-traversal)))
 

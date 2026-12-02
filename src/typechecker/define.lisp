@@ -1247,16 +1247,15 @@ the operator of the expression, used in error messages."
   (declare (type parser:node node)
            (type tc:substitution-list subs)
            (type tc-env env)
-           (values tc:ty-scheme tc:substitution-list &optional))
+           (values tc:ty-scheme node tc:substitution-list &optional))
   ;; TYPE-OF reports internal type errors from inferring its expression as
   ;; type mismatches, so report errors from functional dependencies here.
   (with-fundep-errors ((source:location node) env)
-    (multiple-value-bind (ty preds accessors _ subs)
+    (multiple-value-bind (ty preds accessors operand subs)
         (infer-expression-type node
                                (tc:make-variable :kind tc:+kstar+ :allow-result-p t)
                                subs
                                env)
-      (declare (ignore _))
       (setf subs (nth-value 1 (tc:solve-fundeps (tc-env-env env) preds subs)))
       (setf accessors (tc:apply-substitution subs accessors))
       (multiple-value-bind (accessors subs_)
@@ -1282,6 +1281,7 @@ the operator of the expression, used in error messages."
           (values
            (tc:remove-source-info
             (tc:quantify (tc:type-variables qual-ty) qual-ty))
+           (tc:apply-substitution subs operand)
            subs))))))
 
 (defun rec-node-bindings-independent-p (node)
@@ -2432,6 +2432,7 @@ HIDDEN local type variables, returning the values of INFER-EXPRESSION-TYPE."
     (traverse
      node
      (make-traverse-block
+      :include-reflected-operands-p t
       :match-branch
       (lambda (branch)
         (let ((refinement (assoc (node-match-branch-id branch)
@@ -4190,26 +4191,25 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
     (declare (type tc:ty expected-type)
              (type tc:substitution-list subs)
              (type tc-env env)
-             (values tc:ty tc:ty-predicate-list accessor-list node-lisp tc:substitution-list &optional))
+             (values tc:ty tc:ty-predicate-list accessor-list node-type-of tc:substitution-list &optional))
 
     (let* ((type-scheme-name (util:find-symbol "TYPESCHEME" "COALTON/TYPES"))
            (type-scheme-type (tc:type-entry-type (tc:lookup-type (tc-env-env env) type-scheme-name))))
       (handler-case
           (progn
             (setf subs (tc:unify subs type-scheme-type expected-type))
-            (multiple-value-bind (scheme subs)
+            (multiple-value-bind (scheme operand subs)
                 (reflect-expression-type-scheme (parser:node-type-of-expr node) subs env)
               (let ((type (tc:apply-substitution subs type-scheme-type)))
                 (values
                  type
                  nil
                  nil
-                 (make-node-lisp
+                 (make-node-type-of
                   :type (tc:qualify nil type)
                   :location (source:location node)
-                  :vars nil
-                  :var-names nil
-                  :body (list (util:runtime-quote scheme)))
+                  :expr operand
+                  :scheme scheme)
                  subs))))
         (tc:coalton-internal-type-error ()
           (standard-expression-type-mismatch-error node subs expected-type type-scheme-type)))))
