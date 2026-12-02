@@ -801,6 +801,48 @@ the text of each non-exhaustive match warning."
                                                                 unmatched))))
                        "Missing case for ~S does not denote ~S: ~A" arms unmatched (first warnings))))))))))))
 
+(deftest pattern-search-does-not-revisit-covered-cases ()
+  (with-codegen-test-environment
+    (codegen-test-inspect
+     "(define-type (Tag :a) (declare LeftTag (Tag :a)) (declare RightTag (Tag :a)))")
+    (flet ((within (fn limit thunk)
+             (let ((original (symbol-function fn)) (calls 0))
+               (unwind-protect
+                    (progn
+                      (setf (symbol-function fn)
+                            (lambda (&rest args)
+                              (when (> (incf calls) limit) (error "Exceeded ~D calls to ~S" limit fn))
+                              (apply original args)))
+                      (funcall thunk))
+                 (setf (symbol-function fn) original)))))
+      (let* ((env entry:*global-environment*)
+             (tag (tc:apply-type-argument (tc:type-entry-type (tc:lookup-type env (intern "TAG")))
+                                          (tc:make-variable)))
+             (type (tc:qualify nil tag))
+             (wild (tc:make-pattern-wildcard :type type))
+             (left (tc:make-pattern-constructor :name (intern "LEFTTAG") :type type :patterns nil))
+             (row (make-list 16 :initial-element wild))
+             (matrix (list (cons left (rest row)) row)))
+        (within 'coalton-impl/analysis/pattern-exhaustiveness::search-column-cases 16
+                (lambda ()
+                  (is (eq t (coalton-impl/analysis:find-non-matching-value
+                             matrix (make-list 16 :initial-element tag) env)))
+                  (is (not (coalton-impl/analysis:useful-pattern-p (list wild left) left env tag)))))
+        (let* ((depth 48)
+               (pat (parse-form (with-output-to-string (s)
+                                  (dotimes (i depth) (write-string "(Some " s))
+                                  (write-char #\_ s)
+                                  (dotimes (i depth) (write-char #\) s)))
+                                #'parser:parse-pattern)))
+          (within 'tc:lookup-constructor (* 2 depth)
+                  (lambda ()
+                    (coalton-impl/typechecker/define::visit-pattern-queue
+                     (list (list pat tag)) (tc:make-tc-env :env env) (constantly nil)
+                     (lambda (item)
+                       (when (typep (first item) 'parser:pattern-constructor)
+                         (loop :for child :in (parser:pattern-constructor-patterns (first item))
+                               :collect (list child tag))))))))))))
+
 (deftest gadt-coverage-independent-column-growth-is-bounded ()
   ;; Proving a Metered door's Lane impossible must not make the unrelated
   ;; Selector columns before it retry their other constructors, which would

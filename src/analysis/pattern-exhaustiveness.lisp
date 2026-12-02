@@ -157,7 +157,7 @@ PATTERN-CONSTRUCTOR whose subpatterns are typed wildcards. Otherwise return NIL.
         ;; Unify, don't match. COLUMN-TYPE may itself contain type
         ;; variables, and a GADT constructor may unify them.
         (multiple-value-bind (subs possible-p)
-            (tc:try-unify nil (tc:function-return-type constructor-ty) column-type :all)
+            (tc:try-unify nil (tc:function-return-type constructor-ty) column-type ':all)
           (when possible-p
             (let ((constructor-ty (tc:apply-substitution subs constructor-ty)))
               (tc:make-pattern-constructor :type (tc:qualify nil (tc:function-return-type constructor-ty))
@@ -256,7 +256,7 @@ preserves GADT equalities between nested fields."
            (type (or tc:pattern-literal tc:pattern-constructor) pattern)
            (values boolean tc:ty-list tc:ty-list tc:ty-list))
   (multiple-value-bind (subs possible-p)
-      (tc:try-unify nil (pattern-bare-type pattern) (first column-types) :all)
+      (tc:try-unify nil (pattern-bare-type pattern) (first column-types) ':all)
     (if possible-p
         (values t
                 (tc:apply-substitution subs (rest column-types))
@@ -346,7 +346,7 @@ leaves no constructor for another."
                          (decf fuel)
                          (let ((ctor-ty (tc:qualified-ty-type (tc:fresh-inst scheme))))
                            (multiple-value-bind (subs possible-p)
-                               (tc:try-unify nil (tc:function-return-type ctor-ty) type :all)
+                               (tc:try-unify nil (tc:function-return-type ctor-ty) type ':all)
                              (and possible-p
                                   (inhabited-p
                                    (append (loop :for field :in (tc:function-type-arguments
@@ -372,10 +372,42 @@ DEFAULT is called with a missing constructor (or NIL when the column's
 constructors are unknown), the remaining column types and the obligations
 for that choice. SPECIALIZE is called with a seen constructor, the
 specialized column types and the obligations."
-  (let* ((seen (loop :for row :in matrix
+  (let* ((type (first column-types))
+         (tail (rest column-types))
+         (entry (type-entry-for-column-type type env))
+         (seen (loop :for row :in matrix
                      :when (tc:pattern-constructor-p (first row))
-                       :collect (first row)))
-         (candidates (possible-constructor-patterns (first column-types) env seen))
+                       :collect (first row))))
+    ;; An ordinary constructor cannot refine an independent column. Only
+    ;; missing constructors need an inhabitance check here; specialization
+    ;; will inspect the fields of a seen constructor in the recursive call.
+    (when (and entry (tc:type-entry-constructors entry) (not (tc:type-entry-gadt-p entry))
+               (not obligations)
+               (not (intersection (tc:type-variables type) (tc:type-variables tail) :test #'tc:ty=)))
+      (flet ((seen-p (name) (find name seen :key #'tc:pattern-constructor-name))
+             (case-pattern (name)
+               (let* ((ctor (tc:qualified-ty-type (tc:fresh-inst (tc:lookup-value-type env name))))
+                      (fields (tc:function-type-arguments ctor))
+                      (fields (when fields
+                                (tc:apply-substitution (tc:match (tc:function-return-type ctor) type) fields))))
+                 (values (tc:make-pattern-constructor :name name :type (tc:qualify nil type)
+                                                      :patterns (mapcar #'make-wildcard-for-type fields))
+                         fields))))
+        (dolist (name (tc:type-entry-constructors entry))
+          (unless (seen-p name)
+            (multiple-value-bind (ctor fields) (case-pattern name)
+              (unless (and fields (empty-indexed-column-p fields env))
+                (return-from search-column-cases (funcall default ctor tail nil))))))
+        (return-from search-column-cases
+          (loop :for name :in (tc:type-entry-constructors entry)
+                :thereis (and (seen-p name)
+                              (multiple-value-bind (ctor fields) (case-pattern name)
+                                (funcall specialize ctor (append fields tail) nil)))))))
+    (search-refined-column-cases seen column-types obligations env default specialize)))
+
+(defun search-refined-column-cases (seen column-types obligations env default specialize)
+  (let* ((candidates (possible-constructor-patterns (first column-types) env seen))
+         (tail (rest column-types))
          ;; A constructor is a case only if its fields, the remaining columns
          ;; and the obligations, as refined by its result type, have a value
          ;; together. A field and a later column can each be inhabited while
@@ -391,10 +423,9 @@ specialized column types and the obligations."
                                (find (tc:pattern-constructor-name (first entry)) seen
                                      :key #'tc:pattern-constructor-name))
                              cases))
-         (tail (rest column-types))
          (refutations *obligation-refutations*))
     (unless cases
-      (return-from search-column-cases
+      (return-from search-refined-column-cases
         (unless (or candidates (empty-indexed-column-p (list (first column-types)) env))
           (funcall default nil tail obligations))))
     ;; Without shared indices, every missing constructor leaves the same
@@ -482,6 +513,9 @@ equation's alternatives allow."
   (or (tc:pattern-wildcard-p pattern)
       (tc:pattern-var-p pattern)))
 
+(defun covering-row-p (row)
+  (every #'wildcard-pattern-p row))
+
 (defun useful-pattern-clause-p (pattern-matrix clause column-types env &optional obligations)
   "Is CLAUSE useful with respect to PATTERN-MATRIX?
 
@@ -497,6 +531,8 @@ with the columns; see \"Field obligations\"."
 
   ;; NOTE: It is assumed that all rows of PATTERN-MATRIX have the same number of columns,
   ;; and that COLUMN-TYPES has the same length as CLAUSE.
+  (when (some #'covering-row-p pattern-matrix)
+    (return-from useful-pattern-clause-p nil))
   (let* ((k (split-column-index pattern-matrix clause column-types))
          (pattern-matrix (mapcar (lambda (row) (move-to-front row k)) pattern-matrix))
          (clause (move-to-front clause k))
@@ -513,10 +549,6 @@ with the columns; see \"Field obligations\"."
       ((and (zerop (length pattern-matrix))
             (every #'wildcard-pattern-p clause))
        (not (columns-empty-p column-types obligations env)))
-      ;; If both PATTERN-MATRIX and CLAUSE have no columns then the pattern is not useful.
-      ((and pattern-matrix (zerop (length (first pattern-matrix))))
-       nil)
-
       ;;
       ;; Now, we check based on the first member of CLAUSE.
       ;;
@@ -528,7 +560,7 @@ with the columns; see \"Field obligations\"."
       ((and (tc:pattern-literal-p (first clause))
             (literal-constructor-overlap-p pattern-matrix (first clause)))
        (multiple-value-bind (subs possible-p)
-           (tc:try-unify nil (pattern-bare-type (first clause)) (first column-types) :all)
+           (tc:try-unify nil (pattern-bare-type (first clause)) (first column-types) ':all)
          (when possible-p
            (useful-pattern-clause-p (literal-as-wildcard-matrix pattern-matrix (first clause))
                                     (cons (tc:make-pattern-wildcard
@@ -607,7 +639,7 @@ The patterns may come from different arms, typed under different GADT
 evidence. Types that cannot unify have no value in common."
   (declare (type tc:pattern pattern elem)
            (values boolean))
-  (nth-value 1 (tc:try-unify nil (pattern-bare-type pattern) (pattern-bare-type elem) :all)))
+  (nth-value 1 (tc:try-unify nil (pattern-bare-type pattern) (pattern-bare-type elem) ':all)))
 
 (defun specialize-matrix (pattern-matrix pattern)
   "Specialize the given PATTERN-MATRIX to the constructor given in PATTERN."
@@ -752,9 +784,8 @@ together with the rest of the result."
          t
          (mapcar #'make-wildcard-for-type column-types)))
 
-    ;; Zero columns with a non-empty matrix means the matrix is exhaustive.
-    ((and (null column-types)
-          (zerop (length (first pattern-matrix))))
+    ;; A row of variables or wildcards covers even an empty domain.
+    ((some #'covering-row-p pattern-matrix)
      t)
 
     ((null column-types)

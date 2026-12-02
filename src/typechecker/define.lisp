@@ -2676,13 +2676,14 @@ several ways, keep the choice monomorphic until its uses are known."
   (dolist (eqn equations subs)
     (setf subs (unify-branch-result subs (tc:substitution-from eqn) (tc:substitution-to eqn) node))))
 
-(defun pattern-contains-gadt-p (pattern env)
-  "Determine if the pattern contains a GADT constructor. Needs to recursively walk
-all constructors in the pattern."
+(defun pattern-contains-gadt-p (pattern env &optional memo)
+  "Does PATTERN contain a GADT constructor? Cache subtrees when revisiting a row."
   (declare (type parser:pattern pattern)
            (type tc-env env)
            (values boolean))
   (labels ((walk (pat)
+             (if memo (alexandria:ensure-gethash pat memo (inspect-pattern pat)) (inspect-pattern pat)))
+           (inspect-pattern (pat)
              (typecase pat
                (parser:pattern-constructor
                 (let ((ctor (tc:lookup-constructor
@@ -2710,10 +2711,7 @@ returns the items that take the visited item's place in the queue, keeping
 source order among patterns that need no evidence."
   (let ((gadt-memo (make-hash-table :test #'eq)))
     (flet ((gadt-p (pat)
-             (multiple-value-bind (known present) (gethash pat gadt-memo)
-               (if present
-                   known
-                   (setf (gethash pat gadt-memo) (pattern-contains-gadt-p pat env))))))
+             (pattern-contains-gadt-p pat env gadt-memo)))
       (loop :while items
             :for item := (let ((subs (funcall current-subs))
                                (first-witness nil))
