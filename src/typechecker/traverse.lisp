@@ -146,7 +146,7 @@ Leaves need no constructor; wrapper records need no callback."
 
 (define-traversal (node-lisp traverse-lisp)
   (make-node-lisp :type node-type :location source:location
-                  :var-names node-lisp-var-names :body node-lisp-body)
+                  :options node-lisp-options :var-names node-lisp-var-names :body node-lisp-body)
   :vars node-lisp-vars)
 
 (define-traversal (node-match-branch traverse-match-branch node-match-branch)

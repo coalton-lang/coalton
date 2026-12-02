@@ -252,6 +252,7 @@ The replacement is skipped inside nested binders for the same name."
                                        coalton-var)))))
         (unless (equal new-vars (node-lisp-vars node))
           (make-node-lisp
+           :options (node-lisp-options node)
            :type (node-type node)
            :vars new-vars
            :form (node-lisp-form node))))))))

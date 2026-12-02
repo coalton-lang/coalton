@@ -411,6 +411,7 @@
 
     (values
      (make-node-lisp
+      :options (node-lisp-options node)
       :location (source:location node)
       :output-types (node-lisp-output-types node)
       :vars (rename-variables-generic% (node-lisp-vars node) ctx)

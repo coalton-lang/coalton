@@ -99,6 +99,7 @@
    #:node-dynamic-let-subexpr           ; ACCESSOR
    #:node-lisp                          ; STRUCT
    #:make-node-lisp                     ; CONSTRUCTOR
+   #:node-lisp-options                  ; ACCESSOR
    #:node-lisp-output-types             ; ACCESSOR
    #:node-lisp-vars                     ; ACCESSOR
    #:node-lisp-var-names                ; ACCESSOR
@@ -367,7 +368,7 @@ Rebound to NIL parsing an anonymous FN.")
 ;;;;
 ;;;; node-rec := "(" "rec" identifier "(" (node-let-binding | node-let-declare)+ ")" body ")"
 ;;;;
-;;;; node-lisp := "(" "lisp" type "(" lisp-variable* ")" lisp-form+ ")"
+;;;; node-lisp := "(" "lisp" options? type "(" lisp-variable* ")" lisp-form+ ")"
 ;;;;
 ;;;; lisp-variable := variable | "(" identifier variable ")"
 ;;;;
@@ -598,6 +599,7 @@ Rebound to NIL parsing an anonymous FN.")
 (defstruct (node-lisp
             (:include node)
             (:copier nil))
+  (options nil :type list :read-only t)
   (output-types (util:required 'output-types) :type (or null ty-list)  :read-only t)
   (vars      (util:required 'vars)      :type node-variable-list :read-only t)
   (var-names (util:required 'var-names) :type util:symbol-list   :read-only t)
@@ -1221,6 +1223,27 @@ after variable renaming and before type inference."
      :keyword-rands keyword-rands
      :location (form-location source form))))
 
+(defparameter *lisp-option-keys* '())
+
+(defun parse-lisp-options (form source)
+  (unless (cst:proper-list-p form)
+    (parse-error "Malformed lisp options" (note source form "expected a proper property list")))
+  (loop :with seen := nil
+        :for rest := form :then (cst:nthrest 2 rest)
+        :while (cst:consp rest)
+        :for key-form := (cst:first rest)
+        :for key := (cst:raw key-form)
+        :do (unless (keywordp key)
+              (parse-error "Malformed lisp options" (note source key-form "expected an option keyword")))
+            (unless (cst:consp (cst:rest rest))
+              (parse-error "Malformed lisp options" (note source key-form "missing option value")))
+            (unless (member key *lisp-option-keys*)
+              (parse-error "Unknown lisp option" (note source key-form "unsupported option")))
+            (when (member key seen)
+              (parse-error "Duplicate lisp option" (note source key-form "option already specified")))
+            (push key seen)
+        :collect key :collect (cst:raw (cst:second rest))))
+
 (defun parse-expression (form source)
   (declare (type cst:cst form)
            (values node &optional))
@@ -1614,18 +1637,21 @@ after variable renaming and before type inference."
 
     ((and (cst:atom (cst:first form))
           (eq 'coalton:lisp (cst:raw (cst:first form))))
-     (let ((args (cst:rest form)))
-
-       ;; (lisp)
+     (let* ((args (cst:rest form))
+            (head (cst:first form))
+            (options (when (and (cst:consp args)
+                                (let ((first (cst:first args)))
+                                  (or (cst:null first)
+                                      (and (cst:consp first) (keywordp (cst:raw (cst:first first)))))))
+                       (setf head (cst:first args)
+                             args (cst:rest args))
+                       (parse-lisp-options head source))))
        (unless (cst:consp args)
          (parse-error "Malformed lisp expression"
-                      (note-end source
-                                (cst:first form)
-                                "expected expression type")))
+                      (note-end source head "expected expression type")))
 
-       (let ((type-form (cst:first args)))
-         (let ((output-types (parse-lisp-return-type type-form source)))
-           ;; (lisp (-> ...))
+       (let* ((type-form (cst:first args))
+              (output-types (parse-lisp-return-type type-form source)))
          (unless (cst:consp (cst:rest args))
            (parse-error "Malformed lisp expression"
                         (note-end source type-form "expected binding list")))
@@ -1646,11 +1672,12 @@ after variable renaming and before type inference."
                          (push var vars)
                          (push var-name var-names)))
              (make-node-lisp
+              :options options
               :output-types output-types
               :vars (nreverse vars)
               :var-names (nreverse var-names)
               :body (cst:raw body-form)
-              :location (form-location source form))))))))
+              :location (form-location source form)))))))
 
     ((and (cst:atom (cst:first form))
           (eq 'coalton:match (cst:raw (cst:first form))))

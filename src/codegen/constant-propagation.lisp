@@ -363,6 +363,7 @@ Open dictionaries remain bound so moving them cannot capture shadowing variables
                        :type (node-type node)
                        :bindings let-bindings
                        :subexpr (make-node-lisp
+                                 :options (node-lisp-options node)
                                  :type (node-type node)
                                  :vars (nreverse new-lisp-vars)
                                  :form (node-lisp-form node)))))
@@ -371,11 +372,13 @@ Open dictionaries remain bound so moving them cannot capture shadowing variables
                    :type (node-type node)
                    :bindings let-bindings
                    :subexpr (make-node-lisp
+                             :options (node-lisp-options node)
                              :type (node-type node)
                              :vars (nreverse new-lisp-vars)
                              :form (node-lisp-form node))))
                  (t
                   (make-node-lisp
+                   :options (node-lisp-options node)
                    :type (node-type node)
                    :vars (nreverse new-lisp-vars)
                    :form (node-lisp-form node))))))

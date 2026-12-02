@@ -87,6 +87,7 @@
    #:node-dynamic-let-subexpr           ; ACCESSOR
    #:node-lisp                          ; STRUCT
    #:make-node-lisp                     ; CONSTRUCTOR
+   #:node-lisp-options                  ; ACCESSOR
    #:node-lisp-vars                     ; ACCESSOR
    #:node-lisp-var-names                ; ACCESSOR
    #:node-lisp-body                     ; ACCESSOR
@@ -348,6 +349,7 @@
 (defstruct (node-lisp
             (:include node)
             (:copier nil))
+  (options nil :type list :read-only t)
   (vars      (util:required 'vars)      :type node-variable-list :read-only t)
   (var-names (util:required 'var-names) :type util:symbol-list   :read-only t)
   (body      (util:required 'body)      :type t                  :read-only t))
@@ -678,6 +680,7 @@
   (declare (type tc:substitution-list subs)
            (values node-lisp))
   (make-node-lisp
+   :options (node-lisp-options node)
    :type (tc:apply-substitution subs (node-type node))
    :location (source:location node)
    :vars (tc:apply-substitution subs (node-lisp-vars node))

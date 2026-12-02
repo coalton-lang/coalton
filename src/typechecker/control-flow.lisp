@@ -282,6 +282,7 @@ FORM must be a renamed parser AST fragment."
 
            (parser:node-lisp
             (parser:make-node-lisp
+             :options (parser:node-lisp-options node)
              :output-types (parser:node-lisp-output-types node)
              :vars (parser:node-lisp-vars node)
              :var-names (parser:node-lisp-var-names node)

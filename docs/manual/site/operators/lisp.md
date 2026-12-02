@@ -11,22 +11,25 @@ weight: 190
 
 ```lisp
 ;; Single return value
-(lisp (-> ⟨type⟩) (⟨var-spec⟩...)
+(lisp ⟨options⟩? (-> ⟨type⟩) (⟨var-spec⟩...)
   ⟨lisp-form⟩+)
 
 ;; Zero return values
-(lisp (-> Void) (⟨var-spec⟩...)
+(lisp ⟨options⟩? (-> Void) (⟨var-spec⟩...)
   ⟨lisp-form⟩+)
 
 ;; Multiple return values
-(lisp (-> ⟨type-1⟩ * ⟨type-2⟩ * ...) (⟨var-spec⟩...)
+(lisp ⟨options⟩? (-> ⟨type-1⟩ * ⟨type-2⟩ * ...) (⟨var-spec⟩...)
   ⟨lisp-form⟩+)
 
 ;; ⟨var-spec⟩ := ⟨coalton-var⟩
 ;;             | (⟨lisp-var⟩ ⟨coalton-var⟩)
+;; ⟨options⟩ := (⟨keyword⟩ ⟨literal⟩ ...)
 ```
 
 ## Semantics
+
+The optional leading property list contains compiler annotations. An empty `()` is equivalent to omitting it. Unknown or repeated keys are errors.
 
 - `lisp` evaluates `⟨lisp-form⟩+` as an implicit `cl:progn` in Common Lisp with lexical bindings established by `(⟨var-spec⟩...)`.
 - Each `⟨var-spec⟩` captures a Coalton variable in scope:
