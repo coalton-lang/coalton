@@ -472,11 +472,11 @@ itself without passing through a nominal type."
      env)))
 
 (defun datatype-evidence-contract (entry env)
-  (cons (cond ((tc:type-entry-enum-repr entry) :enum)
-              ((tc:type-entry-newtype entry) (list :transparent (tc:type-entry-runtime-type entry)))
+  (cons (cond ((tc:type-entry-enum-repr entry) ':enum)
+              ((tc:type-entry-newtype entry) (list ':transparent (tc:type-entry-runtime-type entry)))
               ((consp (tc:type-entry-explicit-repr entry)) (tc:type-entry-explicit-repr entry))
-              ((tc:type-entry-exception-p entry) :exception)
-              (t :boxed))
+              ((tc:type-entry-exception-p entry) ':exception)
+              (t ':boxed))
         (loop :for name :in (tc:type-entry-constructors entry)
               :collect (list name (tc:lookup-value-type env name)))))
 
@@ -506,9 +506,17 @@ different from the one in which the declarations were compiled."
                 (b (datatype-evidence-contract new after)))
             (unless (and (same-datatype-representation-p (car a) (car b))
                          (= (length (cdr a)) (length (cdr b)))
+                         ;; Enum tags are symbols; unpacked sum tags are ordinals.
                          (loop :for (ctor old-scheme) :in (cdr a)
-                               :for next := (assoc ctor (cdr b))
-                               :always (and next (redef:types-compatible-p old-scheme (second next)))))
+                               :for position :in (cdr b)
+                               :for next := (if (eq (car a) ':enum) (assoc ctor (cdr b)) position)
+                               :always (and next (eq ctor (first next))
+                                            ;; Openings in compiled patterns refer to
+                                            ;; outer quantified variables by position.
+                                            (equalp (tc:ty-scheme-kinds old-scheme)
+                                                    (tc:ty-scheme-kinds (second next)))
+                                            (tc:qualified-ty= (tc:ty-scheme-type old-scheme)
+                                                              (tc:ty-scheme-type (second next))))))
               (redef:raise-gadt-redefinition-error name a b before))))))))
 
 (defun update-env-for-type-definition (type tyvars variances parsed-type env)

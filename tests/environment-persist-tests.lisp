@@ -77,14 +77,14 @@
                              (declare MixedTag (Tag Integer String)) (declare BothTag (Tag Integer Integer)))"))
             (signals coalton-impl/redef-detection:incompatible-gadt-redefinition
               (codegen-test-inspect invalid)))
-          (is (eq :aborted
+          (is (eq ':aborted
                   (restart-case
                       (handler-bind ((coalton-impl/redef-detection:incompatible-redefinition
                                        (lambda (c)
                                          (invoke-restart (find-restart
                                                           'coalton-impl/redef-detection:abort-redefinition c)))))
                         (codegen-test-inspect changed))
-                    (abort () :aborted))))
+                    (abort () ':aborted))))
           (is (eq old entry:*global-environment*))
           (finishes (codegen-test-inspect
                      "(declare still-same (Tag String String)) (define still-same Same)"))
@@ -104,6 +104,16 @@
                          "(declare now-unrelated (Tag String Integer)) (define now-unrelated Same)"))))))
       (codegen-test-inspect "(define-type (Boxed :a) (declare Pack (:x -> Boxed :x)))")
       (unless (coalton-impl/settings:coalton-release-p)
+        (codegen-test-inspect
+         "(define-type (Signal :a) (declare Raised (IFix -> Signal Boolean)) (declare Cleared (Signal Boolean)))
+          (define-type Packed (declare Packed-A (forall (:a :b) (:a * :b -> Packed))))")
+        (finishes (codegen-test-inspect
+                   "(define-type Packed (declare Packed-A (forall (:x :y) (:x * :y -> Packed))))"))
+        (dolist (changed
+                  '("(define-type (Signal :a) (declare Cleared (Signal Boolean)) (declare Raised (IFix -> Signal Boolean)))"
+                    "(define-type Packed (declare Packed-A (forall (:b :a) (:a * :b -> Packed))))"))
+          (signals coalton-impl/redef-detection:incompatible-gadt-redefinition
+            (codegen-test-inspect changed)))
         (signals coalton-impl/redef-detection:incompatible-gadt-redefinition
           (codegen-test-inspect
            "(repr :transparent) (define-type (Boxed :a) (declare Pack (:x -> Boxed :x)))"))
