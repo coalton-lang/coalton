@@ -199,7 +199,7 @@ For a complex number `z = (complex x y)`, the following identities hold:
 
            (True
             (coalton++:unsafe
-              (lisp (:clonable t) (-> ,coalton-type) (x)
+              (lisp (:clonable t :flushable t) (-> ,coalton-type) (x)
                 (#+(not ccl) cl:progn
                    #+ccl ff:with-float-traps-masked #+ccl cl:t
                    (cl:sin x)))))))
@@ -214,7 +214,7 @@ For a complex number `z = (complex x y)`, the following identities hold:
 
            (True
             (coalton++:unsafe
-              (lisp (:clonable t) (-> ,coalton-type) (x)
+              (lisp (:clonable t :flushable t) (-> ,coalton-type) (x)
                 (#+(not ccl) cl:progn
                    #+ccl ff:with-float-traps-masked #+ccl cl:t
                    (cl:cos x)))))))
@@ -228,7 +228,7 @@ For a complex number `z = (complex x y)`, the following identities hold:
             nan)
 
            (True
-            (lisp (:clonable t) (-> ,coalton-type) (x)
+            (lisp (:clonable t :flushable t) (-> ,coalton-type) (x)
               (#+(not ccl) cl:progn
                  #+ccl ff:with-float-traps-masked #+ccl cl:t
                  (cl:tan x))))))
@@ -244,7 +244,7 @@ For a complex number `z = (complex x y)`, the following identities hold:
            (True
             (if (or (nan? x) (> x 1) (< x -1))
                 nan
-                (lisp (:clonable t) (-> ,coalton-type) (x)
+                (lisp (:clonable t :flushable t) (-> ,coalton-type) (x)
                   (#+(not ccl) cl:progn
                      #+ccl ff:with-float-traps-masked #+ccl cl:t
                      (cl:asin x)))))))
@@ -253,7 +253,7 @@ For a complex number `z = (complex x y)`, the following identities hold:
        (define (acos x)
          (if (or (nan? x) (> x 1) (< x -1))
              nan
-             (lisp (:clonable t) (-> ,coalton-type) (x)
+             (lisp (:clonable t :flushable t) (-> ,coalton-type) (x)
                (#+(not ccl) cl:progn
                   #+ccl ff:with-float-traps-masked #+ccl cl:t
                   (cl:acos x)))))
@@ -268,20 +268,20 @@ For a complex number `z = (complex x y)`, the following identities hold:
 
            (True
             (coalton++:unsafe
-              (lisp (:clonable t) (-> ,coalton-type) (x)
+              (lisp (:clonable t :flushable t) (-> ,coalton-type) (x)
                 (#+(not ccl) cl:progn
                    #+ccl ff:with-float-traps-masked #+ccl cl:t
                    (cl:atan x)))))))
        (define pi
          (coalton++:unsafe
-           (lisp (:clonable t) (-> ,coalton-type) ()
+           (lisp (:clonable t :flushable t) (-> ,coalton-type) ()
              (cl:coerce cl:pi ',underlying-type)))))
 
      (define-instance (Polar ,coalton-type)
        (inline)
        (define (phase x)
          (coalton++:unsafe
-           (lisp (:clonable t) (-> ,coalton-type) (x)
+           (lisp (:clonable t :flushable t) (-> ,coalton-type) (x)
              (#+(not ccl) cl:progn
                 #+ccl ff:with-float-traps-masked #+ccl cl:t
                 (cl:phase x)))))
@@ -309,7 +309,7 @@ For a complex number `z = (complex x y)`, the following identities hold:
 
            (True
             (coalton++:unsafe
-              (lisp (:clonable t) (-> ,coalton-type) (x y)
+              (lisp (:clonable t :flushable t) (-> ,coalton-type) (x y)
                 (#+(not ccl) cl:progn
                    #+ccl ff:with-float-traps-masked #+ccl cl:t
                    (cl:expt x y)))))))
@@ -327,7 +327,7 @@ For a complex number `z = (complex x y)`, the following identities hold:
 
            (True
             (coalton++:unsafe
-              (lisp (:clonable t) (-> ,coalton-type) (x)
+              (lisp (:clonable t :flushable t) (-> ,coalton-type) (x)
                 (#+(not ccl) cl:progn
                    #+ccl ff:with-float-traps-masked #+ccl cl:t
                    (cl:let ((res (cl:exp x)))
@@ -346,7 +346,7 @@ For a complex number `z = (complex x y)`, the following identities hold:
               (True nan)))
            ((and (> b 0) (> x 0))
             (coalton++:unsafe
-              (lisp (:clonable t) (-> ,coalton-type) (b x)
+              (lisp (:clonable t :flushable t) (-> ,coalton-type) (b x)
                 (#+(not ccl) cl:progn
                    #+ccl ff:with-float-traps-masked #+ccl cl:t
                    (cl:log x b)))))
@@ -358,13 +358,13 @@ For a complex number `z = (complex x y)`, the following identities hold:
            ((nan? x) nan)
            ((> x 0)
             (coalton++:unsafe
-              (lisp (:clonable t) (-> ,coalton-type) (x)
+              (lisp (:clonable t :flushable t) (-> ,coalton-type) (x)
                 (cl:log x))))
            ((< x 0) nan)
            (True negative-infinity)))
         (define ee
          (coalton++:unsafe
-           (lisp (:clonable t) (-> ,coalton-type) ()
+           (lisp (:clonable t :flushable t) (-> ,coalton-type) ()
              (cl:exp (cl:coerce 1 ',underlying-type))))))
 
      (define-instance (Radical ,coalton-type)
@@ -373,7 +373,7 @@ For a complex number `z = (complex x y)`, the following identities hold:
          (if (or (nan? x) (< x 0))
              nan
              (coalton++:unsafe
-               (lisp (:clonable t) (-> ,coalton-type) (x)
+               (lisp (:clonable t :flushable t) (-> ,coalton-type) (x)
                  (#+(not ccl) cl:progn
                     #+ccl ff:with-float-traps-masked #+ccl cl:t
                     (cl:sqrt x))))))

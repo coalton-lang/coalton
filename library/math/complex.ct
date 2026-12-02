@@ -198,7 +198,8 @@ blackboard-bold 𝕚.)"
 (cl:defmacro %define-native-complex-instances (type repr cl:&key (division cl:t))
 
   (cl:let
-      ((options (coalton/math/arith::%exact-real-options type))
+      ((options (coalton/math/arith::%native-real-options type))
+       (float-division (cl:and (cl:member type '(F32 F64)) cl:t))
        (conj (coalton-impl/util:mksym cl:t type "-COMPLEX-CONJUGATE"))
        (equal (coalton-impl/util:mksym cl:t type "-COMPLEX-EQUAL"))
        (plus (coalton-impl/util:mksym cl:t type "-COMPLEX-PLUS"))
@@ -291,7 +292,7 @@ blackboard-bold 𝕚.)"
               (inline)
               (declare ,divide (Complex ,type * Complex ,type -> Complex ,type))
               (define (,divide a b)
-                (lisp (:clonable t) (-> (Complex ,type)) (a b)
+                (lisp (:clonable t :flushable ,float-division) (-> (Complex ,type)) (a b)
                   (cl:declare (cl:type (cl:complex ,repr) a b))
                   (cl:/ a b)))
 
@@ -299,7 +300,7 @@ blackboard-bold 𝕚.)"
               (inline)
               (declare ,recip (Complex ,type -> Complex ,type))
               (define (,recip a)
-                (lisp (:clonable t) (-> (Complex ,type)) (a)
+                (lisp (:clonable t :flushable ,float-division) (-> (Complex ,type)) (a)
                   (cl:declare (cl:type (cl:complex ,repr) a))
                   (cl:/ a)))))))))
 

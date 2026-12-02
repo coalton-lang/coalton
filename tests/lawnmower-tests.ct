@@ -1,5 +1,30 @@
 (in-package #:coalton-tests)
 
+(deftest discard-primitive-floating-point-results ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(declare discarded (F32 * F64 -> F64))
+      (define (discarded x y)
+        (let _sum = (+ x x))
+        (let _product = (* y y))
+        y)
+      (declare used (F64 -> F64))
+      (define (used y) (* y y))
+      (declare discarded-conversion (F64 -> Void))
+      (define (discarded-conversion x)
+        (let _int = (coalton/math:floor x))
+        (values))")
+    (is (not (codegen-test-tree-contains-p
+              (codegen-test-generated-lisp "DISCARDED")
+              (lambda (form) (and (consp form) (member (car form) '(+ *)))))))
+    (is (= most-positive-double-float
+           (funcall (intern "DISCARDED") most-positive-single-float most-positive-double-float)))
+    (is (= 6.25d0 (funcall (intern "USED") 2.5d0)))
+    ;; The host's handling of nonfinite inputs depends on its FP modes.
+    (is (codegen-test-tree-contains-p
+         (codegen-test-generated-lisp "DISCARDED-CONVERSION")
+         (lambda (form) (and (consp form) (eq (car form) 'floor)))))))
+
 (deftest discard-total-library-primitives ()
   (with-codegen-test-environment
     (codegen-test-event-recorder)
