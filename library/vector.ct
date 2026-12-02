@@ -73,7 +73,7 @@
   (declare with-capacity (UFix -> Vector :a))
   (define (with-capacity n)
     "Create a new vector with `n` elements preallocated."
-    (lisp (-> (Vector :a)) (n)
+    (lisp (:clonable t) (-> (Vector :a)) (n)
       (cl:make-array n :fill-pointer 0 :adjustable cl:t :element-type cl:t)))
 
   (inline)
@@ -82,7 +82,7 @@
     "Create a new vector with `n` elements equal to `x`."
     ;; Keep the fill pointer so that PUSH! and the other in-place
     ;; operations behave as before.
-    (lisp (-> (Vector :a)) (n x)
+    (lisp (:clonable t) (-> (Vector :a)) (n x)
       (cl:make-array n
                      :adjustable cl:t
                      :fill-pointer n
@@ -99,7 +99,7 @@
   (declare length (Vector :a -> UFix))
   (define (length v)
     "Returns the length of `v`."
-    (lisp (-> UFix) (v)
+    (lisp (:clonable t :flushable t) (-> UFix) (v)
       (cl:length v)))
 
   (inline)
@@ -111,7 +111,7 @@
 length of `v` are ignored."
     (let ((real-end (min (length v) (max start end)))
           (real-start (min real-end (min start end))))
-      (lisp (-> (Vector :a)) (real-start real-end v)
+      (lisp (:clonable t :flushable t) (-> (Vector :a)) (real-start real-end v)
         (cl:let* ((n (cl:- real-end real-start))
                   (result (cl:make-array n :adjustable cl:t :fill-pointer n)))
           (cl:replace result v :start2 real-start)))))
@@ -120,7 +120,7 @@ length of `v` are ignored."
   (declare capacity (Vector :a -> UFix))
   (define (capacity v)
     "Returns the number of elements that `v` can store without resizing."
-    (lisp (-> UFix) (v)
+    (lisp (:clonable t :flushable t) (-> UFix) (v)
       (cl:array-dimension v 0)))
 
   (inline)
@@ -139,7 +139,7 @@ length of `v` are ignored."
   (declare copy (Vector :a -> Vector :a))
   (define (copy v)
     "Return a new vector containing the same elements as `v`."
-    (lisp (-> (Vector :a)) (v)
+    (lisp (:clonable t :flushable t) (-> (Vector :a)) (v)
       ;; We use COPY-ARRAY and not COPY-SEQ to get identical
       ;; adjustable properties.
       (alexandria:copy-array v)))
@@ -149,7 +149,7 @@ length of `v` are ignored."
     "Set the capacity of `v` to `new-capacity`. Setting the capacity to lower then the length will remove elements from the end."
     (let shrinking = (< new-capacity (length v)))
     (progn
-      (lisp (-> :any) (v shrinking new-capacity)
+      (lisp (:clonable t) (-> :any) (v shrinking new-capacity)
         ;; If the array is getting larger then don't change the
         ;; fill pointer
         (cl:adjust-array v new-capacity :fill-pointer shrinking))
@@ -165,7 +165,7 @@ length of `v` are ignored."
     (let ((real-end (min (length v) (max start end)))
           (real-start (min real-end (min start end)))
           (new-size (- (length v) (- real-end real-start))))
-      (lisp (-> (Vector :a)) (real-start real-end v)
+      (lisp (:clonable t) (-> (Vector :a)) (real-start real-end v)
         (cl:replace v v :start1 real-start :start2 real-end))
       (set-capacity! new-size v)))
 
@@ -179,7 +179,7 @@ length of `v` are ignored."
   (declare push! (:a * Vector :a -> UFix))
   (define (push! item v)
     "Append `item` to `v` and resize `v` if necessary, returning the index of the new item."
-    (lisp (-> UFix) (item v)
+    (lisp (:clonable t) (-> UFix) (item v)
       (cl:vector-push-extend item v)))
 
   (inline)
@@ -194,7 +194,7 @@ length of `v` are ignored."
   (declare pop-unsafe! (Vector :a -> :a))
   (define (pop-unsafe! v)
     "Remove and return the last item of `v` without checking if the vector is empty."
-    (lisp (-> :a) (v)
+    (lisp (:clonable t) (-> :a) (v)
       (cl:vector-pop v)))
 
   (inline)
@@ -253,7 +253,7 @@ length of `v` are ignored."
     (let ((test (fn (elem)
                   (== elem e))))
 
-      (lisp (-> (Optional UFix)) (v test)
+      (lisp (:clonable t) (-> (Optional UFix)) (v test)
         (cl:let ((pos (cl:position-if
                        (cl:lambda (x)
                          (cl:eq cl:t (call-coalton-function test x)))
@@ -266,7 +266,7 @@ length of `v` are ignored."
   (define (append v1 v2)
     "Create a new vector containing the elements of `v1` followed by the elements of `v2`."
     ;; APPEND must return a fresh, growable vector.
-    (lisp (-> (Vector :a)) (v1 v2)
+    (lisp (:clonable t) (-> (Vector :a)) (v1 v2)
       (cl:let* ((n1 (cl:length v1))
                 (n2 (cl:length v2))
                 (n (cl:+ n1 n2))
@@ -282,7 +282,7 @@ length of `v` are ignored."
   (declare reverse! (Vector :a -> Vector :a))
   (define (reverse! v)
     "Returns a vector with the elements of vector `v` in reverse order.  The original vector may be destroyed to produce the result."
-    (lisp (-> (Vector :a)) (v)
+    (lisp (:clonable t) (-> (Vector :a)) (v)
       (cl:nreverse v)))
 
   (declare reverse (Vector :a -> Vector :a))
@@ -316,7 +316,7 @@ length of `v` are ignored."
   (define (sort-by! f v)
     "Sort a vector in-place with predicate function `f`."
     (progn
-      (lisp (-> :any) (v f)
+      (lisp (:clonable t) (-> :any) (v f)
         (cl:sort
          v
          (cl:lambda (a b)
@@ -393,14 +393,14 @@ length of `v` are ignored."
 
   (define-instance (Foldable Vector)
     (define (fold f init vec)
-      (lisp (-> :a) (f init vec)
+      (lisp (:clonable t) (-> :a) (f init vec)
         (cl:reduce
          (cl:lambda (b a)
            (call-coalton-function f b a))
          vec
          :initial-value init)))
     (define (foldr f init vec)
-      (lisp (-> :a) (f init vec)
+      (lisp (:clonable t) (-> :a) (f init vec)
         (cl:reduce
          (cl:lambda (a b)
            (call-coalton-function f a b))

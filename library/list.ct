@@ -135,7 +135,7 @@
   (declare init (List :a -> List :a))
   (define (init l)
     "Returns every element except the last in a list."
-    (lisp (-> (List :a)) (l)
+    (lisp (:clonable t :flushable t) (-> (List :a)) (l)
       (cl:butlast l)))
 
   (inline)
@@ -194,7 +194,7 @@
   (declare %reverse! (List :a -> List :a))
   (define (%reverse! xs)
     "A mutating reverse operation. After (%reverse! LST), LST must not be referenced; the original list, and all its sublists, should be treated as consumed by this operation. Callers should use the return value and only the return value."
-    (lisp (-> (List :a)) (xs)
+    (lisp (:clonable t) (-> (List :a)) (xs)
       (cl:nreverse xs)))
 
   (declare drop (UFix * List :a -> List :a))
@@ -544,7 +544,7 @@
   (declare sortBy ((:a * :a -> Ordering) * (List :a) -> (List :a)))
   (define (sortBy cmp xs)
     "Sort `xs` by a custom comparison function `cmp`."
-    (lisp (-> (List :a)) (cmp xs)
+    (lisp (:clonable t) (-> (List :a)) (cmp xs)
       (cl:sort (cl:copy-list xs)
                (cl:lambda (a b)
                  (cl:eq 'coalton/classes::ordering/lt (call-coalton-function cmp a b))))))
@@ -821,7 +821,7 @@ This function is equivalent to all size-`n` elements of `(combs l)`."
     (define (iter:collect! iter)
       ;; Dropping into lisp is necessary because building a list from
       ;; front to back requires mutability.
-      (lisp (-> (List :elt)) (iter)
+      (lisp (:clonable t) (-> (List :elt)) (iter)
         (cl:loop
            :with top := cl:nil
            :with current := cl:nil

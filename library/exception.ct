@@ -89,14 +89,14 @@ Catch these with `(the T e)` branches of `catch` or `handle`. Because they are n
   (declare message (Exception :e => :e -> String))
   (define (message e)
     "The message of exception `e`, as Lisp reports it."
-    (lisp (-> String) (e)
+    (lisp (:clonable t) (-> String) (e)
       (cl:princ-to-string e)))
 
   (declare cast (forall (:a :b) ((Exception :a) (Exception :b) => :a -> (Optional :b))))
   (define (cast e)
     "Exception `e` as an exception of type `:b`, if it is one. For example, an `ArithmeticError` that is a division by zero can be cast to a `DivisionByZero`."
     (let lisp-type = (types:runtime-repr (the (types:Proxy :b) types:Proxy)))
-    (lisp (-> (Optional :b)) (e lisp-type)
+    (lisp (:clonable t) (-> (Optional :b)) (e lisp-type)
       (cl:if (cl:typep e lisp-type)
              (Some e)
              None))))

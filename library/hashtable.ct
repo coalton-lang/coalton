@@ -51,7 +51,7 @@
   (declare with-capacity (Hash :key => Integer -> HashTable :key :value))
   (define (with-capacity capacity)
     "Create a new empty hashtable with a given capacity"
-    (lisp (-> (HashTable :key :value)) (capacity (eq-fn key-eq) (hash-fn hash))
+    (lisp (:clonable t) (-> (HashTable :key :value)) (capacity (eq-fn key-eq) (hash-fn hash))
       (cl:flet ((coalton-hashtable-test (a b)
                   (call-coalton-function eq-fn a b))
                 (coalton-hashtable-hash (key)
@@ -70,7 +70,7 @@
   (declare get (Hash :key => HashTable :key :value * :key -> Optional :value))
   (define (get table key)
     "Lookup KEY in TABLE"
-    (lisp (-> (Optional :a)) (key table)
+    (lisp (:clonable t) (-> (Optional :a)) (key table)
       (cl:multiple-value-bind (elem exists?)
           (shim:custom-hash-table-get table key)
         (cl:if exists?
@@ -81,7 +81,7 @@
   (define (set! table key value)
     "Set KEY to VALUE in TABLE"
     (progn
-      (lisp (-> :any) (table key value)
+      (lisp (:clonable t) (-> :any) (table key value)
         (shim:custom-hash-table-set table key value))
       (values)))
 
@@ -89,23 +89,23 @@
   (define (remove! table key)
     "Remove the entry at KEY from TABLE"
     (progn
-      (lisp (-> :any) (table key)
+      (lisp (:clonable t) (-> :any) (table key)
         (shim:custom-hash-table-remove table key))
       (values)))
 
   (declare count (HashTable :key :value -> Integer))
   (define (count table)
     "Returns the number of entries in TABLE"
-    (lisp (-> Integer) (table)
+    (lisp (:clonable t :flushable t) (-> Integer) (table)
       (shim:custom-hash-table-count table)))
 
   (declare entries (HashTable :key :value -> iter:Iterator (Tuple :key :value)))
   (define (entries table)
     "Returns the key-values pairs as a list."
-    (let lisp-iter = (lisp (-> :a) (table) (shim:custom-hash-table-iter table)))
+    (let lisp-iter = (lisp (:clonable t) (-> :a) (table) (shim:custom-hash-table-iter table)))
     (iter:new
      (fn ()
-       (lisp (-> (Optional (Tuple :key :value))) (lisp-iter)
+       (lisp (:clonable t) (-> (Optional (Tuple :key :value))) (lisp-iter)
          (cl:multiple-value-bind (presentp key value)
              (cl:funcall lisp-iter)
            (cl:if presentp
@@ -115,10 +115,10 @@
   (declare keys (HashTable :key :value -> iter:Iterator :key))
   (define (keys table)
     "Returns the keys in TABLE as a list"
-    (let lisp-iter = (lisp (-> :a) (table) (shim:custom-hash-table-iter table)))
+    (let lisp-iter = (lisp (:clonable t) (-> :a) (table) (shim:custom-hash-table-iter table)))
     (iter:new
      (fn ()
-       (lisp (-> (Optional :key)) (lisp-iter)
+       (lisp (:clonable t) (-> (Optional :key)) (lisp-iter)
          (cl:multiple-value-bind (presentp key value)
              (cl:funcall lisp-iter)
            (cl:declare (cl:ignore value))
@@ -129,10 +129,10 @@
   (declare values-iter (HashTable :key :value -> iter:Iterator :value))
   (define (values-iter table)
     "Returns the values in TABLE as a list"
-    (let lisp-iter = (lisp (-> :a) (table) (shim:custom-hash-table-iter table)))
+    (let lisp-iter = (lisp (:clonable t) (-> :a) (table) (shim:custom-hash-table-iter table)))
     (iter:new
      (fn ()
-       (lisp (-> (Optional :value)) (lisp-iter)
+       (lisp (:clonable t) (-> (Optional :value)) (lisp-iter)
          (cl:multiple-value-bind (presentp key value)
              (cl:funcall lisp-iter)
            (cl:declare (cl:ignore key))

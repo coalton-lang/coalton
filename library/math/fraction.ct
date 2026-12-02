@@ -27,7 +27,7 @@
   (inline)
   (declare mkFraction (Integer * Integer -> Fraction))
   (define (mkFraction a b)
-    (lisp (-> Fraction) (a b)
+    (lisp (:clonable t) (-> Fraction) (a b)
       (cl:/ a b)))
 
   (inline)
@@ -35,7 +35,7 @@
   (define (numerator q)
     "The numerator of a fraction."
     (coalton++:unsafe
-      (lisp (-> Integer) (q)
+      (lisp (:clonable t :flushable t) (-> Integer) (q)
         (cl:numerator q))))
 
   (inline)
@@ -43,21 +43,21 @@
   (define (denominator q)
     "The denominator of a fraction."
     (coalton++:unsafe
-      (lisp (-> Integer) (q)
+      (lisp (:clonable t :flushable t) (-> Integer) (q)
         (cl:denominator q))))
 
   (define-instance (Eq Fraction)
     (inline)
     (define (== a b)
       (coalton++:unsafe
-        (lisp (-> Boolean) (a b)
+        (lisp (:clonable t :flushable t) (-> Boolean) (a b)
           (cl:= a b)))))
 
   (define-instance (Ord Fraction)
     (inline)
     (define (<=> a b)
       (coalton++:unsafe
-        (lisp (-> Ordering) (a b)
+        (lisp (:clonable t :flushable t) (-> Ordering) (a b)
           (cl:cond
             ((cl:< a b)
              LT)
@@ -70,31 +70,31 @@
     (inline)
     (define (+ p q)
       (coalton++:unsafe
-        (lisp (-> Fraction) (p q)
+        (lisp (:clonable t :flushable t) (-> Fraction) (p q)
           (cl:+ p q))))
     (inline)
     (define (- p q)
       (coalton++:unsafe
-        (lisp (-> Fraction) (p q)
+        (lisp (:clonable t :flushable t) (-> Fraction) (p q)
           (cl:- p q))))
     (inline)
     (define (* p q)
       (coalton++:unsafe
-        (lisp (-> Fraction) (p q)
+        (lisp (:clonable t :flushable t) (-> Fraction) (p q)
           (cl:* p q))))
     (inline)
     (define (fromInt z)
       (coalton++:unsafe
-        (lisp (-> Fraction) (z) z))))
+        (lisp (:clonable t :flushable t) (-> Fraction) (z) z))))
 
   (define-instance (Reciprocable Fraction)
     (inline)
     (define (/ a b)
-      (lisp (-> Fraction) (a b)
+      (lisp (:clonable t) (-> Fraction) (a b)
         (cl:/ a b)))
     (inline)
     (define (reciprocal q)
-      (lisp (-> Fraction) (q)
+      (lisp (:clonable t) (-> Fraction) (q)
         (cl:/ q))))
 
   (define-instance (Dividable Integer Fraction)
@@ -110,7 +110,7 @@
          (inline)
          (define (into i)
            (coalton++:unsafe
-             (lisp (-> Fraction) (i)
+             (lisp (:clonable t :flushable t) (-> Fraction) (i)
                i)))))))
 
 (define-into-integer-fraction Integer)

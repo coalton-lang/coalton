@@ -107,7 +107,7 @@
 As with `catch`, the exception's type is tested where it is thrown, and the
 computation that threw it is unwound before `try` returns."
     (let exception-type = (types:runtime-repr (the (types:Proxy :err) types:Proxy)))
-    (lisp (-> (Result :err :a)) (thunk exception-type)
+    (lisp (:clonable t) (-> (Result :err :a)) (thunk exception-type)
       (cl:block try
         (cl:handler-bind
             ((cl:serious-condition

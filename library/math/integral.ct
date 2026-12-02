@@ -190,24 +190,24 @@ are floored and truncated division, respectively."
      (define-instance (Remainder ,type)
        (inline)
        (define (quot a n)
-         (fromInt (lisp (-> Integer) (a n) (cl:truncate a n))))
+         (fromInt (lisp (:clonable t) (-> Integer) (a n) (cl:truncate a n))))
        (inline)
        (define (rem a n)
-         (lisp (-> ,type) (a n) (cl:rem a n)))
+         (lisp (:clonable t) (-> ,type) (a n) (cl:rem a n)))
        (inline)
        (define (quotRem a n)
-         (let (values q r) = (lisp (-> Integer * ,type) (a n)
+         (let (values q r) = (lisp (:clonable t) (-> Integer * ,type) (a n)
                                (cl:truncate a n)))
          (values (fromInt q) r))
        (inline)
        (define (div a n)
-         (fromInt (lisp (-> Integer) (a n) (cl:floor a n))))
+         (fromInt (lisp (:clonable t) (-> Integer) (a n) (cl:floor a n))))
        (inline)
        (define (mod a n)
-         (lisp (-> ,type) (a n) (cl:mod a n)))
+         (lisp (:clonable t) (-> ,type) (a n) (cl:mod a n)))
        (inline)
        (define (divMod a n)
-         (let (values d m) = (lisp (-> Integer * ,type) (a n)
+         (let (values d m) = (lisp (:clonable t) (-> Integer * ,type) (a n)
                                (cl:floor a n)))
          (values (fromInt d) m)))))
 
@@ -235,7 +235,7 @@ are floored and truncated division, respectively."
          (declare ,lsh-ufix (,type * UFix -> ,type))
          (define (,lsh-ufix x n)
            (coalton++:unsafe
-             (lisp (-> ,type) (x n)
+             (lisp (:clonable cl:t :flushable ,(cl:not (cl:null width))) (-> ,type) (x n)
                ,(cl:cond
                   ((cl:null width)
                    `(cl:ash x n))
@@ -260,7 +260,7 @@ are floored and truncated division, respectively."
          (declare ,rsh-ufix (,type * UFix -> ,type))
          (define (,rsh-ufix x n)
            (coalton++:unsafe
-             (lisp (-> ,type) (x n)
+             (lisp (:clonable t :flushable t) (-> ,type) (x n)
                ,(cl:cond
                   ((cl:null width)
                    `(cl:ash x (cl:- n)))
@@ -296,25 +296,26 @@ are floored and truncated division, respectively."
                 (if (< power 0)
                     (error "Can't exponentiate with a negative exponent.")
                     (coalton++:unsafe
-                      (lisp (-> ,type) (base power) (cl:expt base power))))))
+                      (lisp (:clonable t) (-> ,type) (base power) (cl:expt base power))))))
             (cl:t
              `(define (,^ base power)
                 (coalton++:unsafe
-                  (lisp (-> ,type) (base power) (cl:expt base power))))))
+                  (lisp (:clonable t) (-> ,type) (base power) (cl:expt base power))))))
 
          (specialize ^^ ,^^ (,type * ,type -> ,type))
          (inline)
          (declare ,^^ (,type * ,type -> ,type))
          (define (,^^ base power)
            (coalton++:unsafe
-             (lisp (-> ,type) (base power) (cl:expt base power))))
+             (lisp (:clonable t) (-> ,type) (base power) (cl:expt base power))))
 
          (specialize gcd ,gcd (,type * ,type -> ,type))
          (inline)
          (declare ,gcd (,type * ,type -> ,type))
          (define (,gcd a b)
+           ;; GCD(minBound, 0) need not fit a bounded signed return type.
            (coalton++:unsafe
-             (lisp (-> ,type) (a b) (cl:gcd a b))))
+             (lisp (:clonable cl:t :flushable ,(cl:not (cl:and signed width))) (-> ,type) (a b) (cl:gcd a b))))
 
          (specialize lcm ,lcm (,type * ,type -> ,type))
          (inline)
@@ -322,7 +323,7 @@ are floored and truncated division, respectively."
          (define (,lcm a b)
            ;; Allow Coalton to handle fixnum overflow
            (fromInt (coalton++:unsafe
-                      (lisp (-> Integer) (a b) (cl:lcm a b)))))
+                      (lisp (:clonable t :flushable t) (-> Integer) (a b) (cl:lcm a b)))))
 
          (specialize isqrt ,isqrt (,type -> ,type))
          (inline)
@@ -333,11 +334,11 @@ are floored and truncated division, respectively."
                 (if (< a 0)
                     (error "Can't take ISQRT of a negative number.")
                     (coalton++:unsafe
-                      (lisp (-> ,type) (a) (cl:isqrt a))))))
+                      (lisp (:clonable t :flushable t) (-> ,type) (a) (cl:isqrt a))))))
             (cl:t
              `(define (,isqrt a)
                 (coalton++:unsafe
-                  (lisp (-> ,type) (a) (cl:isqrt a))))))))))
+                  (lisp (:clonable t :flushable t) (-> ,type) (a) (cl:isqrt a))))))))))
 
 (%define-integral-native Integer cl:t)
 (%define-integral-native I8 cl:t 8)
@@ -367,14 +368,14 @@ are floored and truncated division, respectively."
          (if (< power 0)
              (error "Can't exponentiate with a negative exponent.")
              (coalton++:unsafe
-               (lisp (-> ,type) (base power) (cl:expt base power)))))
+               (lisp (:clonable t) (-> ,type) (base power) (cl:expt base power)))))
 
        (specialize ^^ ,^^ (,type * Integer -> ,type))
        (inline)
        (declare ,^^ (,type * Integer -> ,type))
        (define (,^^ base power)
          (coalton++:unsafe
-           (lisp (-> ,type) (base power) (cl:expt base power)))))))
+           (lisp (:clonable t) (-> ,type) (base power) (cl:expt base power)))))))
 
 (%define-native-expt Fraction)
 (%define-native-expt F32)

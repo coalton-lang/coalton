@@ -127,17 +127,17 @@ trailing slash.")
 
   (define-instance (Into String Pathname)
     (define (into s)
-      (lisp (-> Pathname) (s)
+      (lisp (:clonable t) (-> Pathname) (s)
         (cl:pathname s))))
 
   (define-instance (Into Pathname String)
     (define (into p)
-      (lisp (-> String) (p)
+      (lisp (:clonable t) (-> String) (p)
         (cl:namestring p))))
 
   (define-instance (Eq Pathname)
     (define (== a b)
-      (lisp (-> Boolean) (a b)
+      (lisp (:clonable t :flushable t) (-> Boolean) (a b)
         (cl:equalp a b))))
 
   (define-instance (Ord Pathname)
@@ -184,21 +184,21 @@ for its effect. The result holds `Unit` rather than the value of FORM."
   (define (directory-pathname? path)
     "Returns True if a pathname has no file component."
     (let p = (the Pathname (into path)))
-    (lisp (-> Boolean) (p)
+    (lisp (:clonable t :flushable t) (-> Boolean) (p)
       (to-boolean (uiop:directory-pathname-p p))))
 
   (declare file-pathname? ((Into :a Pathname) => :a -> Boolean))
   (define (file-pathname? path)
     "Returns True if a pathname has a file component."
     (let p = (the Pathname (into path)))
-    (lisp (-> Boolean) (p)
+    (lisp (:clonable t :flushable t) (-> Boolean) (p)
       (to-boolean (uiop:file-pathname-p p))))
 
   (declare exists? ((Into :a Pathname) => :a -> (Result FileError Boolean)))
   (define (exists? path)
     "Returns whether a file or directory exists."
     (let p = (the Pathname (into path)))
-    (lisp (-> (Result FileError Boolean)) (p)
+    (lisp (:clonable t) (-> (Result FileError Boolean)) (p)
       (%handle-file-function (to-boolean (cl:probe-file p)))))
 
   (declare %if-directory-path ((Into :a Pathname)
@@ -218,7 +218,7 @@ for its effect. The result holds `Unit` rather than the value of FORM."
     "Returns True if a pathname names a directory that exists."
     (%if-directory-path
      (fn (p)
-       (lisp (-> (Result FileError Boolean)) (p)
+       (lisp (:clonable t) (-> (Result FileError Boolean)) (p)
          (%handle-file-function (to-boolean (uiop:directory-exists-p p)))))
      path))
 
@@ -229,7 +229,7 @@ for its effect. The result holds `Unit` rather than the value of FORM."
      (let p = (the Pathname (Into path)))
      (let file = (file-pathname? p))
       (if file
-          (lisp (-> (Result FileError Boolean)) (p)
+          (lisp (:clonable t) (-> (Result FileError Boolean)) (p)
             (%handle-file-function (to-boolean (uiop:file-exists-p p))))
           (Err (PathError "Invalid file path." p))))))
 
@@ -246,7 +246,7 @@ for its effect. The result holds `Unit` rather than the value of FORM."
     (let p2 = (the Pathname (into path2)))
     (if (not (directory-pathname? p1))
         (error (<> "Merge: first argument must be a directory path: " (into p1)))
-        (lisp (-> Pathname) (p1 p2)
+        (lisp (:clonable t) (-> Pathname) (p1 p2)
           (cl:merge-pathnames p2 p1))))
 
   (define-instance (Semigroup Pathname)
@@ -265,7 +265,7 @@ for its effect. The result holds `Unit` rather than the value of FORM."
   (define (create-directory! path)
     "This is equivalent to `mkdir -p`. Creates a directory and its parents. The pathname must be a valid directory pathname."
     (%if-directory-path (fn (p)
-                          (lisp (-> (Result FileError Pathname)) (p)
+                          (lisp (:clonable t) (-> (Result FileError Pathname)) (p)
                             (%handle-file-function (cl:ensure-directories-exist p))))
                         path))
 
@@ -275,7 +275,7 @@ for its effect. The result holds `Unit` rather than the value of FORM."
   (define (directory-files path)
     "Returns all files within the directory. Returns an error if the pathname is not a directory pathname."
     (%if-directory-path (fn (p)
-                          (lisp (-> (Result FileError (List Pathname))) (p)
+                          (lisp (:clonable t) (-> (Result FileError (List Pathname))) (p)
                             (%handle-file-function (uiop:directory-files p))))
                         path))
 
@@ -283,7 +283,7 @@ for its effect. The result holds `Unit` rather than the value of FORM."
   (define (subdirectories path)
     "Returns all subdirectories within the directory. Returns an error if the pathname is not a directory pathname."
     (%if-directory-path (fn (p)
-                          (lisp (-> (Result FileError (List Pathname))) (p)
+                          (lisp (:clonable t) (-> (Result FileError (List Pathname))) (p)
                             (%handle-file-function (uiop:subdirectories p))))
                         path))
 
@@ -295,7 +295,7 @@ for its effect. The result holds `Unit` rather than the value of FORM."
   (define (empty? path)
     "Checks whether a directory is empty."
     (%if-directory-path (fn (p)
-                          (pure (lisp (-> Boolean) (p)
+                          (pure (lisp (:clonable t) (-> Boolean) (p)
                                   (cl:null (cl:directory (cl:merge-pathnames uiop:*wild-directory* p))))))
                         path))
 
@@ -303,21 +303,21 @@ for its effect. The result holds `Unit` rather than the value of FORM."
   (define (remove-directory! path)
     "Deletes an empty directory."
     (let p = (the Pathname (into path)))
-    (lisp (-> (Result FileError Unit)) (p)
+    (lisp (:clonable t) (-> (Result FileError Unit)) (p)
       (%handle-file-effect (uiop:delete-empty-directory p))))
 
   (declare remove-directory-recursive! ((Into :a Pathname) => :a -> (Result FileError Unit)))
   (define (remove-directory-recursive! path)
     "Deletes a target directory recursively. Equivalent to `rm -r`. Errors if the path is not a directory."
     (%if-directory-path (fn (p)
-                          (lisp (-> (Result FileError Unit)) (p)
+                          (lisp (:clonable t) (-> (Result FileError Unit)) (p)
                             (%handle-file-effect (uiop:delete-directory-tree p :validate cl:t))))
                         path))
 
   (declare system-relative-pathname ((Into :a String) => :a * String -> (Result FileError Pathname)))
   (define (system-relative-pathname system-name name)
     "Generates a system-relative-pathname for a given filename or path. This is a wrapper for `asdf:system-relative-pathname`. `Name` will likely be an empty string unless a subdirectory or filename is specified."
-    (lisp (-> (Result FileError Pathname)) (system-name name)
+    (lisp (:clonable t) (-> (Result FileError Pathname)) (system-name name)
       (cl:handler-case (Ok (asdf:system-relative-pathname system-name name))
         (cl:error (c) (Err (LispError c)))))))
 
@@ -335,7 +335,7 @@ for its effect. The result holds `Unit` rather than the value of FORM."
      (let out = (the Pathname (into output)))
       (if (not (file-pathname? in))
           (Err (PathError "Invalid input for copying, path is not a file:" in))
-          (lisp (-> (Result FileError Unit)) (in out)
+          (lisp (:clonable t) (-> (Result FileError Unit)) (in out)
             (%handle-file-effect (uiop:copy-file in out))))))
 
   (declare delete-file! ((Into :a Pathname) => :a -> (Result FileError Unit)))
@@ -343,7 +343,7 @@ for its effect. The result holds `Unit` rather than the value of FORM."
     "Deletes a given file if the file exists."
     (do
      (let p = (the Pathname (into path)))
-     (lisp (-> (Result FileError Unit)) (p)
+     (lisp (:clonable t) (-> (Result FileError Unit)) (p)
        (%handle-file-effect (uiop:delete-file-if-exists p))))))
 
 ;;;
@@ -377,7 +377,7 @@ for its effect. The result holds `Unit` rather than the value of FORM."
   (declare %open-input (Pathname * types:lisptype -> (Result FileError (FileStream :a))))
   (define (%open-input path etype)
     "Opens an input stream for the given filepath, and for a given type."
-    (lisp (-> (Result FileError (FileStream :a))) (path etype)
+    (lisp (:clonable t) (-> (Result FileError (FileStream :a))) (path etype)
       (%handle-file-function
        (cl:open path
                 :direction ':input
@@ -387,7 +387,7 @@ for its effect. The result holds `Unit` rather than the value of FORM."
   (declare %open-output (Pathname * IfExists * types:lisptype -> (Result FileError (FileStream :a))))
   (define (%open-output path if-exists etype)
     "Opens an output stream for the given filepath, and for a given type."
-    (lisp (-> (Result FileError (FileStream :a))) (path if-exists etype)
+    (lisp (:clonable t) (-> (Result FileError (FileStream :a))) (path if-exists etype)
       (%handle-file-function
        (cl:open path
                 :direction ':output
@@ -402,7 +402,7 @@ for its effect. The result holds `Unit` rather than the value of FORM."
   (declare %open-bidirectional (Pathname * IFExists * types:lisptype -> (Result FileError (FileStream :a))))
   (define (%open-bidirectional path if-exists etype)
     "Opens a two way stream for the given filepath and for a given type."
-    (lisp (-> (Result FileError (FileStream :a))) (path if-exists etype)
+    (lisp (:clonable t) (-> (Result FileError (FileStream :a))) (path if-exists etype)
       (%handle-file-function
        (cl:open path
                 :direction ':io
@@ -432,19 +432,19 @@ for its effect. The result holds `Unit` rather than the value of FORM."
   (declare close ((FileStream :a) -> (Result FileError Unit)))
   (define (close stream)
     "Closes a FileStream."
-    (lisp (-> (Result FileError Unit)) (stream)
+    (lisp (:clonable t) (-> (Result FileError Unit)) (stream)
       (%handle-file-effect (cl:close stream))))
 
   (declare abort ((FileStream :a) -> (Result FileError Unit)))
   (define (abort stream)
     "Closes a FileStream and aborts all operations.."
-    (lisp (-> (Result FileError Unit)) (stream)
+    (lisp (:clonable t) (-> (Result FileError Unit)) (stream)
       (%handle-file-effect (cl:close stream :abort cl:t))))
 
   (declare read-char ((FileStream Char) -> (Result FileError Char)))
   (define (read-char stream)
     "Reads a character from an FileStream."
-    (lisp (-> (Result FileError Char)) (stream)
+    (lisp (:clonable t) (-> (Result FileError Char)) (stream)
       (cl:handler-case (Ok (cl:read-char stream))
         (cl:end-of-file () (Err (EOF)))
         (cl:error (c) (Err (LispError c))))))
@@ -452,7 +452,7 @@ for its effect. The result holds `Unit` rather than the value of FORM."
   (declare read-line (FileStream Char -> Result FileError String))
   (define (read-line stream)
     "Reads a line of characters from a FileStream."
-    (lisp (-> (Result FileError String)) (stream)
+    (lisp (:clonable t) (-> (Result FileError String)) (stream)
       (cl:handler-case (Ok (cl:read-line stream))
         (cl:end-of-file () (err (EOF)))
         (cl:error (c) (Err (LispError c))))))
@@ -460,7 +460,7 @@ for its effect. The result holds `Unit` rather than the value of FORM."
   (declare write-char ((FileStream Char) * Char -> (Result FileError Unit)))
   (define (write-char stream data)
     "Writes a `Char` to the stream."
-    (lisp (-> (Result FileError Unit)) (stream data)
+    (lisp (:clonable t) (-> (Result FileError Unit)) (stream data)
       (%handle-file-effect (cl:write-char data stream))))
 
   (define-class (%FileByte :a)
@@ -469,7 +469,7 @@ for its effect. The result holds `Unit` rather than the value of FORM."
   (declare %read-byte ((%FileByte :a) => (FileStream :a) -> (Result FileError :a)))
   (define (%read-byte stream)
     "Reads a byte from a FileStream"
-    (lisp (-> (Result FileError :a)) (stream)
+    (lisp (:clonable t) (-> (Result FileError :a)) (stream)
       (cl:handler-case (Ok (cl:read-byte stream))
         (cl:end-of-file () (Err (EOF)))
         (cl:error (c) (Err (LispError c))))))
@@ -477,25 +477,25 @@ for its effect. The result holds `Unit` rather than the value of FORM."
   (declare %write-byte ((%FileByte :a) => (FileStream :a) * :a -> (Result FileError Unit)))
   (define (%write-byte stream data)
     "Writes a `Char` to the stream."
-    (lisp (-> (Result FileError Unit)) (stream data)
+    (lisp (:clonable t) (-> (Result FileError Unit)) (stream data)
       (%handle-file-effect (cl:write-byte data stream))))
 
   (declare flush ((FileStream :a) -> (Result FileError Unit)))
   (define (flush stream)
     "Blocks until `stream` has been flushed. Calls `cl:finish-output`."
-    (lisp (-> (Result FileError Unit)) (stream)
+    (lisp (:clonable t) (-> (Result FileError Unit)) (stream)
       (%handle-file-effect (cl:finish-output stream))))
 
   (declare file-position ((FileStream :a) -> (Result FileError UFix)))
   (define (file-position stream)
     "Finds the file-position of a file stream."
-    (lisp (-> (Result FileError UFix)) (stream)
+    (lisp (:clonable t) (-> (Result FileError UFix)) (stream)
       (%handle-file-function (cl:file-position stream))))
 
   (declare set-file-position ((FileStream :a) * UFix -> (Result FileError Unit)))
   (define (set-file-position stream i)
     "Sets the file position of a file stream."
-    (lisp (-> (Result FileError Unit)) (stream i)
+    (lisp (:clonable t) (-> (Result FileError Unit)) (stream i)
       (cl:handler-case
           (cl:if (cl:file-position stream i)
                  (Ok coalton-impl/constants:+value-of-unit+)
@@ -625,7 +625,7 @@ If THUNK returns `Ok` but closing the stream fails, return the error from closin
                         -> (Result FileError (vec:Vector :a))))
   (define (read-vector stream chunk-size)
     "Reads a chunk of a file into a vector of type `:a`."
-    (lisp (-> (Result FileError (vec:Vector :a))) (stream chunk-size)
+    (lisp (:clonable t) (-> (Result FileError (vec:Vector :a))) (stream chunk-size)
       (%handle-file-function
        (cl:let ((v (cl:make-array chunk-size
                                   :adjustable cl:t
@@ -639,7 +639,7 @@ If THUNK returns `Ok` but closing the stream fails, return the error from closin
                                 -> (Result FileError (vec:Vector :a))))
   (define (read-file-to-vector stream)
     "Reads a file into a vector of type `:a`."
-    (lisp (-> (Result FileError (vec:Vector :a))) (stream)
+    (lisp (:clonable t) (-> (Result FileError (vec:Vector :a))) (stream)
       (%handle-file-function
        (cl:let* ((size (cl:file-length stream))
                  (v (cl:make-array size
@@ -655,7 +655,7 @@ If THUNK returns `Ok` but closing the stream fails, return the error from closin
   (define (write-vector stream v)
     "Writes elements of an vector of type `:a` to a stream of type `:a`."
 
-    (lisp (-> (Result FileError Unit)) (stream v)
+    (lisp (:clonable t) (-> (Result FileError Unit)) (stream v)
       (%handle-file-effect (cl:write-sequence v stream))))
 
   (declare write-string ((FileStream Char) * String -> (Result FileError Unit)))
@@ -679,14 +679,14 @@ If THUNK returns `Ok` but closing the stream fails, return the error from closin
   (declare %temp-directory (Void -> Pathname))
   (define (%temp-directory)
     "Returns the current temporary directory, `uiop:*temporary-directory*`."
-    (lisp (-> Pathname) ()
+    (lisp (:clonable t) (-> Pathname) ()
       (uiop:temporary-directory)))
 
   (declare %set-temp-directory ((Into :a Pathname) => :a -> (Result FileError Unit)))
   (define (%set-temp-directory path)
     "Sets the temporary directory."
     (%if-directory-path (fn (p)
-                          (lisp (-> (Result FileError Unit)) (p)
+                          (lisp (:clonable t) (-> (Result FileError Unit)) (p)
                             (%handle-file-effect (cl:setf uiop:*temporary-directory* p))))
                         path))
 
@@ -694,7 +694,7 @@ If THUNK returns `Ok` but closing the stream fails, return the error from closin
   (define (%make-temp-dir-pathname)
     "Makes a temporary directory pathname."
     (merge (%temp-directory)
-           (lisp (-> Pathname) ()
+           (lisp (:clonable t) (-> Pathname) ()
              (cl:pathname
               (cl:format cl:nil "~acoal~36R-tmp/"
                          (uiop:temporary-directory)
@@ -705,7 +705,7 @@ If THUNK returns `Ok` but closing the stream fails, return the error from closin
     "Makes a pathname of a file in the temporary directory.
 File extensions need to include `.`, like \".txt\"."
     (merge (%temp-directory)
-           (lisp (-> Pathname) (file-ext)
+           (lisp (:clonable t) (-> Pathname) (file-ext)
              (cl:pathname
               (cl:format cl:nil "~36R-tmp~A"
                          (cl:random (cl:expt 36 8))
@@ -721,7 +721,7 @@ File extensions need to include `.`, like \".txt\"."
     "Create a temporary file path, optionally ending in EXTENSION."
     (let filepath = (%make-temp-file-pathname extension))
     (do
-     (lisp (-> (Result FileError Unit)) (filepath)
+     (lisp (:clonable t) (-> (Result FileError Unit)) (filepath)
        (%handle-file-effect
         (cl:close (cl:open filepath :direction :output :if-does-not-exist :create))))
      (pure filepath)))
@@ -787,14 +787,14 @@ File extensions need to include `.`, like \".txt\"."
   (define (read-file-to-string path)
     "Reads a file into a string, given a pathname string."
     (let p = (the Pathname (into path)))
-    (lisp (-> (Result FileError String)) (p)
+    (lisp (:clonable t) (-> (Result FileError String)) (p)
       (%handle-file-function (uiop:read-file-string p))))
 
   (declare read-file-lines ((Into :a Pathname) => :a -> (Result FileError (List String))))
   (define (read-file-lines path)
     "Reads a file into lines, given a pathname or string."
     (let p = (the Pathname (into path)))
-    (lisp (-> (Result FileError (List String))) (p)
+    (lisp (:clonable t) (-> (Result FileError (List String))) (p)
       (%handle-file-function (uiop:read-file-lines p)))))
 
 #+sb-package-locks

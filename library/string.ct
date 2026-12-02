@@ -45,7 +45,7 @@
   `(coalton-toplevel
      (define-instance (Into ,type String)
        (define (into z)
-         (lisp (-> String) (z)
+         (lisp (:clonable t) (-> String) (z)
            (cl:format cl:nil "~D" z))))))
 
 (coalton-toplevel
@@ -53,20 +53,20 @@
   (declare concat (String * String -> String))
   (define (concat str1 str2)
     "Concatenate STR1 and STR2 together, returning a new string."
-    (lisp (-> String) (str1 str2)
+    (lisp (:clonable t) (-> String) (str1 str2)
       (cl:concatenate 'cl:string str1 str2)))
 
   (inline)
   (declare reverse (String -> String))
   (define (reverse s)
     "Reverse a string."
-    (lisp (-> String) (s) (cl:reverse s)))
+    (lisp (:clonable t :flushable t) (-> String) (s) (cl:reverse s)))
 
   (inline)
   (declare length (String -> UFix))
   (define (length str)
     "The length of a string STR."
-    (lisp (-> UFix) (str)
+    (lisp (:clonable t :flushable t) (-> UFix) (str)
       (cl:length str)))
 
   (declare substring (String * UFix * UFix -> String))
@@ -74,7 +74,7 @@
     "Compute a substring of a string bounded by given indices."
     (let ((real-start (max 0 (min start end)))
           (real-end (min (length str) (max start end))))
-      (lisp (-> String) (real-start real-end str)
+      (lisp (:clonable t) (-> String) (real-start real-end str)
         (cl:subseq str real-start real-end))))
 
   (inline)
@@ -87,7 +87,7 @@
   (declare split (Char * String -> (List String)))
   (define (split c str)
     "Split a string around the separator character `c`."
-    (lisp (-> (List String)) (c str)
+    (lisp (:clonable t :flushable t) (-> (List String)) (c str)
       (cl:let ((split-chars (cl:list c)))
         (cl:declare (cl:dynamic-extent split-chars))
         (uiop:split-string str :separator split-chars))))
@@ -116,7 +116,7 @@ does not have that suffix."
   (declare parse-int (String -> (Optional Integer)))
   (define (parse-int str)
     "Parse the integer in string `str`."
-    (lisp (-> (Optional Integer)) (str)
+    (lisp (:clonable t :flushable t) (-> (Optional Integer)) (str)
       (cl:let ((x (cl:parse-integer str :junk-allowed cl:t)))
         (cl:if x
                (Some x)
@@ -126,7 +126,7 @@ does not have that suffix."
   (declare ref-unchecked (String * UFix -> Char))
   (define (ref-unchecked str idx)
     "Return the `idx`th character of `str`. This function is partial."
-    (lisp (-> Char) (str idx)
+    (lisp (:clonable t) (-> Char) (str idx)
       (cl:char str idx)))
 
   (inline)
@@ -140,7 +140,7 @@ does not have that suffix."
   (declare substring-index (String * String -> (Optional UFix)))
   (define (substring-index small big)
     "If the first argument appears as a substring within the second argument, return the starting index into the second argument."
-    (lisp (-> (Optional UFix)) (small big)
+    (lisp (:clonable t :flushable t) (-> (Optional UFix)) (small big)
       (alexandria:if-let (idx (cl:search small big))
         (Some idx)
         None)))
@@ -172,14 +172,14 @@ does not have that suffix."
   (declare upcase (String -> String))
   (define (upcase str)
     "Returns a new string with uppercase characters."
-    (lisp (-> String) (str)
+    (lisp (:clonable t :flushable t) (-> String) (str)
       (cl:string-upcase str)))
 
   (inline)
   (declare downcase (String -> String))
   (define (downcase str)
     "Returns a new string with lowercase characters."
-    (lisp (-> String) (str)
+    (lisp (:clonable t :flushable t) (-> String) (str)
       (cl:string-downcase str)))
 
   ;;
@@ -189,12 +189,12 @@ does not have that suffix."
   (define-instance (Eq String)
     (inline)
     (define (== a b)
-      (lisp (-> Boolean) (a b) (to-boolean (cl:string= a b)))))
+      (lisp (:clonable t :flushable t) (-> Boolean) (a b) (to-boolean (cl:string= a b)))))
 
   (define-instance (Ord String)
     (inline)
     (define (<=> a b)
-      (lisp (-> Ordering) (a b)
+      (lisp (:clonable t :flushable t) (-> Ordering) (a b)
         (cl:cond
           ((cl:string> a b) GT)
           ((cl:string< a b) LT)
@@ -215,7 +215,7 @@ does not have that suffix."
   (define-instance (iter:FromIterator String Char)
     (define (iter:collect! iter)
       (let vec = (the (Vector Char) (iter:collect! iter)))
-      (lisp (-> String) (vec)
+      (lisp (:clonable t :flushable t) (-> String) (vec)
         (cl:coerce vec 'cl:string))))
 
   ;;
@@ -225,12 +225,12 @@ does not have that suffix."
   (define-instance (Into String (List Char))
     (inline)
     (define (into str)
-      (lisp (-> (List Char)) (str)
+      (lisp (:clonable t :flushable t) (-> (List Char)) (str)
         (cl:coerce str 'cl:list))))
 
   (define-instance (Into String (Vector Char))
     (define (into str)
-      (lisp (-> (Vector Char)) (str)
+      (lisp (:clonable t :flushable t) (-> (Vector Char)) (str)
         (cl:make-array (length str)
                        :adjustable cl:t
                        :fill-pointer cl:t
@@ -239,19 +239,19 @@ does not have that suffix."
   (define-instance (Into Char String)
     (inline)
     (define (into chr)
-      (lisp (-> String) (chr)
+      (lisp (:clonable t :flushable t) (-> String) (chr)
         (cl:string chr))))
 
   (define-instance (Into (List Char) String)
     (inline)
     (define (into lst)
-      (lisp (-> String) (lst)
+      (lisp (:clonable t) (-> String) (lst)
         (cl:coerce lst 'cl:string))))
 
   (define-instance (Into (Vector Char) String)
     (inline)
     (define (into vec)
-      (lisp (-> String) (vec)
+      (lisp (:clonable t :flushable t) (-> String) (vec)
         (cl:coerce vec 'cl:string))))
 
   (define-instance (Iso (List Char) String)))
@@ -271,22 +271,22 @@ does not have that suffix."
 (coalton-toplevel
   (define-instance (Into Fraction String)
     (define (into frc)
-      (lisp (-> String) (frc)
+      (lisp (:clonable t) (-> String) (frc)
         (cl:format cl:nil "~A" frc))))
 
   (define-instance (Into F32 String)
     (define (into z)
-      (lisp (-> String) (z)
+      (lisp (:clonable t) (-> String) (z)
         (cl:prin1-to-string z))))
 
   (define-instance (Into F64 String)
     (define (into z)
-      (lisp (-> String) (z)
+      (lisp (:clonable t) (-> String) (z)
         (cl:prin1-to-string z))))
 
   (define-instance (TryInto String Integer)
     (define (tryInto s)
-      (lisp (-> (Optional Integer)) (s)
+      (lisp (:clonable t :flushable t) (-> (Optional Integer)) (s)
         (cl:let ((z (cl:ignore-errors (cl:parse-integer s))))
           (cl:if (cl:null z)
                  None

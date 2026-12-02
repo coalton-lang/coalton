@@ -27,7 +27,7 @@
   (inline)
   (declare Cons (:a * (List :a) -> (List :a)))
   (define (Cons x xs)
-    (lisp (:clonable t) (-> (List :a)) (x xs)
+    (lisp (:clonable t :flushable t) (-> (List :a)) (x xs)
       (cl:cons x xs)))
 
   (declare Nil (List :a))
@@ -55,6 +55,7 @@ matching, as in the following example.
     value)
   (_ (error \"Oh, no!\")))
 ```"
+    ;; Unlike Cons, wrapping a nested None can hit the runtime's depth limit.
     (lisp (:clonable t) (-> (Optional :a)) (x)
       (coalton-impl/runtime:cl-some x)))
 

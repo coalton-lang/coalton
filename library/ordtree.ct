@@ -69,12 +69,12 @@
   ;;; aux
   (declare stray-node (forall ((:a Values)) (Void -> :a)))
   (define (stray-node)
-    (lisp (-> :a) ()
+    (lisp (:clonable t) (-> :a) ()
       (util:coalton-bug "Encountered ephemeral node during traversal")))
 
   (declare stray-node/values (Void -> :a * :b))
   (define (stray-node/values)
-    (lisp (-> :a * :b) ()
+    (lisp (:clonable t) (-> :a * :b) ()
       (util:coalton-bug "Encountered ephemeral node during traversal")))
 
   (declare consistent? (OrdTree :elt -> Boolean))
@@ -344,7 +344,7 @@ carries extra info, though; see OrdMap implementation."
     "Use the update traversal and balancing with a separate search key.
 The replacement must preserve its position in the tree, as for `update`."
     (let ((unchanged? (fn (a b)
-                        (lisp (-> Boolean) (a b)
+                        (lisp (:clonable t :flushable t) (-> Boolean) (a b)
                           (cl:eq a b))))
           (walk (fn (n)
                   (match n

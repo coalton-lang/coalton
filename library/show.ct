@@ -36,18 +36,18 @@
 
 2. A thunk which extracts (and clears) the strings consumed."
     (let ((declare stream %OutputStream)
-          (stream (lisp (-> %OutputStream) ()
+          (stream (lisp (:clonable t :flushable t) (-> %OutputStream) ()
                     (cl:make-string-output-stream)))
 
           (declare consume (String -> Void))
           (consume (fn (s)
-                     (lisp (-> Void) (s stream)
+                     (lisp (:clonable t) (-> Void) (s stream)
                        (cl:write-string s stream)
                        (cl:values))))
 
           (declare extract (Void -> String))
           (extract (fn ()
-                     (lisp (-> String) (stream)
+                     (lisp (:clonable t) (-> String) (stream)
                        (cl:get-output-stream-string stream)))))
       (values consume extract)))
 
@@ -56,7 +56,7 @@
   (define (write s)
     "Write the string `s` to the `Show` stream. Suitable for use with the
 `Show` type class."
-    (lisp (-> Void) (s)
+    (lisp (:clonable t) (-> Void) (s)
       (cl:write-string s *show-stream*)
       (cl:values))))
 
@@ -123,7 +123,7 @@ This is not necessarily identical to `(the String (into x))`."
   (define (show x)
     "Display `x` to the show stream and flush immediately."
     (show-to write x)
-    (lisp (-> Void) ()
+    (lisp (:clonable t) (-> Void) ()
       (cl:finish-output *show-stream*)
       (cl:values))))
 
@@ -137,7 +137,7 @@ This is not necessarily identical to `(the String (into x))`."
     `(coalton-toplevel
        (define-instance (Show ,(cl:read-from-string type))
          (define (show-to f x)
-           (f (lisp (-> String) (x)
+           (f (lisp (:clonable t) (-> String) (x)
                 (cl:with-standard-io-syntax
                   (cl:prin1-to-string x)))))))))
 
@@ -179,13 +179,13 @@ This is not necessarily identical to `(the String (into x))`."
 
   (define-instance (Show types:LispType)
     (define (show-to f x)
-      (f (lisp (-> String) (x)
+      (f (lisp (:clonable t) (-> String) (x)
            (cl:with-standard-io-syntax
              (cl:prin1-to-string x))))))
 
   (define-instance (Show types:TypeScheme)
     (define (show-to f x)
-      (f (lisp (-> String) (x)
+      (f (lisp (:clonable t) (-> String) (x)
            (coalton-impl/typechecker/type-string:type-to-string
             x
             coalton-impl/entry:*global-environment*))))))

@@ -1,5 +1,48 @@
 (in-package #:coalton-tests)
 
+(deftest discard-total-library-primitives ()
+  (with-codegen-test-environment
+    (codegen-test-event-recorder)
+    (codegen-test-compile
+     "(declare discard-products (Integer * (List Integer) * Char * (coalton/vector:Vector Integer) * U8 -> Integer))
+      (define (discard-products n xs ch v byte)
+        (let _xs = (Cons (observe n) xs))
+        (let _code = (coalton/char:char-code ch))
+        (let _length = (coalton/vector:length v))
+        (let _wrapped = (+ byte byte))
+        (let _exact = (+ n n))
+        n)")
+    (is (not (codegen-test-tree-contains-p
+              (codegen-test-generated-lisp "DISCARD-PRODUCTS")
+              (lambda (form)
+                (and (consp form) (member (car form) '(cons char-code length + mod)))))))
+    (is (= 5 (funcall (intern "DISCARD-PRODUCTS") 5 nil #\a
+                      (make-array 0 :adjustable t :fill-pointer 0) 255)))
+    (is (equal '(5) *codegen-events*))))
+
+(deftest discard-library-results-with-observable-behavior ()
+  (with-codegen-test-environment
+    (codegen-test-event-recorder)
+    (codegen-test-compile
+     "(declare discard-checked (I8 * I8 -> I8))
+      (define (discard-checked a b)
+        (let _sum = (+ a b))
+        a)
+      (declare discard-symbol (Integer -> Integer))
+      (define (discard-symbol n)
+        (let _symbol = (coalton/symbol:gensym))
+        n)
+      (declare discard-fold ((coalton/vector:Vector Integer) -> Void))
+      (define (discard-fold v)
+        (let _result = (inline (fold (fn (_acc x) (observe x)) 0 v)))
+        (values))")
+    (signals error (funcall (intern "DISCARD-CHECKED") 127 1))
+    (let ((*gensym-counter* 0))
+      (funcall (intern "DISCARD-SYMBOL") 0)
+      (is (= 1 *gensym-counter*)))
+    (funcall (intern "DISCARD-FOLD") (make-array 3 :initial-contents '(3 5 7) :adjustable t :fill-pointer t))
+    (is (equal '(3 5 7) (reverse *codegen-events*)))))
+
 (deftest mutual-bindings-with-local-rec ()
   "Eliminating nonrecursive REC lambdas must preserve their enclosing mutual bindings."
   (with-codegen-test-environment

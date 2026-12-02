@@ -79,7 +79,7 @@
     "Signal a `Panic` whose message is `message`, to report a bug detected at runtime. The message is never interpreted as a format control string.
 
 To signal an exception that a program is expected to handle, use `throw`."
-    (lisp (-> :result) (message)
+    (lisp (:clonable t) (-> :result) (message)
       (cl:error 'Panic :message message)))
 
   ;;
@@ -133,7 +133,7 @@ Every type defined with `define-resumption` is an instance, and instances cannot
   (define-instance (Eq types:LispType)
     (inline)
     (define (== a b)
-      (lisp (-> Boolean) (a b)
+      (lisp (:clonable t) (-> Boolean) (a b)
         (cl:equalp a b))))
 
   (define-class (Eq :a => Num :a)
@@ -625,7 +625,7 @@ Typical `on-failure` continuations are:
   (define (unwrap container)
     "Unwrap `container`, signaling an error on failure."
     (unwrap-or-else (fn (elt) elt)
-                    (fn () (error (lisp (-> String) (container)
+                    (fn () (error (lisp (:clonable t) (-> String) (container)
                                     (cl:format cl:nil "Unexpected ~a in UNWRAP"
                                                container))))
                     container))

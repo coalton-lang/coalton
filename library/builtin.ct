@@ -22,7 +22,9 @@
   "Signal a `Panic` whose message is the result of applying the CL format string DATUM to the optional format arguments ARGUMENTS."
   `((the (forall ((:result Values)) (Void -> :result))
       (fn ()
-        (lisp (-> :result) ()
+        ;; Extra format arguments are arbitrary host forms, not declared inputs.
+        (lisp ,@(cl:when (cl:and (cl:stringp datum) (cl:null arguments)) '((:clonable cl:t)))
+            (-> :result) ()
           (cl:error 'Panic :message (cl:format cl:nil ,datum ,@arguments)))))))
 
 (coalton-toplevel
@@ -47,21 +49,21 @@
   (declare boolean-not (Boolean -> Boolean))
   (define (boolean-not x)
     "The logical negation of `x`. Is `x` false?"
-    (lisp (-> Boolean) (x)
+    (lisp (:clonable t :flushable t) (-> Boolean) (x)
       (cl:not x)))
 
   (inline)
   (declare boolean-or (Boolean * Boolean -> Boolean))
   (define (boolean-or x y)
     "Is either `x` or `y` true? Note that this is a *function* which means both `x` and `y` will be evaluated. Use the `or` macro for short-circuiting behavior."
-    (lisp (-> Boolean) (x y)
+    (lisp (:clonable t :flushable t) (-> Boolean) (x y)
       (cl:or x y)))
 
   (inline)
   (declare boolean-and (Boolean * Boolean -> Boolean))
   (define (boolean-and x y)
     "Are both `x` and `y` true? Note that this is a *function* which means both `x` and `y` will be evaluated. Use the `and` macro for short-circuiting behavior."
-    (lisp (-> Boolean) (x y)
+    (lisp (:clonable t :flushable t) (-> Boolean) (x y)
       (cl:and x y)))
 
   (inline)

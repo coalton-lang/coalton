@@ -98,7 +98,7 @@ Note: `(break)` and `(continue)` do not work inside these loop macros. `(return)
   (declare %reverse! (List :t -> List :t))
   (define (%reverse! xs)
     "Reverse `xs` by mutation."
-    (lisp (-> (List :t)) (xs)
+    (lisp (:clonable t) (-> (List :t)) (xs)
       (cl:nreverse xs)))
 
   (inline)

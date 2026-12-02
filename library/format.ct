@@ -376,7 +376,7 @@
 
   (declare chars->str (List Char -> String))
   (define (chars->str cs)
-    (lisp (-> String) (cs)
+    (lisp (:clonable t) (-> String) (cs)
       (cl:coerce cs 'cl:string)))
 
   (define-struct DirectiveModifiers
@@ -890,13 +890,13 @@ take all modifiers."
   (inline)
   (declare sym->code (sy:Symbol -> Code))
   (define (sym->code s)
-    (lisp (-> Code) (s)
+    (lisp (:clonable t :flushable t) (-> Code) (s)
       s))
 
   (inline)
   (declare arg->char (Code -> Code))
   (define (arg->char c)
-    (lisp (-> Code) (c)
+    (lisp (:clonable t :flushable t) (-> Code) (c)
       `(the Char ,c)))
 
   (define-class (IntAtRuntime :a))
@@ -924,13 +924,13 @@ take all modifiers."
   (inline)
   (declare arg->int (Code -> Code))
   (define (arg->int c)
-    (lisp (-> Code) (c)
+    (lisp (:clonable t :flushable t) (-> Code) (c)
       `(req-int ,c)))
 
   (inline)
   (declare arg->bool (Code -> Code))
   (define (arg->bool c)
-    (lisp (-> Code) (c)
+    (lisp (:clonable t :flushable t) (-> Code) (c)
       `(the Boolean ,c)))
 
   (inline)
@@ -944,7 +944,7 @@ take all modifiers."
   (inline)
   (declare arg->num (Code -> Code))
   (define (arg->num c)
-    (lisp (-> Code) (c)
+    (lisp (:clonable t :flushable t) (-> Code) (c)
       `(req-num ,c)))
 
   (inline)
@@ -958,7 +958,7 @@ take all modifiers."
   (inline)
   (declare arg->runtime (Code -> Code))
   (define (arg->runtime c)
-    (lisp (-> Code) (c)
+    (lisp (:clonable t :flushable t) (-> Code) (c)
       `(req-runtime ,c)))
   
   ;; `~A` is the aesthetic (princ) directive, but `Show` renders
@@ -974,7 +974,7 @@ take all modifiers."
 
 Strings and characters are emitted as their contents; everything else
 uses `Show`."
-    (match (lisp (-> (Optional String)) (x)
+    (match (lisp (:clonable t :flushable t) (-> (Optional String)) (x)
              (cl:typecase x
                (cl:string (Some x))
                (cl:character (Some (cl:string x)))
@@ -985,7 +985,7 @@ uses `Show`."
   (inline)
   (declare arg->human-readable (Code -> Code))
   (define (arg->human-readable c)
-    (lisp (-> Code) (c)
+    (lisp (:clonable t :flushable t) (-> Code) (c)
       `(human-readable ,c)))
 
   (declare arg->list (List ArgTransformation -> ParseRes (Code -> ParseRes Code)))
@@ -1012,27 +1012,27 @@ uses `Show`."
            (let code = (c:new (Ok_ c)))
            (when req-char?
              (c:update! (fmap (fn (c_)
-                                (lisp (-> Code) (c_)
+                                (lisp (:flushable t) (-> Code) (c_)
                                   `(the (List Char) ,c_))))
                         code))
            (when req-int?
              (c:update! (fmap (fn (c_)
-                                (lisp (-> Code) (c_)
+                                (lisp (:clonable t :flushable t) (-> Code) (c_)
                                   `(req-int-list ,c_))))
                         code))
            (when req-bool?
              (c:update! (fmap (fn (c_)
-                                (lisp (-> Code) (c_)
+                                (lisp (:flushable t) (-> Code) (c_)
                                   `(the (List Bool) ,c_))))
                         code))
            (when req-num?
              (c:update! (fmap (fn (c_)
-                                (lisp (-> Code) (c_)
+                                (lisp (:clonable t :flushable t) (-> Code) (c_)
                                   `(req-num-list ,c_))))
                         code))
            (when req-runtime?
              (c:update! (fmap (fn (c_)
-                                (lisp (-> Code) (c_)
+                                (lisp (:clonable t :flushable t) (-> Code) (c_)
                                   `(req-runtime-list ,c_))))
                         code))
            ;; For primitive types, those should look the same with ~a anyway
@@ -1043,7 +1043,7 @@ uses `Show`."
            (when (and show-str?
                       (not (or req-int? req-num? req-char? req-bool?)))
              (c:update! (fmap (fn (c_)
-                                (lisp (-> Code) (c_)
+                                (lisp (:clonable t :flushable t) (-> Code) (c_)
                                   `(map human-readable ,c_))))
                         code))
            (when req-lst?
@@ -1062,7 +1062,7 @@ uses `Show`."
                                 (new-fn-fact <- (arg->list new-tfns))
                                 (new-fn-code <- (new-fn-fact (sym->code new-lst-sym)))
                                 (pure
-                                 (lisp (-> Code) (new-lst-sym new-fn-code map-fn-code)
+                                 (lisp (:clonable t :flushable t) (-> Code) (new-lst-sym new-fn-code map-fn-code)
                                    `(compose
                                      (fn (,new-lst-sym)
                                        ,new-fn-code)
@@ -1070,11 +1070,11 @@ uses `Show`."
                               (_
                                (pure map-fn-code)))))
                          (Ok_
-                          (lisp (-> Code) ()
+                          (lisp (:clonable t :flushable t) (-> Code) ()
                             'id))
                          tfns))
                   (pure
-                   (lisp (-> Code) (sub-list-code-map-fns code-this-list)
+                   (lisp (:clonable t :flushable t) (-> Code) (sub-list-code-map-fns code-this-list)
                      `(map ,sub-list-code-map-fns ,code-this-list)))))
               code))
            (c:read code)))))
@@ -1159,11 +1159,11 @@ list. Errors if parsing failed."
 (coalton-toplevel
   (declare Str sy:Symbol)
   (define Str
-    (lisp (-> sy:Symbol) ()
+    (lisp (:clonable t :flushable t) (-> sy:Symbol) ()
       'Str))
   (declare Out sy:Symbol)
   (define Out
-    (lisp (-> sy:Symbol) ()
+    (lisp (:clonable t :flushable t) (-> sy:Symbol) ()
       'Out)))
                
 (define-expression-macro format (target ctrl-str cl:&rest args)
@@ -1259,7 +1259,10 @@ The following directives are not supported:
                                 :for arg-form :in new-args
                                 :collect `(,sym ,arg-form))))
     `(let (,@let-forms)
-       (lisp (-> ,return-type) (,@arg-syms)
+       ;; Only the fixed destinations avoid splicing a caller's host expression.
+       (lisp ,@(cl:when (cl:and (cl:stringp ctrl-str) (cl:member target-sym '(cl:t cl:nil)))
+                 '((:clonable cl:t)))
+           (-> ,return-type) (,@arg-syms)
          (cl:format ,target-sym ,ctrl-str ,@arg-syms)
          ,@end-in-void))))
 

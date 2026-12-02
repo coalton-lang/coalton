@@ -54,7 +54,7 @@ lexical variable with no heap allocation.")
 In release mode, if the resulting `Cell` is bound locally and never escapes, the
 compiler eliminates the `cell-internal` allocation and stores `data` in a typed
 local lexical variable."
-    (lisp (:clonable t) (-> (Cell :a)) (data)
+    (lisp (:clonable t :flushable t) (-> (Cell :a)) (data)
       (make-cell-internal :inner data)))
 
   (inline)
