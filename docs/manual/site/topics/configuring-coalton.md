@@ -49,7 +49,9 @@ This tells the Coalton compiler in which mode it should compile all code.
 
 Allowed options:
 - `"development"`: Makes most things redefinable. Disables certain optimizations that impede interactive development. Functions default to the `:lisp` calling convention unless an explicit `(abi ...)` attribute is provided.
-- `"release"`: Assumes most data structures are frozen. Enables certain optimizations, including automatic multi-entrypoint calling conventions (`:unpacked` and `:unboxed`) for composite and machine-typed functions. Assumes program won't be interactively developed.
+- `"release"`: Assumes most data structures are frozen. Enables certain optimizations, including automatic multi-entrypoint calling conventions (`:unpacked` and `:unboxed`) for composite and machine-typed functions.
+
+Release mode assumes functions are not redefined. Use development mode for interactive redefinition.
 
 ### `:print-unicode`
 
