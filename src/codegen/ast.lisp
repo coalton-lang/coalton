@@ -355,9 +355,9 @@ coalton symbols (`parser:identifier`)"
 
 (defstruct (node-lisp (:include node))
   "An embedded lisp form"
-  (options nil :type list :read-only t)
-  (vars (util:required 'vars) :type lisp-coalton-var-alist    :read-only t)
-  (form (util:required 'form) :type t                         :read-only t))
+  (options nil                   :type list                   :read-only t)
+  (vars    (util:required 'vars) :type lisp-coalton-var-alist :read-only t)
+  (form    (util:required 'form) :type t                      :read-only t))
 
 (defstruct (node-locally (:include node))
   "Node for the optimizer to use, similar to `cl:locally'."

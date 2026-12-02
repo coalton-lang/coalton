@@ -69,7 +69,7 @@
                (traverse:traverse
                 (coalton:lookup-code (intern name))
                 (list (traverse:action (:before ast:node-lisp n)
-                        (when (getf (ast:node-lisp-options n) :flushable) (incf count))
+                        (when (getf (ast:node-lisp-options n) ':flushable) (incf count))
                         (values))))
                count)))
       (is (zerop (flushable-forms "DISCARD-HOST")))
