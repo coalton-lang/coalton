@@ -27,6 +27,7 @@ later passes and Lisp compilers see simpler code.")
    #:traverse-with-binding-list)
   (:local-nicknames
    (#:parser #:coalton-impl/parser)
+   (#:util #:coalton-impl/util)
    (#:tc #:coalton-impl/typechecker))
   (:export
    #:lawnmow))
@@ -926,13 +927,25 @@ Returns a status keyword and a replacement body. Status is one of:
                           :test #'eq)))
     subexpr))
 
-(defun maybe-collapse-bind (node)
+(defun flushable-lisp-p (node bound)
+  "Discard only the annotated operation, never a global or special input read."
+  (typecase node
+    (node-locally (flushable-lisp-p (node-locally-subexpr node) bound))
+    (node-lisp
+     (and (getf (node-lisp-options node) :flushable)
+          (loop :for (_ . name) :in (node-lisp-vars node)
+                :always (and (member name bound) (not (util:dynamic-variable-name-p name))))))))
+
+(defun maybe-collapse-bind (node bound)
   (declare (type node-bind node)
            (values node boolean &optional))
   (let ((name (node-bind-name node))
         (expr (node-bind-expr node))
         (body (node-bind-body node)))
     (cond
+      ((and (flushable-lisp-p expr bound) (node-free-p body (list name)))
+       (values body t))
+
       ;; (bind x e x) -> e
       ((and (node-local-variable-p body)
             (eq name (node-variable-value body))
@@ -974,13 +987,16 @@ Returns a status keyword and a replacement body. Status is one of:
       (t
        (values node nil)))))
 
-(defun maybe-collapse-values-bind (node)
+(defun maybe-collapse-values-bind (node bound)
   (declare (type node-values-bind node)
            (values node boolean &optional))
   (let ((vars (node-values-bind-vars node))
         (expr (node-values-bind-expr node))
         (body (node-values-bind-body node)))
     (cond
+      ((and (flushable-lisp-p expr bound) (node-free-p body vars))
+       (values body t))
+
       ;; (values-bind (v1 ... vk) expr (values v1 ... vk)) -> expr
       ((and (node-values-p body)
             (= (length vars) (length (node-values-nodes body)))
@@ -994,6 +1010,17 @@ Returns a status keyword and a replacement body. Status is one of:
 
       (t
        (values node nil)))))
+
+(defun collapse-unused-lisp-bindings (node bound)
+  (let* ((bindings (node-let-bindings node))
+         (body (node-let-subexpr node))
+         (keep (remove-if (lambda (binding)
+                            (and (flushable-lisp-p (cdr binding) bound)
+                                 (node-free-p body (list (car binding)))
+                                 (not (binding-name-used-in-bindings-p (car binding) bindings))))
+                          bindings)))
+    (unless (= (length keep) (length bindings))
+      (let-node-with-bindings node keep body))))
 
 (defun maybe-collapse-empty-let (node)
   (declare (type node-let node)
@@ -1112,30 +1139,42 @@ Returns a status keyword and a replacement body. Status is one of:
   (let ((changed? nil)
         (*mutated-variables* (node-mutated-variables node)))
     (values
-     (traverse
+     (traverse-with-binding-list
       node
       (list
-       (action (:after node-let node)
-         (multiple-value-bind (new-node new-changed?) (maybe-collapse-alias-let node)
+       (action (:after node-seq node bound)
+         (let* ((nodes (node-seq-nodes node))
+                (keep (loop :for (expr . more) :on nodes
+                            :unless (and more (flushable-lisp-p expr bound)) :collect expr)))
+           (unless (= (length keep) (length nodes))
+             (setf changed? t)
+             (if (cdr keep) (make-node-seq :type (node-type node) :nodes keep) (first keep)))))
+       (action (:after node-let node bound)
+         (let ((pruned (collapse-unused-lisp-bindings node bound)))
+           (cond (pruned (setf changed? t) pruned)
+                 (t
+                  (multiple-value-bind (new-node new-changed?) (maybe-collapse-alias-let node)
+                    (when new-changed?
+                      (setf changed? t)
+                      new-node))))))
+       (action (:after node-bind node bound)
+         (multiple-value-bind (new-node new-changed?) (maybe-collapse-bind node bound)
            (when new-changed?
              (setf changed? t)
              new-node)))
-       (action (:after node-bind node)
-         (multiple-value-bind (new-node new-changed?) (maybe-collapse-bind node)
+       (action (:after node-values-bind node bound)
+         (multiple-value-bind (new-node new-changed?) (maybe-collapse-values-bind node bound)
            (when new-changed?
              (setf changed? t)
              new-node)))
-       (action (:after node-values-bind node)
-         (multiple-value-bind (new-node new-changed?) (maybe-collapse-values-bind node)
-           (when new-changed?
-             (setf changed? t)
-             new-node)))
-       (action (:after node-match node)
+       (action (:after node-match node bound)
+         (declare (ignore bound))
          (multiple-value-bind (new-node new-changed?) (maybe-simplify-match node env)
            (when new-changed?
              (setf changed? t)
              new-node)))
-       (action (:after node-application node)
+       (action (:after node-application node bound)
+         (declare (ignore bound))
          (multiple-value-bind (new-node new-changed?) (maybe-sink-application-into-rator node)
            (when new-changed?
              (setf changed? t)

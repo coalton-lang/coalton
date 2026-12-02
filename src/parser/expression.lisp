@@ -1223,7 +1223,15 @@ after variable renaming and before type inference."
      :keyword-rands keyword-rands
      :location (form-location source form))))
 
-(defparameter *lisp-option-keys* '())
+(defparameter *lisp-option-keys* '(:flushable))
+
+(defun parse-lisp-option-boolean (form source)
+  (let ((value (cst:raw form)))
+    ;; T and NIL are option literals even in packages that do not use CL.
+    (when (and (symbolp value) (not (keywordp value)))
+      (cond ((string-equal value "T") (return-from parse-lisp-option-boolean t))
+            ((string-equal value "NIL") (return-from parse-lisp-option-boolean nil))))
+    (parse-error "Invalid lisp option value" (note source form "expected literal t or nil"))))
 
 (defun parse-lisp-options (form source)
   (unless (cst:proper-list-p form)
@@ -1242,7 +1250,7 @@ after variable renaming and before type inference."
             (when (member key seen)
               (parse-error "Duplicate lisp option" (note source key-form "option already specified")))
             (push key seen)
-        :collect key :collect (cst:raw (cst:second rest))))
+        :collect key :collect (parse-lisp-option-boolean (cst:second rest) source)))
 
 (defun parse-expression (form source)
   (declare (type cst:cst form)
