@@ -26,6 +26,12 @@ Setting the environment variable `COALTON_ENV=release` before compiling Coalton 
 - Enables **multi-entrypoint calling conventions** (`:unpacked` and `:unboxed`) so direct calls across non-inlined functions pass and return flattened struct/tuple fields, sum tags and payloads, and 64-bit numbers/floats without heap allocation.
 - Enables stack allocation (`dynamic-extent`) of freshly constructed `match` scrutinees whose pattern bindings do not escape.
 
+## Unused floating-point results
+
+Coalton may omit primitive `F32` and `F64` arithmetic whose results are unused. Its operands still run in order for their effects. Do not rely on a discarded calculation to trigger a hardware floating-point trap or set a floating-point status flag, even if the host Lisp has enabled traps. This is not a fast-math mode: it does not permit reassociation, change rounding, or alter a result that is used.
+
+This rule does not discard explicit errors, checked integer overflow, or a call to an unknown numeric method. Converting a nonfinite float to an integer, for example, is not ordinary floating-point arithmetic.
+
 ## Local `Cell` unboxing
 
 Imperative accumulation inside [`for`](/manual/operators/for/) loops and local algorithms often uses `coalton/cell:Cell`. At runtime, an escaping `Cell :a` is a heap-allocated struct whose slot has Lisp type `t` (which requires boxing machine words such as `U64` or `F64`).

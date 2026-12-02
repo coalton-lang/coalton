@@ -174,7 +174,8 @@ Furthermore, `best-approx` returns the simplest fraction, and both functions may
 
 (cl:defmacro %define-native-rationals (type)
   (cl:let
-      ((options (coalton/math/arith::%exact-real-options type))
+      ;; Nonfinite floats need not have an integer or rational result.
+      ((options (cl:if (cl:eq type 'Fraction) '(:clonable cl:t :flushable cl:t) '(:clonable cl:t)))
        (round (coalton-impl/util:mksym cl:t type "-ROUND"))
        (trunc (coalton-impl/util:mksym cl:t type "-TRUNCATE")))
     `(coalton-toplevel

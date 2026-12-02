@@ -61,14 +61,14 @@
      (inline)
      (define (== a b)
        (coalton++:unsafe
-         (lisp ,(coalton/math/arith::%exact-real-options type) (-> Boolean) (a b)
+         (lisp ,(coalton/math/arith::%native-real-options type) (-> Boolean) (a b)
            ;; Use cl:= so that (== 0.0 -0.0) => True
            (cl:= a b))))))
 
 
 ;;; Utilities to define Ord types.
 (cl:defmacro define-ord (type)
-  (cl:let ((options (coalton/math/arith::%exact-real-options type))
+  (cl:let ((options (coalton/math/arith::%native-real-options type))
            (>-spec (coalton-impl/util:mksym cl:t type "->"))
            (>=-spec (coalton-impl/util:mksym cl:t type "->="))
            (<-spec (coalton-impl/util:mksym cl:t type "-<"))
@@ -244,7 +244,7 @@
      (inline)
      (define (+ a b)
        (coalton++:unsafe
-         (lisp (:clonable cl:t) (-> ,type) (a b)
+         (lisp (:clonable cl:t :flushable cl:t) (-> ,type) (a b)
            (#+(not ccl) cl:progn
               #+ccl ff:with-float-traps-masked #+ccl cl:t
               (cl:+ a b)))))
@@ -252,7 +252,7 @@
      (inline)
      (define (- a b)
        (coalton++:unsafe
-         (lisp (:clonable cl:t) (-> ,type) (a b)
+         (lisp (:clonable cl:t :flushable cl:t) (-> ,type) (a b)
            (#+(not ccl) cl:progn
               #+ccl ff:with-float-traps-masked #+ccl cl:t
               (cl:- a b)))))
@@ -260,14 +260,14 @@
      (inline)
      (define (* a b)
        (coalton++:unsafe
-         (lisp (:clonable cl:t) (-> ,type) (a b)
+         (lisp (:clonable cl:t :flushable cl:t) (-> ,type) (a b)
            (#+(not ccl) cl:progn
               #+ccl ff:with-float-traps-masked #+ccl cl:t
               (cl:* a b)))))
 
      (inline)
      (define (fromInt x)
-       (lisp (:clonable cl:t) (-> ,type) (x)
+       (lisp (:clonable cl:t :flushable cl:t) (-> ,type) (x)
          (cl:or (cl:ignore-errors (cl:coerce x ',lisp-type))
                 (cl:if (cl:< x 0)
                        ,minus-inf
@@ -309,7 +309,7 @@
          negative-infinity)
 
          (True
-          (lisp (:clonable cl:t) (-> ,type) (x y)
+          (lisp (:clonable cl:t :flushable cl:t) (-> ,type) (x y)
             (#+(not ccl) cl:progn
                #+ccl ff:with-float-traps-masked #+ccl cl:t
                (cl:/ x y))))))
@@ -322,7 +322,7 @@
          infinity)
 
          (True
-          (lisp (:clonable cl:t) (-> ,type) (x)
+          (lisp (:clonable cl:t :flushable cl:t) (-> ,type) (x)
             (#+(not ccl) cl:progn
                #+ccl ff:with-float-traps-masked #+ccl cl:t
                (cl:/ x))))))))

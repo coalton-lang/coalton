@@ -116,7 +116,7 @@ The function `general/` is partial, and will error produce a run-time error if t
     (inline)
     (define (nan? x)
       (coalton++:unsafe
-        (Lisp (:clonable t) (-> Boolean) (x)
+        (Lisp (:clonable t :flushable t) (-> Boolean) (x)
           #+(not allegro)
           (float-features:float-NaN-p x)
           #+allegro
@@ -124,7 +124,7 @@ The function `general/` is partial, and will error produce a run-time error if t
     (inline)
     (define (infinite? x)
       (coalton++:unsafe
-        (Lisp (:clonable t) (-> Boolean) (x)
+        (Lisp (:clonable t :flushable t) (-> Boolean) (x)
           (float-features:float-infinity-p x)))))
 
   (define-instance (Transfinite F64)
@@ -139,7 +139,7 @@ The function `general/` is partial, and will error produce a run-time error if t
     (inline)
     (define (nan? x)
       (coalton++:unsafe
-        (Lisp (:clonable t) (-> Boolean) (x)
+        (Lisp (:clonable t :flushable t) (-> Boolean) (x)
           #+(not allegro)
           (float-features:float-NaN-p x)
           #+allegro
@@ -147,7 +147,7 @@ The function `general/` is partial, and will error produce a run-time error if t
     (inline)
     (define (infinite? x)
       (coalton++:unsafe
-        (Lisp (:clonable t) (-> Boolean) (x)
+        (Lisp (:clonable t :flushable t) (-> Boolean) (x)
           (float-features:float-infinity-p x)))))
 
   (inline)
@@ -228,11 +228,11 @@ The function `general/` is partial, and will error produce a run-time error if t
     "Is `x` not zero?"
     (/= x 0)))
 
-;; Only for primitives that are total on these exact types. Floating-point
-;; operations can signal or set exception flags in the caller's FP environment.
+;; For primitives whose only possible numerical effects on these types are FP
+;; traps or status flags; not for checked overflow or conversion to an integer.
 (cl:eval-when (:compile-toplevel :load-toplevel :execute)
-  (cl:defun %exact-real-options (type)
-    (cl:if (cl:member type '(Integer Fraction Bit IFix UFix I8 U8 I16 U16 I32 U32 I64 U64))
+  (cl:defun %native-real-options (type)
+    (cl:if (cl:member type '(Integer Fraction F32 F64 Bit IFix UFix I8 U8 I16 U16 I32 U32 I64 U64))
            '(:clonable cl:t :flushable cl:t)
            '(:clonable cl:t))))
 
@@ -245,12 +245,12 @@ The function `general/` is partial, and will error produce a run-time error if t
          (declare ,sign-spec (,type -> ,type))
          (define (,sign-spec n)
            (coalton++:unsafe
-             (lisp ,(%exact-real-options type) (-> ,type) (n)
+             (lisp ,(%native-real-options type) (-> ,type) (n)
                (cl:signum n))))))))
 
 ;; The absolute value of the minimum signed fixed-width integer does not fit.
 (cl:defmacro %define-abs-native (type cl:&aux
-                                 (flushable (cl:and (cl:member type '(Integer Fraction UFix U8 U16 U32 U64)) cl:t)))
+                                 (flushable (cl:and (cl:member type '(Integer Fraction F32 F64 UFix U8 U16 U32 U64)) cl:t)))
   (cl:let ((abs (coalton-impl/util:mksym cl:t type "-ABS")))
     `(cl:progn
        (coalton-toplevel
