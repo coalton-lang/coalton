@@ -52,5 +52,5 @@
   (inline)
   (declare concat-string (String * String -> String))
   (define (concat-string a b)
-    (lisp (-> String) (a b)
+    (lisp (:clonable t) (-> String) (a b)
       (cl:concatenate 'cl:string a b))))

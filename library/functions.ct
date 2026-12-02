@@ -37,7 +37,7 @@
     "Deprecated: Use `show`.
 
 Print a line to `cl:*standard-output*`."
-    (lisp (-> Void) (str)
+    (lisp (:clonable t) (-> Void) (str)
       (cl:progn
         (cl:format cl:t "~A~%" str)
         (cl:values))))
@@ -47,7 +47,7 @@ Print a line to `cl:*standard-output*`."
     "Deprecated: Use `show` or explicit formatting.
 
 Print a line to `cl:*standard-output*` in the form \"{STR}: {ITEM}\"."
-    (lisp (-> Void) (str item)
+    (lisp (:clonable t) (-> Void) (str item)
       (cl:progn
         (cl:format cl:t "~A: ~A~%" str item)
         (cl:values))))
@@ -60,7 +60,7 @@ Print a line to `cl:*standard-output*` in the form \"{STR}: {ITEM}\"."
   (inline)
   (declare unsafe-pointer-eq? (:a * :a -> Boolean))
   (define (unsafe-pointer-eq? a b)
-    (lisp (-> Boolean) (a b)
+    (lisp (:clonable t :flushable t) (-> Boolean) (a b)
       (to-boolean (cl:eq a b))))
 
   ;;

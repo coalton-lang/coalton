@@ -276,6 +276,7 @@ The generated method will be shaped like this:
                                                                       cfields
                                                                       :initial-value (parser:make-node-lisp
                                                                                       :location location
+                                                                                      :options '(:clonable t :flushable t)
                                                                                       :output-types (list (parser:make-tycon
                                                                                                            :location location
                                                                                                            :name 'classes:hash))

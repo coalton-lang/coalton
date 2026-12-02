@@ -51,7 +51,7 @@ supported 64-bit implementation."))))
   (define (unsafe-cast x)
     "Both :ANY and :OTHER must be natively represented by a subtype of `cl:integer', and X must be a valid member of :OTHER."
     (coalton++:unsafe
-      (lisp (-> :to) (x) x)))
+      (lisp (:clonable t :flushable t) (-> :to) (x) x)))
 
   (inline)
   (declare cast-if-inbounds
@@ -144,7 +144,7 @@ cannot be represented in :TO. These fall into a few categories:
        (inline)
        (define (into x)
          (coalton++:unsafe
-           (lisp (-> ,coalton-float) (x)
+           (lisp (:clonable t :flushable t) (-> ,coalton-float) (x)
              (cl:coerce x ',lisp-float)))))))
 
 ;; Only exact conversions
@@ -169,14 +169,14 @@ cannot be represented in :TO. These fall into a few categories:
     (inline)
     (define (into x)
       (coalton++:unsafe
-        (lisp (-> F64) (x)
+        (lisp (:clonable t) (-> F64) (x)
           (cl:coerce x 'cl:double-float))))))
 
 ;; Allow Integer -> {Single,Double}-Float conversions
 (coalton-toplevel
   (define-instance (TryInto Integer F32)
     (define (tryInto x)
-      (lisp (-> (Optional F32)) (x)
+      (lisp (:clonable t) (-> (Optional F32)) (x)
         (cl:let ((y (cl:ignore-errors (cl:coerce x 'cl:single-float))))
           (cl:if (cl:null y)
                  None
@@ -184,7 +184,7 @@ cannot be represented in :TO. These fall into a few categories:
 
   (define-instance (TryInto Integer F64)
     (define (tryInto x)
-      (lisp (-> (Optional F64)) (x)
+      (lisp (:clonable t) (-> (Optional F64)) (x)
         (cl:let ((y (cl:ignore-errors (cl:coerce x 'cl:double-float))))
           (cl:if (cl:null y)
                  None
@@ -194,7 +194,7 @@ cannot be represented in :TO. These fall into a few categories:
   (cl:defmacro integer-tryinto-float (integer lisp-float float pow)
     `(define-instance (TryInto ,integer ,float)
        (define (tryInto x)
-         (lisp (-> (Optional ,float)) (x)
+         (lisp (:clonable t :flushable t) (-> (Optional ,float)) (x)
            (cl:if (cl:< ,(cl:- (cl:expt 2 pow)) x ,(cl:expt 2 pow))
                   (cl:let ((y (cl:ignore-errors (cl:coerce x ',lisp-float))))
                     (cl:if (cl:null y)

@@ -55,7 +55,7 @@ It is permitted for any of `make`, `unsafe-aref`, or `unsafe-set!` to error."
     "Read the element at `index` of the random-access storage `storage`. Return `None` if the read is out-of-bounds or not permitted."
     (let storage-length = (length storage))
     (if (and (readable? storage)
-             (lisp (-> Boolean) (index storage-length)
+             (lisp (:clonable t :flushable t) (-> Boolean) (index storage-length)
                (to-boolean (cl:< index storage-length))))
         (Some (unsafe-aref storage index))
         None))
@@ -66,7 +66,7 @@ It is permitted for any of `make`, `unsafe-aref`, or `unsafe-set!` to error."
     "Write the element `value` at `index` of the random-access storage `storage`. Return `None` if the write is out-of-bounds or not permitted."
     (let storage-length = (length storage))
     (if (and (writable? storage)
-             (lisp (-> Boolean) (index storage-length)
+             (lisp (:clonable t :flushable t) (-> Boolean) (index storage-length)
                (to-boolean (cl:< index storage-length))))
         (progn
           (unsafe-set! storage index value)
@@ -90,9 +90,9 @@ It is permitted for any of `make`, `unsafe-aref`, or `unsafe-set!` to error."
     (let ((storage-length (length storage)))
       (if (and (writable? storage)
                (readable? storage)
-               (lisp (-> Boolean) (index1 storage-length)
+               (lisp (:clonable t :flushable t) (-> Boolean) (index1 storage-length)
                  (to-boolean (cl:< index1 storage-length)))
-               (lisp (-> Boolean) (index2 storage-length)
+               (lisp (:clonable t :flushable t) (-> Boolean) (index2 storage-length)
                  (to-boolean (cl:< index2 storage-length))))
           (progn
             (unsafe-rotate! storage index1 index2)

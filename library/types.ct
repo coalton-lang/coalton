@@ -69,54 +69,54 @@ The compiler will auto-generate instances of `RuntimeRepr` for all defined types
   (define-instance (RuntimeRepr Boolean)
     (inline)
     (define (runtime-repr _)
-      (lisp (-> LispType) () 'cl:boolean)))
+      (lisp (:clonable t :flushable t) (-> LispType) () 'cl:boolean)))
 
   (define-instance (RuntimeRepr Char)
     (inline)
     (define (runtime-repr _)
-      (lisp (-> LispType) () 'cl:character)))
+      (lisp (:clonable t :flushable t) (-> LispType) () 'cl:character)))
 
   (define-instance (RuntimeRepr Integer)
     (inline)
     (define (runtime-repr _)
-      (lisp (-> LispType) () 'cl:integer)))
+      (lisp (:clonable t :flushable t) (-> LispType) () 'cl:integer)))
 
   (define-instance (RuntimeRepr F32)
     (inline)
     (define (runtime-repr _)
-      (lisp (-> LispType) () 'cl:single-float)))
+      (lisp (:clonable t :flushable t) (-> LispType) () 'cl:single-float)))
 
   (define-instance (RuntimeRepr F64)
     (inline)
     (define (runtime-repr _)
-      (lisp (-> LispType) () 'cl:double-float)))
+      (lisp (:clonable t :flushable t) (-> LispType) () 'cl:double-float)))
 
   (define-instance (RuntimeRepr String)
     (inline)
     (define (runtime-repr _)
-      (lisp (-> LispType) () 'cl:string)))
+      (lisp (:clonable t :flushable t) (-> LispType) () 'cl:string)))
 
   (define-instance (RuntimeRepr Fraction)
     (inline)
     (define (runtime-repr _)
-      (lisp (-> LispType) () 'cl:rational)))
+      (lisp (:clonable t :flushable t) (-> LispType) () 'cl:rational)))
 
   (define-instance (RuntimeRepr (:a -> :b))
     (inline)
     (define (runtime-repr _)
-      (lisp (-> LispType) () 'cl:function)))
+      (lisp (:clonable t :flushable t) (-> LispType) () 'cl:function)))
 
   (define-instance (RuntimeRepr (List :a))
     (inline)
     (define (runtime-repr _)
-      (lisp (-> LispType) () 'cl:list)))
+      (lisp (:clonable t :flushable t) (-> LispType) () 'cl:list)))
 
   (define-instance (RuntimeRepr (Optional :a))
     (inline)
     (define (runtime-repr _)
       ;; If using `cl:t` proves to be inefficient we could try to
       ;; improve this, perhaps using proxy-inner.
-      (lisp (-> LispType) () 'cl:t)))
+      (lisp (:clonable t :flushable t) (-> LispType) () 'cl:t)))
 
   ;; The compiler will not auto-generate RuntimeRepr instances for
   ;; types defined in this file to avoid circular dependencies.
@@ -124,12 +124,12 @@ The compiler will auto-generate instances of `RuntimeRepr` for all defined types
   (define-instance (RuntimeRepr LispType)
     (inline)
     (define (runtime-repr _)
-      (lisp (-> LispType) () '(cl:or cl:symbol cl:list))))
+      (lisp (:flushable t) (-> LispType) () '(cl:or cl:symbol cl:list))))
 
   (define-instance (RuntimeRepr (Proxy :a))
     (inline)
     (define (runtime-repr _)
-      (lisp (-> LispType) () '(cl:member 'proxy/proxy)))))
+      (lisp (:flushable t) (-> LispType) () '(cl:member 'proxy/proxy)))))
 
 #+sb-package-locks
 (sb-ext:lock-package "COALTON/TYPES")

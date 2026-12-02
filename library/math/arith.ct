@@ -107,16 +107,16 @@ The function `general/` is partial, and will error produce a run-time error if t
   (define-instance (Transfinite F32)
     (define infinity
       (coalton++:unsafe
-        (lisp (-> F32) ()
+        (lisp (:clonable t :flushable t) (-> F32) ()
           float-features:single-float-positive-infinity)))
     (define nan
       (coalton++:unsafe
-        (lisp (-> F32) ()
+        (lisp (:clonable t :flushable t) (-> F32) ()
           float-features:single-float-nan)))
     (inline)
     (define (nan? x)
       (coalton++:unsafe
-        (Lisp (-> Boolean) (x)
+        (Lisp (:clonable t) (-> Boolean) (x)
           #+(not allegro)
           (float-features:float-NaN-p x)
           #+allegro
@@ -124,22 +124,22 @@ The function `general/` is partial, and will error produce a run-time error if t
     (inline)
     (define (infinite? x)
       (coalton++:unsafe
-        (Lisp (-> Boolean) (x)
+        (Lisp (:clonable t) (-> Boolean) (x)
           (float-features:float-infinity-p x)))))
 
   (define-instance (Transfinite F64)
     (define infinity
       (coalton++:unsafe
-        (lisp (-> F64) ()
+        (lisp (:clonable t :flushable t) (-> F64) ()
           float-features:double-float-positive-infinity)))
     (define nan
       (coalton++:unsafe
-        (lisp (-> F64) ()
+        (lisp (:clonable t :flushable t) (-> F64) ()
           float-features:double-float-nan)))
     (inline)
     (define (nan? x)
       (coalton++:unsafe
-        (Lisp (-> Boolean) (x)
+        (Lisp (:clonable t) (-> Boolean) (x)
           #+(not allegro)
           (float-features:float-NaN-p x)
           #+allegro
@@ -147,7 +147,7 @@ The function `general/` is partial, and will error produce a run-time error if t
     (inline)
     (define (infinite? x)
       (coalton++:unsafe
-        (Lisp (-> Boolean) (x)
+        (Lisp (:clonable t) (-> Boolean) (x)
           (float-features:float-infinity-p x)))))
 
   (inline)
@@ -178,7 +178,7 @@ The function `general/` is partial, and will error produce a run-time error if t
   (define (ash x n)
     "Compute the \"arithmetic shift\" of `x` by `n`."
     (coalton++:unsafe
-      (lisp (-> Integer) (x n) (cl:ash x n))))
+      (lisp (:clonable t) (-> Integer) (x n) (cl:ash x n))))
 
   (inline)
   (declare 1+ ((Num :num) => :num -> :num))
@@ -228,6 +228,14 @@ The function `general/` is partial, and will error produce a run-time error if t
     "Is `x` not zero?"
     (/= x 0)))
 
+;; Only for primitives that are total on these exact types. Floating-point
+;; operations can signal or set exception flags in the caller's FP environment.
+(cl:eval-when (:compile-toplevel :load-toplevel :execute)
+  (cl:defun %exact-real-options (type)
+    (cl:if (cl:member type '(Integer Fraction Bit IFix UFix I8 U8 I16 U16 I32 U32 I64 U64))
+           '(:clonable cl:t :flushable cl:t)
+           '(:clonable cl:t))))
+
 (cl:defmacro %define-sign-native (type)
   (cl:let ((sign-spec (coalton-impl/util:mksym cl:t type "-SIGN")))
     `(cl:progn
@@ -237,10 +245,12 @@ The function `general/` is partial, and will error produce a run-time error if t
          (declare ,sign-spec (,type -> ,type))
          (define (,sign-spec n)
            (coalton++:unsafe
-             (lisp (-> ,type) (n)
+             (lisp ,(%exact-real-options type) (-> ,type) (n)
                (cl:signum n))))))))
 
-(cl:defmacro %define-abs-native (type)
+;; The absolute value of the minimum signed fixed-width integer does not fit.
+(cl:defmacro %define-abs-native (type cl:&aux
+                                 (flushable (cl:and (cl:member type '(Integer Fraction UFix U8 U16 U32 U64)) cl:t)))
   (cl:let ((abs (coalton-impl/util:mksym cl:t type "-ABS")))
     `(cl:progn
        (coalton-toplevel
@@ -249,7 +259,7 @@ The function `general/` is partial, and will error produce a run-time error if t
          (declare ,abs (,type -> ,type))
          (define (,abs n)
            (coalton++:unsafe
-             (lisp (-> ,type) (n)
+             (lisp (:clonable cl:t :flushable ,flushable) (-> ,type) (n)
                (cl:abs n))))))))
 
 (%define-sign-native Bit)

@@ -60,7 +60,7 @@
     (when (> end (%length v))
       (error "Slice cannot extend beyond length of backing vector."))
 
-    (lisp (-> (Slice :a)) (v start len)
+    (lisp (:clonable t) (-> (Slice :a)) (v start len)
       (cl:make-array
        len
        :element-type cl:t
@@ -71,7 +71,7 @@
   (declare length (Slice :a -> UFix))
   (define (length s)
     "Returns the length of `s`."
-    (lisp (-> UFix) (s)
+    (lisp (:clonable t :flushable t) (-> UFix) (s)
       (cl:length s)))
 
   (inline)
@@ -79,7 +79,7 @@
   (define (set! idx item s)
     "Set the element at index `idx` in `s` to `item`."
     (progn
-      (lisp (-> :any) (idx item s)
+      (lisp (:clonable t) (-> :any) (idx item s)
         (cl:setf (cl:aref s idx) item))
       (values)))
 
@@ -95,7 +95,7 @@
   (declare index-unsafe (UFix * (Slice :a) -> :a))
   (define (index-unsafe idx s)
     "Lookup the element at `index` in `s` without bounds checking."
-    (lisp (-> :a) (idx s)
+    (lisp (:clonable t) (-> :a) (idx s)
       (cl:aref s idx)))
 
   (declare iter-sliding ((Sliceable (:b :a)) => UFix * :b :a -> iter:Iterator (Slice :a)))
@@ -181,7 +181,7 @@
       (when (/= (vector:length vec) (vector:capacity vec))
         ;; A SLICE cannot grow, so release unused backing capacity.
         (vector:set-capacity! (vector:length vec) vec))
-      (lisp (-> (Slice :a)) (vec) vec)))
+      (lisp (:clonable t :flushable t) (-> (Slice :a)) (vec) vec)))
 
   (define-instance (Eq :a => Eq (Slice :a))
     (define (== s1 s2)
@@ -196,14 +196,14 @@
 
   (define-instance (Foldable Slice)
     (define (fold f init s)
-      (lisp (-> :a) (f init s)
+      (lisp (:clonable t) (-> :a) (f init s)
         (cl:reduce
          (cl:lambda (b a)
            (call-coalton-function f b a))
          s
          :initial-value init)))
     (define (foldr f init s)
-      (lisp (-> :a) (f init s)
+      (lisp (:clonable t) (-> :a) (f init s)
         (cl:reduce
          (cl:lambda (a b)
            (call-coalton-function f a b))

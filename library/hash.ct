@@ -38,19 +38,20 @@
   (inline)
   (declare combine-hashes (Hash * Hash -> Hash))
   (define (combine-hashes lhs rhs)
-    (lisp (-> Hash) (lhs rhs)
+    ;; The Allegro mixer does not mask its result to the Hash width.
+    (lisp (:clonable t :flushable #+allegro nil #-allegro t) (-> Hash) (lhs rhs)
       (lisp-combine-hashes lhs rhs)))
 
   (inline)
   (declare combine-hashes-order-independent (Hash * Hash -> Hash))
   (define (combine-hashes-order-independent lhs rhs)
-    (lisp (-> Hash) (lhs rhs)
+    (lisp (:clonable t :flushable t) (-> Hash) (lhs rhs)
       (cl:logxor lhs rhs)))
 
   (define-instance (Eq Hash)
     (inline)
     (define (== a b)
-      (lisp (-> Boolean) (a b)
+      (lisp (:clonable t :flushable t) (-> Boolean) (a b)
         (cl:= a b))))
 
   (define-instance (Ord Hash)
@@ -58,7 +59,7 @@
     (define (<=> a b)
       (if (== a b)
           EQ
-          (if (lisp (-> Boolean) (a b) (to-boolean (cl:> a b)))
+          (if (lisp (:clonable t :flushable t) (-> Boolean) (a b) (to-boolean (cl:> a b)))
               GT
               LT))))
 
@@ -69,13 +70,13 @@
 
   (define-instance (Monoid Hash)
     (define mempty
-      (lisp (-> Hash) ()
+      (lisp (:clonable t :flushable t) (-> Hash) ()
         0)))
 
   (define-instance (Default Hash)
     (inline)
     (define (default)
-      (lisp (-> Hash) ()
+      (lisp (:clonable t :flushable t) (-> Hash) ()
         0)))
 
   (define-sxhash-hasher Hash))

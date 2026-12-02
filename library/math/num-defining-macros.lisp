@@ -61,14 +61,15 @@
      (inline)
      (define (== a b)
        (coalton++:unsafe
-         (lisp (:clonable cl:t) (-> Boolean) (a b)
+         (lisp ,(coalton/math/arith::%exact-real-options type) (-> Boolean) (a b)
            ;; Use cl:= so that (== 0.0 -0.0) => True
            (cl:= a b))))))
 
 
 ;;; Utilities to define Ord types.
 (cl:defmacro define-ord (type)
-  (cl:let ((>-spec (coalton-impl/util:mksym cl:t type "->"))
+  (cl:let ((options (coalton/math/arith::%exact-real-options type))
+           (>-spec (coalton-impl/util:mksym cl:t type "->"))
            (>=-spec (coalton-impl/util:mksym cl:t type "->="))
            (<-spec (coalton-impl/util:mksym cl:t type "-<"))
            (<=-spec (coalton-impl/util:mksym cl:t type "-<="))
@@ -83,7 +84,7 @@
          (inline)
          (define (<=> a b)
            (coalton++:unsafe
-             (lisp (:clonable cl:t) (-> Ordering) (a b)
+             (lisp ,options (-> Ordering) (a b)
                (cl:cond
                  ((cl:< a b)
                   LT)
@@ -97,7 +98,7 @@
        (declare ,>-spec (,type * ,type -> Boolean))
        (define (,>-spec a b)
          (coalton++:unsafe
-           (lisp (:clonable cl:t) (-> Boolean) (a b)
+           (lisp ,options (-> Boolean) (a b)
              (to-boolean (cl:> a b)))))
 
        (specialize >= ,>=-spec (,type * ,type -> Boolean))
@@ -105,7 +106,7 @@
        (declare ,>=-spec (,type * ,type -> Boolean))
        (define (,>=-spec a b)
          (coalton++:unsafe
-           (lisp (:clonable cl:t) (-> Boolean) (a b)
+           (lisp ,options (-> Boolean) (a b)
              (to-boolean (cl:>= a b)))))
 
        (specialize < ,<-spec (,type * ,type -> Boolean))
@@ -113,7 +114,7 @@
        (declare ,<-spec (,type * ,type -> Boolean))
        (define (,<-spec a b)
          (coalton++:unsafe
-           (lisp (:clonable cl:t) (-> Boolean) (a b)
+           (lisp ,options (-> Boolean) (a b)
              (to-boolean (cl:< a b)))))
 
        (specialize <= ,<=-spec (,type * ,type -> Boolean))
@@ -121,7 +122,7 @@
        (declare ,<=-spec (,type * ,type -> Boolean))
        (define (,<=-spec a b)
          (coalton++:unsafe
-           (lisp (:clonable cl:t) (-> Boolean) (a b)
+           (lisp ,options (-> Boolean) (a b)
              (to-boolean (cl:<= a b)))))
 
        (specialize min ,min-spec (,type * ,type -> ,type))
@@ -129,7 +130,7 @@
        (declare ,min-spec (,type * ,type -> ,type))
        (define (,min-spec a b)
          (coalton++:unsafe
-           (lisp (:clonable cl:t) (-> ,type) (a b)
+           (lisp ,options (-> ,type) (a b)
              (cl:min a b))))
 
        (specialize max ,max-spec (,type * ,type -> ,type))
@@ -137,7 +138,7 @@
        (declare ,max-spec (,type * ,type -> ,type))
        (define (,max-spec a b)
          (coalton++:unsafe
-           (lisp (:clonable cl:t) (-> ,type) (a b)
+           (lisp ,options (-> ,type) (a b)
              (cl:max a b)))))))
 
 
@@ -168,31 +169,33 @@
 (%define-overflow-handler %handle-64bit-overflow 64)
 (%define-overflow-handler %handle-fixnum-overflow #.+fixnum-bits+)
 
-(cl:defmacro define-num-checked (type overflow-handler)
+(cl:defmacro define-num-checked (type overflow-handler cl:&aux
+                                 (flushable (cl:and (cl:eq type 'Integer)
+                                                    (cl:eq overflow-handler 'cl:identity))))
   "Define a `Num' instance for TYPE which signals on overflow."
   `(define-instance (Num ,type)
      (inline)
      (define (+ a b)
        (coalton++:unsafe
-         (lisp (:clonable cl:t) (-> ,type) (a b)
+         (lisp (:clonable cl:t :flushable ,flushable) (-> ,type) (a b)
            (,overflow-handler (cl:+ a b)))))
 
      (inline)
      (define (- a b)
        (coalton++:unsafe
-         (lisp (:clonable cl:t) (-> ,type) (a b)
+         (lisp (:clonable cl:t :flushable ,flushable) (-> ,type) (a b)
            (,overflow-handler (cl:- a b)))))
 
      (inline)
      (define (* a b)
        (coalton++:unsafe
-         (lisp (:clonable cl:t) (-> ,type) (a b)
+         (lisp (:clonable cl:t :flushable ,flushable) (-> ,type) (a b)
            (,overflow-handler (cl:* a b)))))
 
      (inline)
      (define (fromInt x)
        (coalton++:unsafe
-         (lisp (:clonable cl:t) (-> ,type) (x)
+         (lisp (:clonable cl:t :flushable ,flushable) (-> ,type) (x)
            (,overflow-handler x))))))
 
 (cl:defmacro define-num-wrapping (type bits)
@@ -201,25 +204,25 @@
      (inline)
      (define (+ a b)
        (coalton++:unsafe
-         (lisp (:clonable cl:t) (-> ,type) (a b)
+         (lisp (:clonable cl:t :flushable cl:t) (-> ,type) (a b)
            (cl:values (cl:mod (cl:+ a b) ,(cl:expt 2 bits))))))
 
      (inline)
      (define (- a b)
        (coalton++:unsafe
-         (lisp (:clonable cl:t) (-> ,type) (a b)
+         (lisp (:clonable cl:t :flushable cl:t) (-> ,type) (a b)
            (cl:values (cl:mod (cl:- a b) ,(cl:expt 2 bits))))))
 
      (inline)
      (define (* a b)
        (coalton++:unsafe
-         (lisp (:clonable cl:t) (-> ,type) (a b)
+         (lisp (:clonable cl:t :flushable cl:t) (-> ,type) (a b)
            (cl:values (cl:mod (cl:* a b) ,(cl:expt 2 bits))))))
 
      (inline)
      (define (fromInt x)
        (coalton++:unsafe
-         (lisp (:clonable cl:t) (-> ,type) (x)
+         (lisp (:clonable cl:t :flushable cl:t) (-> ,type) (x)
            (cl:values (cl:mod x ,(cl:expt 2 bits))))))))
 
 
@@ -278,7 +281,7 @@
      (define (tryInto x)
        (if (finite? x)
            (Some (coalton++:unsafe
-                   (lisp (-> Fraction) (x) (cl:rational x))))
+                   (lisp (:clonable cl:t :flushable cl:t) (-> Fraction) (x) (cl:rational x))))
            None))))
 
 
@@ -306,7 +309,7 @@
          negative-infinity)
 
          (True
-          (lisp (-> ,type) (x y)
+          (lisp (:clonable cl:t) (-> ,type) (x y)
             (#+(not ccl) cl:progn
                #+ccl ff:with-float-traps-masked #+ccl cl:t
                (cl:/ x y))))))
@@ -319,7 +322,7 @@
          infinity)
 
          (True
-          (lisp (-> ,type) (x)
+          (lisp (:clonable cl:t) (-> ,type) (x)
             (#+(not ccl) cl:progn
                #+ccl ff:with-float-traps-masked #+ccl cl:t
                (cl:/ x))))))))
@@ -330,6 +333,7 @@
        (define (general/ x y)
          (if (== y 0)
              (/ (fromInt x) (fromInt y))
+           ;; The fallback compiles Coalton expressions in the enclosing compiler environment.
            (lisp (-> ,type) (x y)
              (cl:or (cl:ignore-errors (cl:coerce (cl:/ x y) ',lisp-type))
                     (cl:if (cl:eq (cl:< x 0) (cl:< y 0))
@@ -347,31 +351,31 @@
      (inline)
      (define (bits:and a b)
        (coalton++:unsafe
-         (lisp (-> ,type) (a b)
+         (lisp (:clonable cl:t :flushable cl:t) (-> ,type) (a b)
            (cl:logand a b))))
 
      (inline)
      (define (bits:or a b)
        (coalton++:unsafe
-         (lisp (-> ,type) (a b)
+         (lisp (:clonable cl:t :flushable cl:t) (-> ,type) (a b)
            (cl:logior a b))))
 
      (inline)
      (define (bits:xor a b)
        (coalton++:unsafe
-         (lisp (-> ,type) (a b)
+         (lisp (:clonable cl:t :flushable cl:t) (-> ,type) (a b)
            (cl:logxor a b))))
 
      (inline)
      (define (bits:not a)
        (coalton++:unsafe
-         (lisp (-> ,type) (a)
+         (lisp (:clonable cl:t :flushable cl:t) (-> ,type) (a)
            (cl:lognot a))))
 
      (inline)
      (define (bits:shift k a)
        (coalton++:unsafe
-         (lisp (-> ,type) (k a)
+         (lisp (:clonable cl:t) (-> ,type) (k a)
            (cl:ash a k))))))
 
 ;;; The fixed-width bodies are written so that SBCL's modular arithmetic
@@ -400,31 +404,31 @@
        (inline)
        (define (bits:and a b)
          (coalton++:unsafe
-           (lisp (-> ,type) (a b)
+           (lisp (:clonable cl:t :flushable cl:t) (-> ,type) (a b)
              (cl:logand a b))))
 
        (inline)
        (define (bits:or a b)
          (coalton++:unsafe
-           (lisp (-> ,type) (a b)
+           (lisp (:clonable cl:t :flushable cl:t) (-> ,type) (a b)
              (cl:logior a b))))
 
        (inline)
        (define (bits:xor a b)
          (coalton++:unsafe
-           (lisp (-> ,type) (a b)
+           (lisp (:clonable cl:t :flushable cl:t) (-> ,type) (a b)
              (cl:logxor a b))))
 
        (inline)
        (define (bits:not a)
          (coalton++:unsafe
-           (lisp (-> ,type) (a)
+           (lisp (:clonable cl:t :flushable cl:t) (-> ,type) (a)
              (cl:logxor a ,mask))))
 
        (inline)
        (define (bits:shift k a)
          (coalton++:unsafe
-           (lisp (-> ,type) (k a)
+           (lisp (:clonable cl:t :flushable cl:t) (-> ,type) (k a)
              ,(cl:if (cl:< width 64)
                      `(cl:if (cl:<= k 0)
                              (cl:ash a (cl:max k ,(cl:- width)))
@@ -441,25 +445,25 @@
        (inline)
        (define (bits:and a b)
          (coalton++:unsafe
-           (lisp (-> ,type) (a b)
+           (lisp (:clonable cl:t :flushable cl:t) (-> ,type) (a b)
              (cl:logand a b))))
 
        (inline)
        (define (bits:or a b)
          (coalton++:unsafe
-           (lisp (-> ,type) (a b)
+           (lisp (:clonable cl:t :flushable cl:t) (-> ,type) (a b)
              (cl:logior a b))))
 
        (inline)
        (define (bits:xor a b)
          (coalton++:unsafe
-           (lisp (-> ,type) (a b)
+           (lisp (:clonable cl:t :flushable cl:t) (-> ,type) (a b)
              (cl:logxor a b))))
 
        (inline)
        (define (bits:not a)
          (coalton++:unsafe
-           (lisp (-> ,type) (a)
+           (lisp (:clonable cl:t :flushable cl:t) (-> ,type) (a)
              (cl:lognot a))))
 
        ;; Left shifts are done on the unsigned bit pattern because SBCL
@@ -468,7 +472,7 @@
        (inline)
        (define (bits:shift k a)
          (coalton++:unsafe
-           (lisp (-> ,type) (k a)
+           (lisp (:clonable cl:t :flushable cl:t) (-> ,type) (k a)
              ,(cl:if (cl:< width 64)
                      `(cl:if (cl:<= k 0)
                              (cl:ash a (cl:max k ,(cl:- 1 width)))

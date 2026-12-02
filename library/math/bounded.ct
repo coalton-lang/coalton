@@ -61,18 +61,18 @@
   (define-instance (Bounded IFix)
     (define minBound
       (coalton++:unsafe
-        (lisp (-> IFix) ()
+        (lisp (:clonable t :flushable t) (-> IFix) ()
           cl:most-negative-fixnum)))
     (define maxBound
       (coalton++:unsafe
-        (lisp (-> IFix) ()
+        (lisp (:clonable t :flushable t) (-> IFix) ()
           cl:most-positive-fixnum))))
 
   (define-instance (Bounded UFix)
     (define minBound 0)
     (define maxBound
       (coalton++:unsafe
-        (lisp (-> UFix) ()
+        (lisp (:clonable t :flushable t) (-> UFix) ()
           cl:most-positive-fixnum)))))
 
 #+sb-package-locks

@@ -59,7 +59,7 @@
         (let (values _a _b) = (lisp (:flushable t) (-> Integer * Integer) (y) (cl:values y y)))
         (let ((_ignored (lisp (:flushable t) (-> Integer) (y) (cl:1+ y))))
           (lisp (:flushable t) (-> Void) (y) (cl:values))
-          (observe (+ x 1))))
+          (observe (lisp (-> Integer) (x) (cl:1+ x)))))
       (declare keep-host (Integer -> Integer * Integer))
       (define (keep-host x)
         (lisp (:flushable nil) (-> Void) (x) (cl:push x coalton-tests::*codegen-events*) (cl:values))

@@ -23,3 +23,7 @@ With `:clonable t`, the compiler may copy the code into another function. Callin
 Cloning code does not permit evaluating it more often, earlier, later, or not at all. `:clonable` and `:flushable` are independent. Neither one implies that a function object passed to Lisp will not escape.
 
 The monomorphizer requires this permission for embedded Lisp in the body it proposes to clone, whether specializing dictionaries or callbacks. A callback copied into that body must meet the same requirement. The annotations do not change the meaning of Common Lisp declarations, explicit inlining directives, or `unsafe`.
+
+In the standard library, an unused `Cons` allocation can be omitted: nobody can observe the fresh cons, but its operands still run. As with scalar replacement, the optimizer need not reproduce heap exhaustion from that dead allocation. This does not authorize discarding `gensym`, which advances a counter, or an allocation with an unchecked dimension that can signal a bounds error.
+
+Macro-generated primitives need permissions appropriate to the *particular expansion*. Unsigned wrapping addition is flushable, but checked signed addition must still signal overflow, and floating-point operations can trap even when their exact counterparts are total.

@@ -133,11 +133,11 @@ the low `n` bits of `x` in reverse order, with zeros above them."
        (define-instance (ReverseBits ,type)
          (inline)
          (define (reverse-bits x)
-           (lisp (-> ,type) (x)
+           (lisp (:clonable t :flushable t) (-> ,type) (x)
              (cl:ash (rbit x) ,(cl:- width 64))))
          (inline)
          (define (reverse-n-bits n x)
-           (lisp (-> ,type) (n x)
+           (lisp (:clonable t :flushable t) (-> ,type) (n x)
              (cl:let ((reversed (cl:ash (rbit x) ,(cl:- width 64))))
                (cl:cond
                  ((cl:<= n ,width)

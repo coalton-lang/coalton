@@ -58,27 +58,27 @@
   (declare new (Void -> Queue :a))
   (define (new)
     "Create a new empty queue."
-    (lisp (-> (Queue :a)) ()
+    (lisp (:clonable t :flushable t) (-> (Queue :a)) ()
       (make-queue-internal)))
 
   (inline)
   (declare length (Queue :a -> UFix))
   (define (length q)
     "Returns the length of `q`."
-    (lisp (-> UFix) (q)
+    (lisp (:clonable t :flushable t) (-> UFix) (q)
       (queue-internal-length q)))
 
   (inline)
   (declare empty? (Queue :a -> Boolean))
   (define (empty? q)
     "Is `q` empty?"
-    (lisp (-> Boolean) (q)
+    (lisp (:clonable t :flushable t) (-> Boolean) (q)
       (cl:null (queue-internal-elements q))))
 
   (declare copy (Queue :a -> Queue :a))
   (define (copy q)
     "Return a new queue containing the same elements as `q`."
-    (lisp (-> (Queue :a)) (q)
+    (lisp (:clonable t :flushable t) (-> (Queue :a)) (q)
       (cl:multiple-value-bind (elements last)
           ;; Copy the list, holding on to a reference to the last cons
           (cl:loop
@@ -99,7 +99,7 @@
   (define (clear! q)
     "Clear all elements from `q`."
     (progn
-      (lisp (-> :any) (q)
+      (lisp (:clonable t) (-> :any) (q)
         (cl:setf (queue-internal-elements q) cl:nil
                  (queue-internal-last q) cl:nil
                  (queue-internal-length q) 0))
@@ -109,7 +109,7 @@
   (define (push! item q)
     "Push `item` onto the end of `q`."
     (progn
-      (lisp (-> :any) (item q)
+      (lisp (:clonable t) (-> :any) (item q)
         (cl:let ((last (cl:cons item cl:nil)))
           (cl:if (cl:null (queue-internal-elements q))
                  ;; Set up the queue with the first element. Note that the same
@@ -143,7 +143,7 @@
   (declare pop-unsafe! (Queue :a -> :a))
   (define (pop-unsafe! q)
     "Remove and return the first item of `q` without checking if the queue is empty."
-    (lisp (-> :a) (q)
+    (lisp (:clonable t) (-> :a) (q)
       (cl:prog1
           (cl:or (cl:pop (queue-internal-elements q))
                  (cl:error "pop-unsafe! called on an empty Queue."))
@@ -161,7 +161,7 @@
   (declare peek-unsafe (Queue :a -> :a))
   (define (peek-unsafe q)
     "Peek at the first item of `q` without checking if the queue is empty."
-    (lisp (-> :a) (q)
+    (lisp (:clonable t) (-> :a) (q)
       (cl:or (cl:car (queue-internal-elements q))
              (cl:error "peek-unsafe called on an empty Queue."))))
 
@@ -177,7 +177,7 @@
   (declare index-unsafe (UFix * Queue :a -> :a))
   (define (index-unsafe idx q)
     "Return the `idx`th element of `q` without checking if the element exists."
-    (lisp (-> :a) (idx q)
+    (lisp (:clonable t) (-> :a) (idx q)
       (cl:nth idx (queue-internal-elements q))))
 
   (declare append (Queue :a * Queue :a -> Queue :a))
@@ -238,14 +238,14 @@
 
   (define-instance (Foldable Queue)
     (define (fold f init q)
-      (lisp (-> :a) (f init q)
+      (lisp (:clonable t) (-> :a) (f init q)
         (cl:reduce
          (cl:lambda (b a)
            (call-coalton-function f b a))
          (queue-internal-elements q)
          :initial-value init)))
     (define (foldr f init q)
-      (lisp (-> :a) (f init q)
+      (lisp (:clonable t) (-> :a) (f init q)
         (cl:reduce
          (cl:lambda (a b)
            (call-coalton-function f a b))

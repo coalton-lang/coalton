@@ -64,7 +64,7 @@ width of the type:
 For $x \\ge 0$, this is the smallest non-negative integer $k$ such that $x < 2^k$, so `(bit-length 0) = 0` and `(bit-length x) = 1 + (ilog 2 x)` for $x > 0$. For $x < 0$, `(bit-length x) = (bit-length (not x))`."
     (let ((n (coalton/math:toInteger x)))
       (coalton++:unsafe
-        (lisp (-> UFix) (n)
+        (lisp (:clonable t :flushable t) (-> UFix) (n)
           (cl:integer-length n))))))
 
 (cl:defmacro %define-bit-length-specialization (type)
@@ -75,7 +75,7 @@ For $x \\ge 0$, this is the smallest non-negative integer $k$ such that $x < 2^k
        (declare ,spec-name (,type -> UFix))
        (define (,spec-name x)
          (coalton++:unsafe
-           (lisp (-> UFix) (x)
+           (lisp (:clonable t :flushable t) (-> UFix) (x)
              (cl:integer-length x)))))))
 
 (%define-bit-length-specialization Bit)

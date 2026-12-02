@@ -129,7 +129,7 @@ whether it's even or odd)."
     (inline)
     (define (cls:fromInt x)
       (coalton++:unsafe
-        (lisp (:clonable t) (-> UFix) (x)
+        (lisp (:clonable t :flushable t) (-> UFix) (x)
           (cl:mod x #.(cl:expt 2 +unsigned-fixnum-bits+))))))
 
 

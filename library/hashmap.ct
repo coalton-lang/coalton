@@ -146,45 +146,45 @@ of empty hashmap, or nodes at the maximum depth."
   (inline)
   (declare tree-has-entry? (U32 * UFix -> Boolean))
   (define (tree-has-entry? mask index)
-    (lisp (-> Boolean) (mask index)
+    (lisp (:clonable t) (-> Boolean) (mask index)
       (cl:logtest mask (cl:ash 1 (cl:the (cl:unsigned-byte 64) index)))))
 
   (inline)
   (declare index->pos (U32 * UFix -> UFix))
   (define (index->pos mask index)
-    (lisp (-> UFix) (mask index)
+    (lisp (:clonable t) (-> UFix) (mask index)
       (cl:logcount (cl:logand mask (cl:1- (cl:ash 1 index))))))
 
   (inline)
   (declare mask-set (U32 * UFix -> U32))
   (define (mask-set mask index)
-    (lisp (-> U32) (mask index)
+    (lisp (:clonable t) (-> U32) (mask index)
       (cl:the cl:fixnum (cl:logior mask
                                    (cl:the cl:fixnum (cl:ash 1 index))))))
 
   (inline)
   (declare mask-clear (U32 * UFix -> U32))
   (define (mask-clear mask index)
-    (lisp (-> U32) (mask index)
+    (lisp (:clonable t) (-> U32) (mask index)
       (cl:logand mask (cl:lognot (cl:ash 1 index)))))
 
   ;; Single index to mask.
   (inline)
   (declare index->mask (UFix -> U32))
   (define (index->mask index)
-    (lisp (-> U32) (index) (cl:ash 1 index)))
+    (lisp (:clonable t) (-> U32) (index) (cl:ash 1 index)))
 
   (inline)
   (declare hbits (Hash :k => :k -> UFix))
   (define (hbits key)
     "Compute 'hash bits'.  It's easier for us to treat it as UFix than Hash."
     (let ((hv (hash key)))
-      (lisp (-> UFix) (hv) hv)))
+      (lisp (:clonable t :flushable t) (-> UFix) (hv) hv)))
 
   (declare trie-index (UFix * UFix -> UFix))
   (define (trie-index hb depth)
     "Extract index of trie at depth from hash bits"
-    (lisp (-> UFix) (hb depth trie-bit-mask trie-bits)
+    (lisp (:clonable t :flushable t) (-> UFix) (hb depth trie-bit-mask trie-bits)
       (cl:logand trie-bit-mask
                  (cl:ash hb (cl:- (cl:* trie-bits depth))))))
 
@@ -193,13 +193,13 @@ of empty hashmap, or nodes at the maximum depth."
   (inline)
   (declare unchanged? (:a * :a -> Boolean))
   (define (unchanged? a b)
-    (lisp (-> Boolean) (a b) (cl:eq a b)))
+    (lisp (:clonable t :flushable t) (-> Boolean) (a b) (cl:eq a b)))
 
   (declare chain-entries (HmNode :k :v -> List (HmEntry :k :v)))
   (define (chain-entries node)
     (match node
       ((Chain es) es)
-      (_ (lisp (-> :a) (node)
+      (_ (lisp (:clonable t) (-> :a) (node)
            (util:coalton-bug "Chain expected, but got ~s" node)))))
 
   (declare chain-replace (Eq :k => HmNode :k :v * :k * :v * Boolean
@@ -836,25 +836,25 @@ but not in both."
             (fn (node indent)
               (match node
                 ((Leaf entry)
-                 (lisp (-> Void) (entry indent)
+                 (lisp (:clonable t) (-> Void) (entry indent)
                    (cl:progn
                      (cl:format cl:t "~vALeaf: ~W~%"
                                 indent #\space entry)
                      (cl:values))))
                 ((Bud entry1 entry2)
-                 (lisp (-> Void) (entry1 entry2 indent)
+                 (lisp (:clonable t) (-> Void) (entry1 entry2 indent)
                    (cl:progn
                      (cl:format cl:t "~vABud: ~W~%"
                                 indent #\space (cl:list entry1 entry2))
                      (cl:values))))
                 ((Chain es)
-                 (lisp (-> Void) (es indent)
+                 (lisp (:clonable t) (-> Void) (es indent)
                    (cl:progn
                      (cl:format cl:t "~vAChain: ~W~%"
                                 indent #\space es)
                      (cl:values))))
                 ((Tree mask arr)
-                 (lisp (-> Void) (mask indent arr)
+                 (lisp (:clonable t) (-> Void) (mask indent arr)
                    (cl:progn
                      (cl:format cl:t "~vATree[~D]: ~32,'0B~%"
                                 indent #\space (arr:length arr) mask)
@@ -862,7 +862,7 @@ but not in both."
                  (dotimes (i max-arity)
                    (when (tree-has-entry? mask i)
                      (let ((pos (index->pos mask i)))
-                       (lisp (-> Void) (i indent)
+                       (lisp (:clonable t) (-> Void) (i indent)
                          (cl:progn
                            (cl:format cl:t "~vA~2d:~%" indent #\space i)
                            (cl:values)))
