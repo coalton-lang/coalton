@@ -87,12 +87,12 @@ error: Type mismatch
    |                                  ^^^^^^^^^^^^ Expected type '(EXPR FRACTION)' but got '(EXPR F32)'
 ```
 
-Coalton is currently used in production to build defense and [quantum computing software](https://coalton-lang.github.io/20220906-quantum-compiler/).
+Coalton is used in production to build defense and [quantum computing software](https://coalton-lang.github.io/20220906-quantum-compiler/).
 
 ## Getting started
 
 > [!WARNING]
-> Coalton has **not** reached "1.0" yet. This means that, from time to time, you may have a substandard user experience. While we try to be ANSI-conforming, Coalton is currently only tested on recent versions of SBCL, Allegro CL, and Clozure CL.
+> Coalton has **not** reached "1.0" yet. This means that, from time to time, you may have a substandard user experience. While we try to be ANSI-conforming, Coalton is currently only tested on recent versions of SBCL and Clozure CL.
 >
 > The version of Coalton that may be in Quicklisp may not be up-to-date.
 
