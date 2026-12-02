@@ -28,65 +28,66 @@
       (+ 1 (application-size (tapp-from ty)) (application-size (tapp-to ty)))
       1))
 
-(defun lisp-type (ty env &optional incomplete-types)
-  "Return a Lisp type containing every representation of TY. INCOMPLETE-TYPES
-are nominal definitions in an SCC whose representations are not installed yet."
+(defun lisp-type (ty env &optional pending-representations)
+  "Return a Lisp type containing every representation of TY. PENDING-REPRESENTATIONS
+maps names in the SCC being defined to their known Lisp types, or * if not yet known."
   (labels
-      ((representation (ty seen)
-         ;; The second value says whether the first is also a known storage
-         ;; specifier. Arrays are invariant in their upgraded element type:
-         ;; (SIMPLE-ARRAY T (*)) does not contain specialized float arrays.
+      ((representation (ty seen &optional storage-p)
+         ;; A value bound of T is not a storage specifier. Use * for unknown
+         ;; array storage, and the allocator's RuntimeRepr when it is known.
          (typecase ty
-           ((or tyvar tgen) (values 't nil))
+           ((or tyvar tgen) (if storage-p '* t))
            ((or tycon tapp)
             (destructuring-bind (head &rest args) (flatten-type ty)
-              (let ((name (and (tycon-p head) (tycon-name head))))
+              (let* ((name (and (tycon-p head) (tycon-name head)))
+                     (pending (assoc name pending-representations)))
                 (cond
-                  ((or (null name) (member name incomplete-types))
-                   (values 't nil))
+                  ((or (null name) (and pending (eq (cdr pending) '*)))
+                   (if storage-p '* t))
+                  (pending (cdr pending))
                   ((eq head *keyword-frame-type*)
-                   (values 'list t))
+                   'list)
                   ((function-type-p ty)
-                   (values 'function t))
+                   'function)
                   ((and args (complex-tycon-p name))
                    (cond
                      ((ty= (first args) *single-float-type*)
-                      (values '(complex single-float) t))
+                      '(complex single-float))
                      ((ty= (first args) *double-float-type*)
-                      (values '(complex double-float) t))
-                     (t
-                      (values `(or number ,name) nil))))
+                      '(complex double-float))
+                     (storage-p '*)
+                     (t `(or number ,name))))
                   ((and args (lisparray-tycon-p name))
-                   (multiple-value-bind (element known-p) (representation (first args) seen)
-                     (values `(simple-array ,(if known-p element '*) (*)) known-p)))
+                   (let ((element (representation (first args) seen t)))
+                     (if (and storage-p (eq element '*)) '* `(simple-array ,element (*)))))
                   (t
                    (let ((entry (lookup-type env name :no-error t)))
                      (cond
                        ((null entry)
                         ;; Compiler-generated nominal Lisp types.
-                        (values name t))
-                       ((type-entry-newtype entry)
+                        name)
+                       ((and (type-entry-newtype entry) (not storage-p))
                         (transparent-representation ty entry seen))
                        (t
-                        (values (type-entry-runtime-type entry) t)))))))))
-           (function-ty (values 'function t))
+                        (type-entry-runtime-type entry)))))))))
+           (function-ty 'function)
            (forall-ty
             (if (forall-ty-predicates ty)
-                (values 'function t)
-                (representation (forall-ty-body ty) seen)))
+                'function
+                (representation (forall-ty-body ty) seen storage-p)))
            (result-ty
             (let ((outputs (result-ty-output-types ty)))
               (cond
-                ((null outputs) (values 'null t))
-                ((null (rest outputs)) (representation (first outputs) seen))
+                ((null outputs) 'null)
+                ((null (rest outputs)) (representation (first outputs) seen storage-p))
                 (t
                  (util:coalton-bug "Unable to produce a single lisp type for multiple-value result ~S"
                                    ty)))))
-           (ty-scheme (representation (fresh-inst ty) seen))
+           (ty-scheme (representation (fresh-inst ty) seen storage-p))
            (qualified-ty
             (if (qualified-ty-predicates ty)
-                (values 'function t)
-                (representation (qualified-ty-type ty) seen)))
+                'function
+                (representation (qualified-ty-type ty) seen storage-p)))
            (t (util:coalton-bug "Unable to produce lisp type for ~S" ty))))
 
        (transparent-representation (ty entry seen)
@@ -96,16 +97,12 @@ are nominal definitions in an SCC whose representations are not installed yet."
                 (size (application-size ty))
                 (previous (assoc name seen)))
            (when (and previous (>= size (cdr previous)))
-             (return-from transparent-representation (values 't nil)))
+             (return-from transparent-representation t))
            (let* ((constructor (first (type-entry-constructors entry)))
                   (signature (qualified-ty-type (fresh-inst (lookup-value-type env constructor))))
                   (field (function-type-from signature)))
              (multiple-value-bind (subs possible-p)
-                 (unify:try-unify nil (function-return-type signature) ty :all)
-               (multiple-value-bind (bound known-p)
-                   (representation (if possible-p (subs:apply-substitution subs field) field)
-                                   (acons name size seen))
-                 ;; The RuntimeRepr instance used by array allocation is
-                 ;; compiled once for the whole newtype, not per application.
-                 (values bound (and known-p (equal bound (type-entry-runtime-type entry))))))))))
-    (values (representation ty nil))))
+                 (unify:try-unify nil (function-return-type signature) ty ':all)
+               (representation (if possible-p (subs:apply-substitution subs field) field)
+                               (acons name size seen)))))))
+    (representation ty nil)))

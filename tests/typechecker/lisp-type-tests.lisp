@@ -190,13 +190,15 @@
                     source)
                    env)
                   env)))))
+      (codegen-test-compile
+       "(repr :transparent) (define-type (Wrap :a) (Wrap :a))
+        (repr :transparent) (define-type Frame (Frame Tree))
+        (define-type Tree Tip (Next Frame))")
       (codegen-test-inspect
        "(define-type-alias (ArrayOf :v) (coalton/lisparray:LispArray :v))
         (repr :transparent)
         (define-type (Deck :stamp :index)
           (declare Bundle (ArrayOf :v -> Deck Boolean (List :v))))
-        (repr :transparent)
-        (define-type (Wrap :a) (Wrap :a))
         (repr :transparent)
         (define-type Hidden (declare Hide ((:f F64) -> Hidden)))
         (repr :transparent)
@@ -207,10 +209,15 @@
         (is (equal '(simple-array double-float (*)) (repr "(Wrap (Wrap (Deck Boolean (List F64))))")))
         (is (equal '(simple-array * (*)) (repr "(Deck Boolean :unknown)")))
         ;; Wrap has one erased RuntimeRepr even when its value type is closed.
-        (is (typep general (repr "(ArrayOf (Wrap F64))")))
-        (is (typep sample (repr "(ArrayOf (Wrap F64))")))
+        (is (equal '(simple-array t (*)) (repr "(ArrayOf (Wrap F64))")))
+        (is (equal '(simple-array t (*)) (repr "(ArrayOf (Wrap Integer))")))
+        (let ((array (codegen-test-eval "(coalton/lisparray:make 2 (Wrap 1.0d0))")))
+          (is (eq t (array-element-type array)))
+          (is (typep array (repr "(ArrayOf (Wrap F64))"))))
+        (is (eq (intern "TREE") (tc:type-entry-runtime-type
+                                 (tc:lookup-type entry:*global-environment* (intern "FRAME")))))
         (is (typep (make-array 1 :element-type t :displaced-to general) (repr "Hidden")))
-        (is (equal '(simple-array * (*)) (repr "(Grow F64)")))
+        (is (equal '(simple-array (simple-array * (*)) (*)) (repr "(Grow F64)")))
         (is (equal '(simple-array * (*))
                    (tc:type-entry-runtime-type (tc:lookup-type entry:*global-environment*
                                                                (intern "GROW")))))

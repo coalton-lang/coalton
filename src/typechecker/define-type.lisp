@@ -854,6 +854,17 @@ signaled with the expectation that they may be ignored."
              (make-partial-type-env
               :env alias-env
               :ty-table (partial-type-env-ty-table env)))
+           ;; A boxed sibling's name is its representation even before its
+           ;; constructors are installed. Never consult a previous definition.
+           (pending-representations
+             (loop :for type :in types
+                   :for name := (parser:identifier-src-name (parser:type-definition-name type))
+                   :for repr := (parser:type-definition-repr type)
+                   :for tag := (and repr (parser:keyword-src-name (parser:attribute-repr-type repr)))
+                   :collect (cons name (case tag
+                                         ((nil :lisp) name)
+                                         (:native (cst:raw (parser:attribute-repr-arg repr)))
+                                         (otherwise '*)))))
            (instances nil))
       (values
        (loop
@@ -976,9 +987,7 @@ signaled with the expectation that they may be ignored."
                                     (tc:qualified-ty-type
                                      (tc:fresh-inst (first constructor-types))))
                                    (partial-type-env-env env)
-                                   (mapcar (alexandria:compose #'parser:identifier-src-name
-                                                               #'parser:type-definition-name)
-                                           types)))
+                                   pending-representations))
                                  ((eq repr-type :native)
                                   repr-arg)
                                  ((eq repr-type :enum)
