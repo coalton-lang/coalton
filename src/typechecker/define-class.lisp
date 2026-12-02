@@ -274,7 +274,7 @@
 
            :for location := (or *compile-file-pathname* *load-truename*)
 
-           :for codegen-sym := (alexandria:format-symbol *package* "CLASS/~A" class-name)
+           :for codegen-sym := (util:mksym t "CLASS/" class-name)
 
            :for method-names := (mapcar (alexandria:compose #'parser:identifier-src-name
                                                             #'parser:method-definition-name)
@@ -290,14 +290,11 @@
              := (loop :for super :in (partial-class-superclasses partial)
                       :for i :from 0
                       :collect (cons super
-                                     (alexandria:format-symbol *package* "SUPER-~D"
-                                                               i)))
+                                     (util:mksym t "SUPER-" i)))
 
            :for superclass-map
              := (loop :for (pred . super-name) :in superclass-dict
-                      :for prefixed-name := (alexandria:format-symbol *package* "~A-~A"
-                                                                      codegen-sym
-                                                                      super-name)
+                      :for prefixed-name := (util:mksym t codegen-sym "-" super-name)
                       :collect (cons prefixed-name super-name))
 
            :for fundeps

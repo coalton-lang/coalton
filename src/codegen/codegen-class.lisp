@@ -6,6 +6,7 @@
    #:struct-or-class
    #:make-struct-or-class-field)
   (:local-nicknames
+   (#:util #:coalton-impl/util)
    (#:source #:coalton-impl/source)
    (#:settings #:coalton-impl/settings)
    (#:global-lexical #:coalton-impl/global-lexical)
@@ -114,7 +115,7 @@
                    method-contraint-args))
          (params
            (loop :for i :from 0 :below arity
-                 :collect (alexandria:format-symbol package "_~A" i)))
+                 :collect (util:mksym package "_" i)))
          (class-codegen-sym
            (tc:ty-class-codegen-sym class))
          (method-name
@@ -122,8 +123,10 @@
          (method-docstring
            (source:docstring method))
          (method-accessor
-           (alexandria:format-symbol (symbol-package class-codegen-sym)
-                                     "~A-~A" class-codegen-sym method-name)))
+           (util:mksym (symbol-package class-codegen-sym)
+                       class-codegen-sym
+                       "-"
+                       method-name)))
     `((declaim (inline ,method-name))
       (defun ,method-name ,(method-wrapper-lambda-list params keyword-specs)
         (declare #.settings:*coalton-optimize*)

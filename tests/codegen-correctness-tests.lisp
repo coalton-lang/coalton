@@ -1578,6 +1578,90 @@
                "(let ((b (RBNode RBBlack RBEmpty 10 RBEmpty)))
                   (rb-classify (RBNode RBRed b 40 b)))")))))
 
+(deftest test-print-case-downcase-codegen-and-types ()
+  "Reader functions, type specifiers, instance symbols, and type rendering must
+not depend on *PRINT-CASE*."
+  (with-codegen-test-environment
+    ;; Define types, structs, exceptions, resumptions, and classes under :UPCASE,
+    ;; then compile and run code using them under :DOWNCASE (and vice versa).
+    (let ((*print-case* ':upcase))
+      (codegen-test-compile
+       "(define-type (Box :a) (MakeBox :a))
+        (define-struct Pair (first Integer) (second Integer))
+        (define-exception Boom (BoomWith Integer))
+        (define-resumption (ResumeWith Integer))
+        (define-class (BaseClass :a) (base-val (:a -> Integer)))
+        (define-class (BaseClass :a => SubClass :a) (sub-val (:a -> Integer)))"))
+
+    (let ((*print-case* ':downcase))
+      ;; Direct codegen-pattern check: type specifier and reader symbol must match
+      ;; the constructor's class and reader names.
+      (let* ((env entry:*global-environment*)
+             (ctor-sym (find-symbol "MAKEBOX" *package*))
+             (box-sym (find-symbol "BOX" *package*))
+             (ctor-entry (tc:lookup-constructor env ctor-sym))
+             (classname (tc:constructor-entry-classname ctor-entry))
+             (expected-reader (find-symbol "BOX/MAKEBOX-_0" *package*))
+             (box-int-ty (tc:apply-type-argument
+                          (tc:type-entry-type (tc:lookup-type env box-sym))
+                          tc:*integer-type*))
+             (pat (coalton-impl/codegen/pattern:make-pattern-constructor
+                   :type box-int-ty
+                   :name ctor-sym
+                   :patterns (list (coalton-impl/codegen/pattern:make-pattern-var
+                                    :type tc:*integer-type*
+                                    :name 'x)))))
+        (multiple-value-bind (pred bindings)
+            (coalton-impl/codegen/codegen-pattern:codegen-pattern
+             pat 'scrutinee box-int-ty env)
+          (is (equal `(and (typep scrutinee ',classname) t) pred))
+          (is (equal `((x (,expected-reader scrutinee))) bindings))))
+
+      ;; Compile instances, pattern matches, struct readers, exception handlers,
+      ;; and resumption handlers while *PRINT-CASE* is :DOWNCASE.
+      (codegen-test-compile
+       "(define-type (DownBox :a) (MakeDownBox :a))
+        (define-struct DownPair (left Integer) (right Integer))
+        (define-exception DownBoom (DownBoomWith Integer))
+        (define-resumption (DownResumeWith Integer))
+        (define-instance (BaseClass Integer)
+          (define (base-val x) x))
+        (define-instance (SubClass Integer)
+          (define (sub-val x) (+ x 1)))
+        (declare use-super (SubClass :a => :a -> Integer))
+        (define (use-super x) (+ (base-val x) (sub-val x)))
+        (declare unbox (Box Integer -> Integer))
+        (define (unbox (MakeBox x)) x)
+        (declare sum-pair (Pair -> Integer))
+        (define (sum-pair p) (+ (.first p) (.second p)))")
+
+      (let* ((env entry:*global-environment*)
+             (base-sym (find-symbol "BASECLASS" *package*))
+             (pred (tc:make-ty-predicate :class base-sym :types (list tc:*integer-type*)))
+             (inst (tc:lookup-class-instance env pred)))
+        (is (string= "INSTANCE/BASECLASS INTEGER"
+                     (symbol-name (tc:ty-class-instance-codegen-sym inst)))))
+
+      (is (= 42 (codegen-test-eval "(unbox (MakeBox 42))")))
+      (is (= 30 (codegen-test-eval "(sum-pair (Pair 10 20))")))
+      (is (= 21 (codegen-test-eval "(use-super (the Integer 10))")))
+      (is (= 7 (codegen-test-eval "(catch (throw (BoomWith 7)) ((BoomWith n) n))")))
+      (is (= 9 (codegen-test-eval "(resumable (resume-to (ResumeWith 9)) ((ResumeWith n) n))")))
+
+      (let ((coalton-impl/settings:*coalton-print-unicode* nil)
+            (scheme (tc:lookup-value-type entry:*global-environment*
+                                          (find-symbol "USE-SUPER" *package*))))
+        (is (string= "forall :A. SubClass :A => :A -> Integer"
+                     (tc:type-to-string scheme entry:*global-environment*)))))
+
+    ;; Definitions compiled under :DOWNCASE must also work when accessed under :UPCASE.
+    (let ((*print-case* ':upcase))
+      (is (= 11 (codegen-test-eval "(match (MakeDownBox 11) ((MakeDownBox x) x))")))
+      (is (= 15 (codegen-test-eval "(let ((p (DownPair 7 8))) (+ (.left p) (.right p)))")))
+      (is (= 13 (codegen-test-eval "(catch (throw (DownBoomWith 13)) ((DownBoomWith n) n))")))
+      (is (= 17 (codegen-test-eval "(resumable (resume-to (DownResumeWith 17)) ((DownResumeWith n) n))"))))))
+
+
 
 
 

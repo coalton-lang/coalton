@@ -58,8 +58,7 @@ EXPR-TYPE, returning (VALUES PREDICATE BINDINGS BINDING-TYPES).")
     (declare (type coalton-impl/typechecker::environment env))
     (let* ((name (pattern-constructor-name pattern))
            (entry (tc:lookup-constructor env name))
-           (type (tc:lookup-type env (tc:constructor-entry-constructs entry)))
-           (package (symbol-package name)))
+           (type (tc:lookup-type env (tc:constructor-entry-constructs entry))))
 
       (cond
         ;; For enums we can just check symbol equality
@@ -143,7 +142,8 @@ EXPR-TYPE, returning (VALUES PREDICATE BINDINGS BINDING-TYPES).")
                 (ctor-type (tc:apply-substitution
                             (tc:match (tc:function-return-type generic-ctor-type) expr-type)
                             generic-ctor-type))
-                (lisp-type-string (format nil "~A/~A" (tc:constructor-entry-constructs ctor) ctor-name)))
+                (classname (tc:constructor-entry-classname ctor))
+                (package (symbol-package classname)))
            (multiple-value-bind (preds bindings types)
                (loop :with preds := nil
                      :with bindings := nil
@@ -152,7 +152,7 @@ EXPR-TYPE, returning (VALUES PREDICATE BINDINGS BINDING-TYPES).")
                      :for field :in (pattern-constructor-patterns pattern)
                      :for i :from 0
 
-                     :for accessor := (alexandria:format-symbol package "~A-_~D" lisp-type-string i)
+                     :for accessor := (util:mksym package classname "-_" i)
                      :for field-expr-type :in (tc:function-type-arguments ctor-type)
 
                      :do (multiple-value-bind (field-pred field-bindings field-types)
@@ -170,7 +170,7 @@ EXPR-TYPE, returning (VALUES PREDICATE BINDINGS BINDING-TYPES).")
 
              (values
               `(and
-                (typep ,expr ',(alexandria:format-symbol package "~A" lisp-type-string))
+                (typep ,expr ',classname)
                 ,@preds)
               (reduce #'append bindings)
               (reduce #'append types)))))))))

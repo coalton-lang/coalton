@@ -94,14 +94,12 @@ This requires a valid PPRINT-VARIABLE-CONTEXT")
 ;;;
 
 (defun tc-location (location format-string &rest format-args)
-  (source:note location
-               (with-pprint-variable-context ()
-                 (apply #'format nil format-string format-args))))
+  (with-pprint-variable-context ()
+    (apply #'source:note location format-string format-args)))
 
 (defun tc-secondary-location (location format-string &rest format-args)
-  (source:secondary-note location
-                       (with-pprint-variable-context ()
-                         (apply #'format nil format-string format-args))))
+  (with-pprint-variable-context ()
+    (apply #'source:secondary-note location format-string format-args)))
 
 (defun tc-note (located format-string &rest format-args) 
   (apply #'tc-location (source:location located) format-string format-args))

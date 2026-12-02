@@ -47,10 +47,10 @@ regardless of Coalton's release mode."
   (let ((field-names (mapcar #'struct-or-class-field-name fields))
         (reader-names (loop :for field :in fields
                             :for package := (symbol-package classname)
-                            :collect (alexandria:format-symbol
+                            :collect (util:mksym
                                       package
-                                      "~A-~A"
                                       classname
+                                      "-"
                                       (struct-or-class-field-name field)))))
 
     (append

@@ -68,10 +68,11 @@
                      (util:coalton-bug "Expected function ~A to have at least ~A args when applying specialization." rator-name (length preds)))
 
                    (when settings:*print-specialization-occurrences*
-                     (format t
-                             "~&;; Specializing ~S to ~S~%"
-                             (tc:specialization-entry-from specialization)
-                             (tc:specialization-entry-to specialization)))
+                     (with-standard-io-syntax
+                       (format t
+                               "~&;; Specializing ~S to ~S~%"
+                               (tc:specialization-entry-from specialization)
+                               (tc:specialization-entry-to specialization))))
                    (cond
                      ((= num-preds (length (node-rands node)))
                       (make-node-global-variable

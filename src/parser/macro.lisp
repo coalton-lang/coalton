@@ -51,7 +51,7 @@ See `*macro-expansion-form*' for motivation.")
         (error condition))
       (error (condition)
         (parse-error "Error during macro expansion"
-                     (note source form (princ-to-string condition)))))))
+                     (note source form "~A" condition))))))
 
 (defun fill-source-table (cst source-table seen-forms)
   "Fill SOURCE-TABLE with source information in CST and its children."

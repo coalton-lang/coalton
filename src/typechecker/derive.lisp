@@ -103,7 +103,7 @@ derived instance definition."
         (def   (toplevel-derivation-type-definition derivation))) 
     (let ((type-name (parser:identifier-src-name (parser:type-definition-name def)))) 
       (when (null (tc:lookup-class env class :no-error t))
-        (tc:tc-error (format nil "Cannot derive class ~A for type ~A." class type-name)
+        (tc:tc-error (format nil "Cannot derive class ~A for type ~A." (symbol-name class) (symbol-name type-name))
                      (source:note (parser:type-definition-derive def)
                                   "Class ~A does not exist"
                                   class)
@@ -113,7 +113,7 @@ derived instance definition."
                                   type-name)))
 
       (when (endp (parser:type-definition-ctors def))
-        (tc:tc-error (format nil "Cannot derive class ~A for type ~A." class type-name)
+        (tc:tc-error (format nil "Cannot derive class ~A for type ~A." (symbol-name class) (symbol-name type-name))
                      (source:note (parser:type-definition-derive def)
                                   "Type ~A has no constructors"
                                   type-name)
@@ -123,7 +123,7 @@ derived instance definition."
                                   type-name)))
 
       (when (endp (compute-applicable-methods #'derive-methods (list class def env)))
-        (tc:tc-error (format nil "Cannot derive class ~A for type ~A." class type-name)
+        (tc:tc-error (format nil "Cannot derive class ~A for type ~A." (symbol-name class) (symbol-name type-name))
                      (source:note (parser:type-definition-derive def)
                                   "Deriver for class ~A is not implemented"
                                   class)

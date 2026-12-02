@@ -180,7 +180,8 @@ This is not necessarily identical to `(the String (into x))`."
   (define-instance (Show types:LispType)
     (define (show-to f x)
       (f (lisp (-> String) (x)
-           (cl:prin1-to-string x)))))
+           (cl:with-standard-io-syntax
+             (cl:prin1-to-string x))))))
 
   (define-instance (Show types:TypeScheme)
     (define (show-to f x)

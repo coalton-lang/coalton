@@ -183,10 +183,9 @@ Supports multiple coordinated entrypoints per function:
          (suffix (calling-convention-descriptor-worker-suffix desc)))
     (if (null suffix)
         base-name
-        (alexandria:format-symbol (or (symbol-package base-name) *package*)
-                                  "~A~A"
-                                  (symbol-name base-name)
-                                  suffix))))
+        (util:mksym (or (symbol-package base-name) t)
+                    base-name
+                    suffix))))
 
 ;;;
 ;;; ABI Layout Queries & Substitution
@@ -1453,10 +1452,11 @@ entrypoint in ENV."
                                  (explicit-nullary-callable-p residual-type)
                                  (not (tc:function-type-p (node-type call-node)))))))
             (when print-rewrites
-              (format t "~&;; Calling ~S via ~S entrypoint ~S~%"
-                      rator
-                      (tc:entrypoint-spec-convention spec)
-                      (tc:entrypoint-spec-symbol spec)))
+              (with-standard-io-syntax
+                (format t "~&;; Calling ~S via ~S entrypoint ~S~%"
+                        rator
+                        (tc:entrypoint-spec-convention spec)
+                        (tc:entrypoint-spec-symbol spec))))
             (rewrite-direct-application-to-entrypoint call-node spec))))))))
 
 (defun synthesize-worker-abstraction (node spec env)

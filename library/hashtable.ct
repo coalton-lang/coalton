@@ -236,8 +236,11 @@
   ((duplicate-key :initarg :duplicate-key
                   :reader duplicate-key))
   (:report (cl:lambda (c s)
-             (cl:format s "Duplicate hashtable key: ~S"
-                        (duplicate-key c)))))
+             (cl:let ((pkg cl:*package*))
+               (cl:with-standard-io-syntax
+                 (cl:let ((cl:*package* pkg))
+                   (cl:format s "Duplicate hashtable key: ~S"
+                              (duplicate-key c))))))))
 
 (cl:defun find-duplicate-entry (elements cl:&key (test #'cl:equal) (key #'cl:first))
   (cl:declare (cl:type cl:function test key))

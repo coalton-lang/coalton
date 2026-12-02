@@ -68,12 +68,12 @@
 
 ;;; Utilities to define Ord types.
 (cl:defmacro define-ord (type)
-  (cl:let ((>-spec (alexandria:format-symbol cl:*package* "~A->" type))
-           (>=-spec (alexandria:format-symbol cl:*package* "~A->=" type))
-           (<-spec (alexandria:format-symbol cl:*package* "~A-<" type))
-           (<=-spec (alexandria:format-symbol cl:*package* "~A-<=" type))
-           (min-spec (alexandria:format-symbol cl:*package* "~A-MIN" type))
-           (max-spec (alexandria:format-symbol cl:*package* "~A-MAX" type)))
+  (cl:let ((>-spec (coalton-impl/util:mksym cl:t type "->"))
+           (>=-spec (coalton-impl/util:mksym cl:t type "->="))
+           (<-spec (coalton-impl/util:mksym cl:t type "-<"))
+           (<=-spec (coalton-impl/util:mksym cl:t type "-<="))
+           (min-spec (coalton-impl/util:mksym cl:t type "-MIN"))
+           (max-spec (coalton-impl/util:mksym cl:t type "-MAX")))
 
     ;; Generates the instance and specializations to use more direct
     ;; comparison functions when possible.

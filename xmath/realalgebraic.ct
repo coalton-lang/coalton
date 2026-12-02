@@ -2166,8 +2166,8 @@ No rationality decision or coefficient-dependent precision is needed."
 ;; Num algorithm would repeatedly rebuild certificates; these wrappers reduce
 ;; the power in one quotient algebra and certify its final image once.
 (cl:defmacro define-algebraic-powers (type)
-  (cl:let ((positive (cl:intern (cl:format cl:nil "POWER-~A" type)))
-           (signed (cl:intern (cl:format cl:nil "SIGNED-POWER-~A" type))))
+  (cl:let ((positive (coalton-impl/util:mksym cl:t "POWER-" type))
+           (signed (coalton-impl/util:mksym cl:t "SIGNED-POWER-" type)))
     `(coalton-toplevel
        (declare ,positive (RealAlgebraic * ,type -> RealAlgebraic))
        (define (,positive x n) (pow-ra-positive (toInteger n) x))

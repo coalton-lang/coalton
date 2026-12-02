@@ -229,7 +229,7 @@ The function `general/` is partial, and will error produce a run-time error if t
     (/= x 0)))
 
 (cl:defmacro %define-sign-native (type)
-  (cl:let ((sign-spec (cl:intern (cl:concatenate 'cl:string (cl:symbol-name type) "-SIGN"))))
+  (cl:let ((sign-spec (coalton-impl/util:mksym cl:t type "-SIGN")))
     `(cl:progn
        (coalton-toplevel
          (specialize sign ,sign-spec (,type -> ,type))
@@ -241,7 +241,7 @@ The function `general/` is partial, and will error produce a run-time error if t
                (cl:signum n))))))))
 
 (cl:defmacro %define-abs-native (type)
-  (cl:let ((abs (cl:intern (cl:concatenate 'cl:string (cl:symbol-name type) "-ABS"))))
+  (cl:let ((abs (coalton-impl/util:mksym cl:t type "-ABS")))
     `(cl:progn
        (coalton-toplevel
          (specialize abs ,abs (,type -> ,type))

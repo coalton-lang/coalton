@@ -24,7 +24,7 @@
     "Slot specifications for COUNT unused slots, used to keep fields
 written by different threads on different cache lines."
     (loop :for i :below count
-          :collect `(,(intern (format nil "~A-~D" prefix i)) nil :read-only t))))
+          :collect `(,(coalton-impl/util:mksym t prefix "-" i) nil :read-only t))))
 
 (defmacro define-deque-structure ()
   `(defstruct (deque (:constructor make-deque ())

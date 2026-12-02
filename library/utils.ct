@@ -33,8 +33,9 @@
 
 (cl:defun %readable-sym (x)
   (cl:let ((sym (cl:read-from-string x)))
-    (cl:let ((cl:*package* (cl:find-package "KEYWORD")))
-      (cl:prin1-to-string sym))))
+    (cl:with-standard-io-syntax
+      (cl:let ((cl:*package* (cl:find-package "KEYWORD")))
+        (cl:prin1-to-string sym)))))
 
 ;;; XXX: This is a macro because we want *PACKAGE* to be captured at
 ;;; its use site. This is so S can print with the right and expected

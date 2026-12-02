@@ -499,12 +499,22 @@ If locations appear in different sources, compare the sources by name."
     (location locatable)
     (t (location locatable))))
 
+(defun format-source-message (format-string format-args)
+  (declare (type string format-string)
+           (type list format-args)
+           (values string &optional))
+  (let ((package *package*))
+    (with-standard-io-syntax
+      (let ((*package* package)
+            (*print-readably* nil))
+        (apply #'format nil format-string format-args)))))
+
 (defun note (location format-string &rest format-args)
   "Return a note that describes a source LOCATION."
   (declare (type string format-string))
   (make-instance 'note
     :location (ensure-location location)
-    :message (apply #'format nil format-string format-args)
+    :message (format-source-message format-string format-args)
     :type ':primary))
 
 (defun secondary-note (location format-string &rest format-args)
@@ -512,7 +522,7 @@ If locations appear in different sources, compare the sources by name."
   (declare (type string format-string))
   (make-instance 'note
     :location (ensure-location location)
-    :message (apply #'format nil format-string format-args)
+    :message (format-source-message format-string format-args)
     :type ':secondary))
 
 (defun help (location replace format-string &rest format-args)
@@ -523,7 +533,7 @@ REPLACE is a 1-argument function that accepts and returns a string to suggest an
            (type string format-string))
   (make-instance 'note
     :location (ensure-location location)
-    :message (apply #'format nil format-string format-args)
+    :message (format-source-message format-string format-args)
     :replace replace
     :type ':help))
 

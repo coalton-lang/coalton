@@ -595,7 +595,7 @@
   (is (match (divide-with-message 1 0)
         ((Err text)
          (lisp (-> Boolean) (text)
-           (cl:and (cl:search "DIVISION-BY-ZERO" text) cl:t)))
+           (cl:and (cl:search "DIVISION-BY-ZERO" text :test #'cl:char-equal) cl:t)))
         ((Ok _) False)))
   ;; CAST recovers a more specific type, if the exception has it.
   (is (== "ok" (classify-division 4 2)))

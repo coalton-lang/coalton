@@ -255,10 +255,10 @@ WARNING: The consequences are undefined if an uninitialized element is read befo
     (cl:eval-when (:compile-toplevel :load-toplevel)
       (cl:defmacro define-lisparray-specialization (coalton-type lisp-type)
         "Specialize lisparray access to known primitive types.  This allows the lisp compiler to inline array access."
-        (cl:let ((mak (cl:intern (cl:format cl:nil "make/~a" coalton-type)))
-                 (mun (cl:intern (cl:format cl:nil "make-uninitialized/~a" coalton-type)))
-                 (ref (cl:intern (cl:format cl:nil "aref/~a" coalton-type)))
-                 (set (cl:intern (cl:format cl:nil "set!/~a" coalton-type))))
+        (cl:let ((mak (coalton-impl/util:mksym cl:t "make/" coalton-type))
+                 (mun (coalton-impl/util:mksym cl:t "make-uninitialized/" coalton-type))
+                 (ref (coalton-impl/util:mksym cl:t "aref/" coalton-type))
+                 (set (coalton-impl/util:mksym cl:t "set!/" coalton-type)))
           `(progn
              (specialize make ,mak (UFix * ,coalton-type -> LispArray ,coalton-type))
              (inline)

@@ -68,7 +68,7 @@ For $x \\ge 0$, this is the smallest non-negative integer $k$ such that $x < 2^k
           (cl:integer-length n))))))
 
 (cl:defmacro %define-bit-length-specialization (type)
-  (cl:let ((spec-name (alexandria:format-symbol cl:*package* "%~A-BIT-LENGTH" type)))
+  (cl:let ((spec-name (coalton-impl/util:mksym cl:t "%" type "-BIT-LENGTH")))
     `(coalton-toplevel
        (specialize bit-length ,spec-name (,type -> UFix))
        (inline)

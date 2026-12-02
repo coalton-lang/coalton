@@ -17,6 +17,8 @@
 (defpackage #:coalton-impl/runtime/optional
   (:use
    #:cl)
+  (:local-nicknames
+   (#:util #:coalton-impl/util))
   (:export
    #:cl-none
    #:cl-none-p
@@ -71,7 +73,7 @@ value (Some^N None)."
   ;; macrolet.
   (defmacro define-cached-constructor (name)
     (let ((cached-optionals (loop :for i :below cl-optional-cache-size
-                                  :collect (intern (format nil "%NONE~D" i)))))
+                                  :collect (util:mksym t "%NONE" i))))
       `(progn
          ;; First, define global constants which refer to each cached
          ;; value. They will all be named %NONE<n>.

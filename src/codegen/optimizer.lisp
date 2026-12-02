@@ -263,12 +263,13 @@ calling-convention entrypoint selection, and scalar replacement."
                            (primary-spec (and entry (best-function-entrypoint entry))))
                       (when primary-spec
                         (when settings:*print-calling-convention-occurrences*
-                          (format t "~&;; Generating ~S entrypoint ~S :: ~A~%"
-                                  (tc:entrypoint-spec-convention primary-spec)
-                                  (tc:entrypoint-spec-symbol primary-spec)
-                                  (tc:type-to-string
-                                   (tc:entrypoint-spec-function-type primary-spec)
-                                   env)))
+                          (with-standard-io-syntax
+                            (format t "~&;; Generating ~S entrypoint ~S :: ~A~%"
+                                    (tc:entrypoint-spec-convention primary-spec)
+                                    (tc:entrypoint-spec-symbol primary-spec)
+                                    (tc:type-to-string
+                                     (tc:entrypoint-spec-function-type primary-spec)
+                                     env))))
                         (let ((worker-node
                                 (lawnmow-to-fixpoint
                                  (synthesize-worker-abstraction node primary-spec env)

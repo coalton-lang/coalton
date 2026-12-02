@@ -30,7 +30,7 @@
                 :for lisp-type := (soc:struct-or-class-field-type field)
                 :for package := (symbol-package classname)
                 :for accessor
-                  := (alexandria:format-symbol package "~A-~A" classname name)
+                  := (util:mksym package classname "-" name)
                 :collect `(,name
                            :type ,lisp-type
                            :initarg ,name

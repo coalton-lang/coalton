@@ -34,13 +34,14 @@
   (when *print-readably*
     (return-from print-object (call-next-method)))
 
-  (write-string "(" stream)
-  (format stream "~{~S ~}" (fundep-from self))
-  (if settings:*coalton-print-unicode*
-      (write-string "→" stream)
-      (write-string "->" stream))
-  (format stream "~{ ~S~}" (fundep-to self))
-  (write-string ")" stream))
+  (with-standard-io-syntax
+    (write-string "(" stream)
+    (format stream "~{~S ~}" (fundep-from self))
+    (if settings:*coalton-print-unicode*
+        (write-string "→" stream)
+        (write-string "->" stream))
+    (format stream "~{ ~S~}" (fundep-to self))
+    (write-string ")" stream)))
 
 (defmethod make-load-form ((self fundep) &optional env)
   (make-load-form-saving-slots self :environment env))
