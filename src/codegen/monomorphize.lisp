@@ -376,7 +376,7 @@ propagate dictionaries that have been moved by the hoister."
                   (action (:before node-continue) #'exit-target)
                   (action (:before node-lisp n parents)
                     (declare (ignore parents))
-                    (unless (getf (node-lisp-options n) :clonable) (return-from closed-callback nil))
+                    (unless (getf (node-lisp-options n) ':clonable) (return-from closed-callback nil))
                     (values)))))
     node))
 

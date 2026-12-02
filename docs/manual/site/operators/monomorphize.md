@@ -24,7 +24,6 @@ weight: 72
 - It marks `⟨name⟩` as a root for Coalton's call-graph monomorphization pass during optimization.
 - Starting from `⟨name⟩`, the monomorphizer looks for calls to known helpers with static typeclass dictionaries or callbacks alongside runtime arguments. It can remove those parameters from a specialized copy and optimize the copy without inlining the helper into its caller.
 - A saturated positional call can specialize on a monomorphic `fn` with no runtime captures. The helper calls the parameter directly (possibly inside a non-escaping local function) and must forward it unchanged in the same slot on every self-recursive call. Returning or storing the callback, exposing it to `lisp`, or passing an ordinary global function value does not qualify. A callback cannot transfer control to a block or loop outside itself.
-- A helper or callback containing embedded [`lisp`](/manual/operators/lisp/) can be copied by this pass only when those forms specify `:clonable t`.
 - Callback specializations share a budget per callee and compilation unit. Once it is exhausted, later call sites can reuse an existing specialization or fall back to dictionary specialization without specializing the callback.
 - `monomorphize` is most effective on functions declared with a concrete type (or partially known types) whose implementation calls polymorphic, typeclass-constrained helpers (including recursive polymorphic functions that cannot be fully inlined).
 - `monomorphize` does not alter program semantics.

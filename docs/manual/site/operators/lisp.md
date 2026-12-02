@@ -11,28 +11,22 @@ weight: 190
 
 ```lisp
 ;; Single return value
-(lisp ⟨options⟩? (-> ⟨type⟩) (⟨var-spec⟩...)
+(lisp (-> ⟨type⟩) (⟨var-spec⟩...)
   ⟨lisp-form⟩+)
 
 ;; Zero return values
-(lisp ⟨options⟩? (-> Void) (⟨var-spec⟩...)
+(lisp (-> Void) (⟨var-spec⟩...)
   ⟨lisp-form⟩+)
 
 ;; Multiple return values
-(lisp ⟨options⟩? (-> ⟨type-1⟩ * ⟨type-2⟩ * ...) (⟨var-spec⟩...)
+(lisp (-> ⟨type-1⟩ * ⟨type-2⟩ * ...) (⟨var-spec⟩...)
   ⟨lisp-form⟩+)
 
 ;; ⟨var-spec⟩ := ⟨coalton-var⟩
 ;;             | (⟨lisp-var⟩ ⟨coalton-var⟩)
-;; ⟨options⟩ := (⟨keyword⟩ ⟨literal⟩ ...)
 ```
 
 ## Semantics
-
-The optional leading property list contains compiler annotations. An empty `()` is equivalent to omitting it. Unknown or repeated keys are errors.
-
-- `:clonable t` permits the compiler to copy the code when specializing a function. Running the copy instead of the original must have the same behavior, including effects and load-time state. It does not permit moving, repeating, or discarding an evaluation.
-- `:flushable t` permits the compiler to omit the operation when none of its values are used. Omitting it must not change observable behavior, including signaling an error. This does not allow the compiler to reorder the operation or skip effects that produce its inputs. Option values are literal `t` or `nil`; `nil` makes no promise.
 
 - `lisp` evaluates `⟨lisp-form⟩+` as an implicit `cl:progn` in Common Lisp with lexical bindings established by `(⟨var-spec⟩...)`.
 - Each `⟨var-spec⟩` captures a Coalton variable in scope:
