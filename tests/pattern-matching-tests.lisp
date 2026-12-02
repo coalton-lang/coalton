@@ -36,10 +36,9 @@
   (is (match (progn (cell:write! calls (+ 1 (cell:read calls))) 2.0d0)
         (1 False) (2 True) (_ False)))
   (is (== 1 (cell:read calls)))
-  (let (Some 1) = (Some (PatternNumber 1)))
-  ;; Both an inline literal scrutinee and a parameter pattern need conversion.
+  (is (match (Some (PatternNumber 1)) ((Some 1) True) (_ False)))
   (is (match 1.0d0 (1 True) (_ False)))
-  (let f = (fn ((Some 1)) True))
+  (let f = (fn (x) (match x ((Some 1) True) (_ False))))
   (is (f (Some 1.0d0))))
 
 (coalton-toplevel 
@@ -138,7 +137,8 @@
              (match x
                (0 "zero")
                (1 "one")
-               (2 "two")))))
+               (2 "two")
+               (_ "other")))))
     (is (== (f (the IFix 0))
             "zero"))
     (is (== (f (the U8 1))
@@ -218,7 +218,8 @@
   (let ((declare x (Tuple Integer Integer))
         (x (Tuple 1 2)))
     (is (== (Tuple 1 x) (prod-proj-1 x)))
-    (let (Tuple 1 (= tpl (Tuple _ _))) = (prod-proj-1 x))
+    (let (Tuple first-value (= tpl (Tuple _ _))) = (prod-proj-1 x))
+    (is (== first-value 1))
     (is (== x tpl))))
 
 (coalton-toplevel
@@ -364,6 +365,24 @@
      "(define-type (Tag :a) (declare TagInt (Tag Integer)) (declare TagStr (Tag String)))
       (declare int-only (Tag :a -> Boolean))
       (define (int-only (TagInt)) True)")))
+
+(deftest standalone-pattern-analysis ()
+  (with-codegen-test-environment
+    (codegen-test-inspect
+     "(define-type (Tag :a) (declare IsInt (Tag Integer)) (declare IsBool (Tag Boolean)))
+      (define-type (Only :a) (declare JustInt (Integer -> Only Integer)))
+      (declare wants-bool (Tag Boolean -> Boolean)) (define (wants-bool _) True)")
+    (flet ((expand (text) (macroexpand-1 (list 'coalton:coalton (read-from-string text)))))
+      (dolist (case '(("Incompatible match pattern"
+                       "((fn (x) (Tuple (match x ((IsInt) 1)) (wants-bool x))) IsBool)")
+                      ("Non-exhaustive match" "(the (Tag :a -> Integer) (fn ((IsInt)) 0))")
+                      ("Non-exhaustive match" "(the (Tag :a -> Integer) (fn (x) (let (IsInt) = x) 0))")
+                      ("Incompatible match pattern"
+                       "(fn (x) (let y = ((fn ((JustInt n)) n) x)) (let _ = (the (Only Boolean) x)) y)")))
+        (handler-case
+            (progn (expand (second case)) (is nil "Accepted ~A" (second case)))
+          (tc:tc-error (c) (is (string= (first case) (source:message c))))))
+      (finishes (expand "(fn (x) (let y = ((fn ((JustInt n)) n) x)) (let _ = (the (Only Integer) x)) y)")))))
 
 (deftest gadt-binder-evidence-cannot-escape ()
   (dolist (body '("(let (Pack x) = p) x"
