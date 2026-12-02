@@ -897,7 +897,7 @@ NIL when no zero-cost placeholder is available."
          ;; result indices. Use that equality to find the representation,
          ;; not to specialize TY in the surrounding function.
          (multiple-value-bind (subs applicable-p)
-             (tc:try-unify nil (tc:function-return-type ctor-ty) ty :all)
+             (tc:try-unify nil (tc:function-return-type ctor-ty) ty ':all)
            (when applicable-p
              (let* ((inner-ty (tc:apply-substitution subs (tc:function-type-from ctor-ty)))
                     (inner-node (default-node-for-type inner-ty env

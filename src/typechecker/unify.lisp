@@ -38,7 +38,7 @@
          (result (apply-substitution subs result))
          (vars (loop :for var :in (type-variables (list input result))
                      :when (and (tyvar-rigid-p var)
-                                (or (eq refinable :all) (member var refinable :test #'ty=)))
+                                (or (eq refinable ':all) (member var refinable :test #'ty=)))
                        :collect var)))
     (unless vars
       (return-from unify-given (unify subs result input)))

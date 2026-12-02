@@ -988,7 +988,7 @@
                            ("(Item (Measured (ParcelOf (Mark 2))) (Mark 1) Wrapped)" :match (1 2))
                            ("(Item (Measured (ParcelOf (Mark 3))) (Mark 1) Wrapped)" -1 (1 2))))
             (setf *codegen-events* nil)
-            (is (= (if (eq (second input) :match) expected (second input))
+            (is (= (if (eq (second input) ':match) expected (second input))
                    (codegen-test-eval (format nil "(~A ~A)" name (first input)))))
             (is (equal (third input) (reverse *codegen-events*)))))))))
 
@@ -2592,7 +2592,7 @@ not depend on *PRINT-CASE*."
                 lit (coalton-impl/codegen/codegen-match::make-match-column
                      :var 'sample :type (tc:make-tapp :from scale :to var))
                 given env nil)))
-        (is (eq :ready (state a)))
+        (is (eq ':ready (state a)))
         (is (null (state b)))))
     (signals tc:tc-error
       (codegen-test-compile

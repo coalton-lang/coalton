@@ -2360,7 +2360,7 @@ Returns (VALUES PREDS ACCESSORS SUBS)."
             (to (tc:apply-substitution subs (tc:substitution-to equation))))
         (unless (tc:ty= from (tc:substitution-from equation))
           (handler-case
-              (setf local (tc:unify-given local from to :all))
+              (setf local (tc:unify-given local from to ':all))
             (tc:coalton-internal-type-error ()
               ;; Pattern compatibility and declaration generality own
               ;; contradictory arms, including their diagnostic locations.
@@ -2763,7 +2763,7 @@ source order among patterns that need no evidence."
                                             input pat))
                            (handler-case
                                (progn
-                                 (setf local (tc:unify-pattern-result local result input :all))
+                                 (setf local (tc:unify-pattern-result local result input ':all))
                                  ;; A nested witness can identify a variable
                                  ;; from an earlier constructor with an outer
                                  ;; index. Requirements on the residual type
@@ -2888,8 +2888,8 @@ patterns and their types in source order."
               (setf subs new-subs
                     hidden (append hidden existentials)
                     (gethash pat records) (list pat-ty ctor-preds openings))
-              (let ((inner (if (eq *refinable-pattern-skolems* :all)
-                               :all
+              (let ((inner (if (eq *refinable-pattern-skolems* ':all)
+                               ':all
                                (append existentials *refinable-pattern-skolems*))))
                 (loop :for field :in (parser:pattern-constructor-patterns pat)
                       :for field-ty :in (tc:function-type-arguments ctor-ty)
@@ -3574,7 +3574,7 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
              (typed-positional-params nil))
 
         (multiple-value-bind (params new-subs preds hidden)
-            (let ((*refinable-pattern-skolems* :all))
+            (let ((*refinable-pattern-skolems* ':all))
               (infer-pattern-row positional-params positional-arg-tys local-subs env))
           (declare (ignore preds))
           (setf local-subs new-subs typed-positional-params params untouchable-existentials hidden))
@@ -3900,7 +3900,7 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
                         (pattern (parser:node-match-branch-pattern branch))
                         (body (parser:node-match-branch-body branch)))
                     (multiple-value-bind (_ pat-preds pat pat-subs hidden)
-                        (let ((*refinable-pattern-skolems* :all))
+                        (let ((*refinable-pattern-skolems* ':all))
                           (infer-pattern-type pattern expr-ty (freeze-pattern-indices input-types base-subs)
                                               branch-env))
                       (declare (ignore _))

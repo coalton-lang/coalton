@@ -48,7 +48,7 @@ success edge; they are not evidence for reordering tests within the row."
            (type tc:substitution-list subs)
            (values tc:substitution-list boolean &optional))
   (labels ((equate (left right)
-             (handler-case (setf subs (tc:unify-given subs left right :all))
+             (handler-case (setf subs (tc:unify-given subs left right ':all))
                (tc:coalton-internal-type-error ()
                  (return-from specialized-branch-substitutions (values nil nil)))))
            (walk (pat expected)
@@ -80,7 +80,7 @@ success edge; they are not evidence for reordering tests within the row."
     ;; sinking into a GADT alternative can expose Integer where the parent
     ;; returned :A. Transport the patterns, their dictionaries and the body
     ;; together; the literal's type isn't evidence about its operand.
-    (let ((subs (unless (tc:ty= from to) (tc:unify-given nil from to :all))))
+    (let ((subs (unless (tc:ty= from to) (tc:unify-given nil from to ':all))))
       (specialize-node moved subs env))))
 
 (defun open-known-constructor (pattern fields body env)

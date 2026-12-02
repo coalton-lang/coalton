@@ -433,7 +433,7 @@ needs to synthesize those trailing parameters explicitly."
               :when (indexed-p pat)
                 :do (setf indexed t
                           subs (tc:unify-pattern-result subs input
-                                                       (tc:qualified-ty-type (tc:pattern-type pat)) :all)))
+                                                       (tc:qualified-ty-type (tc:pattern-type pat)) ':all)))
         (when (or subs (and indexed (find-if #'tc:ty-predicate-superclass-evidence ctx :key #'car)))
           (setf ctx (append (mapcar #'cons
                                     (tc:refine-given-superclasses env (tc:apply-substitution subs (mapcar #'car ctx)))

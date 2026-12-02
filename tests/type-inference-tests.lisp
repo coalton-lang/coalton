@@ -647,15 +647,15 @@
     (dolist (body '("(progn
                       (coalton/list:length
                        [(match tag ((Whole) (convert-value x)) ((Text) (convert-value x))) y])
-                      Unit)"
+                      (values))"
                     "(let ((r (match tag ((Whole) (convert-value x)) ((Text) (convert-value x)))))
-                       (progn (coalton/list:length [r y]) Unit))"
+                       (progn (coalton/list:length [r y]) (values)))"
                     "(progn
                        (Cons (match tag ((Whole) (convert-value x)) ((Text) (convert-value x)))
                              (Cons y Nil))
-                       Unit)"
+                       (values))"
                     "(let ((r (match tag ((Whole) (convert-value x)) ((Text) (convert-value x)))))
-                       (progn (Cons r (Cons y Nil)) Unit))"))
+                       (progn (Cons r (Cons y Nil)) (values)))"))
       (dolist (definition
                 '("(define (bad tag x _b h) (match h ((Pack y) ~A)))"
                   "(define (bad tag x _b (Pack y)) ~A)"))
@@ -669,7 +669,7 @@
                         (define-instance (Convert Integer Integer) (define (convert-value x) x))
                         (define-instance (Convert String Integer)
                           (define (convert-value x) (into (coalton/string:length x))))
-                        (declare bad (Convert :a :b => Tag :a * :a * :b * Hidden -> Unit))
+                        (declare bad (Convert :a :b => Tag :a * :a * :b * Hidden -> Void))
                         ~A" fundep (format nil definition body)))
               (is nil "A retained predicate must not escape an enclosing existential scope."))
           (tc:tc-error (condition)
@@ -872,12 +872,12 @@
                   ~A
                   ~A"
                  (if rank
-                     "(declare use-proof ((forall (:a :b :c) (Def :b => Tag :a * :b * :c * Hidden -> :a)) -> Unit))
-                      (define (use-proof _f) Unit)"
+                     "(declare use-proof ((forall (:a :b :c) (Def :b => Tag :a * :b * :c * Hidden -> :a)) -> Void))
+                      (define (use-proof _f) (values))"
                      "")
                  (if rank
-                     (format nil "(declare test (Unit -> Unit))
-                                  (define (test _) (use-proof (fn (tag _b unrelated hidden) ~A)))" body)
+                     (format nil "(declare test (Void -> Void))
+                                  (define (test) (use-proof (fn (tag _b unrelated hidden) ~A)))" body)
                      (format nil "(declare test (forall (:a :b :c) (Def :b => Tag :a * :b * :c * Hidden -> :a)))
                                   (define (test tag _b unrelated hidden) ~A)" body)))))))
   (signals tc:tc-error
@@ -885,8 +885,8 @@
      "(define-type (Tag :a) (declare Left (Tag Integer)) (declare Right (Tag String)))
       (define-class (Def :a) (def :a))
       (define-instance (Def Integer) (define def 42))
-      (declare use-proof ((forall (:a :b) (Def :b => Tag :a * :b * :a -> :a)) -> Unit))
-      (define (use-proof _f) Unit)
+      (declare use-proof ((forall (:a :b) (Def :b => Tag :a * :b * :a -> :a)) -> Void))
+      (define (use-proof _f) (values))
       (define (test y)
         (use-proof (fn (tag _b _x) (let ((r (match tag ((Left) def) (_ y)))) r))))")))
 
@@ -980,9 +980,9 @@
        (format nil
                "(define-class (FirstValue :a) (first-value :a))
                 (define-class (SecondValue :a) (second-value :a))
-                (declare f (~A => :a * :b -> Unit))
+                (declare f (~A => :a * :b -> Void))
                 (define (f _a _b)
-                  (lisp (-> Unit) ((value ~A)) coalton:Unit))"
+                  (lisp (-> Void) ((value ~A)) (cl:values)))"
                context (if (string= context "FirstValue :a") "second-value" "first-value")))))
   (check-coalton-types
    "(declare f (Num :a => :a -> :a))
@@ -1049,7 +1049,7 @@
   (handler-case
       (progn
         (check-coalton-types
-         "(define-class (Unchosen :a) (unchosen (:a -> Unit)))
+         "(define-class (Unchosen :a) (unchosen (:a -> Void)))
           (define (bad) (unchosen (undefined Unit)))")
         (is nil "A genuinely ambiguous predicate must be rejected."))
     (tc:tc-error (condition)

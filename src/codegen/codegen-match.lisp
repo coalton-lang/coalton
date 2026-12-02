@@ -267,7 +267,7 @@ NIL means the constructor cannot inhabit these indices."
            (binders (tc:ty-scheme-instantiation-types scheme))
            (ctor (tc:qualified-ty-type (tc:fresh-inst scheme binders))))
       (multiple-value-bind (subs possible)
-          (tc:try-unify nil (tc:function-return-type ctor) (match-column-type column) :all)
+          (tc:try-unify nil (tc:function-return-type ctor) (match-column-type column) ':all)
         (setf (gethash key table)
               (when possible
                 (let ((fields (tc:apply-substitution subs (tc:function-type-arguments ctor))))
@@ -401,19 +401,19 @@ when the other is empty."
     (pattern:pattern-constructor
      (let ((actual (column-type-name column)))
        (cond ((null actual) nil)
-             ((eq actual (constructor-family pat env)) :ready)
-             (t :impossible))))
+             ((eq actual (constructor-family pat env)) ':ready)
+             (t ':impossible))))
     (pattern:pattern-literal
      (let* ((expected (tc:apply-substitution givens (pattern:pattern-type pat)))
             (head (tc:base-type expected))
             (actual (column-type-name column)))
        (cond
          ((and actual (tc:tycon-p head) (not (eq actual (tc:tycon-name head))))
-          :impossible)
+          ':impossible)
          ((and (tc:ty= expected (match-column-type column))
                (or (not dictionaries-ready-p) (not (pattern:pattern-literal-test pat))
                    (funcall dictionaries-ready-p (pattern:pattern-literal-test pat) givens)))
-          :ready))))))
+          ':ready))))))
 
 (defun next-match-column (patterns columns givens env &optional dictionaries-ready-p)
   "Select the first ready test. Defer only a test whose operand or dictionary
@@ -425,7 +425,7 @@ constructor name is not evidence about its own operand."
           :when (or (null best-order) (< order best-order))
             :do (let ((state (match-test-state p c givens env dictionaries-ready-p)))
                   (when state
-                    (setf best (and (eq state :ready) i)
+                    (setf best (and (eq state ':ready) i)
                           best-order order))))
     (unless best-order
       (util:coalton-bug "No established test in row ~S for columns of types ~S"

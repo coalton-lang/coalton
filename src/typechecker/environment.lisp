@@ -2762,7 +2762,7 @@ For evidence comparison only: never apply these to inference or instance selecti
     (when givens
       (flet ((equate-outputs (subs left right)
                (loop :for l :in left :for r :in right
-                     :do (setf subs (unify-given subs l r :all))
+                     :do (setf subs (unify-given subs l r ':all))
                      :finally (return subs))))
         (handler-case
             (context-fundep-substitutions env givens

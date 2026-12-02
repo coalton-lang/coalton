@@ -667,14 +667,14 @@ error: Untouchable existential type escapes GADT pattern scope
 (define-type T-dtg33-Hidden
   (declare T33-Hidden (:a -> T-dtg33-Hidden)))
 
-(declare t-gadt33-use-int (Integer -> Unit))
+(declare t-gadt33-use-int (Integer -> Void))
 (define (t-gadt33-use-int _)
-  Unit)
+  (values))
 
-(declare t-dtg33-bad (T-dtg33-Hidden -> Unit))
+(declare t-dtg33-bad (T-dtg33-Hidden -> Void))
 (define (t-dtg33-bad (T33-Hidden x))
   (t-gadt33-use-int x)
-  Unit)
+  (values))
 
 --------------------------------------------------------------------------------
 
@@ -709,10 +709,10 @@ error: Type mismatch
 (define-type T-dtg37-Outer
   (T37-Outer T-dtg37-Hidden))
 
-(declare t-dtg37-bad (T-dtg37-Outer -> Unit))
+(declare t-dtg37-bad (T-dtg37-Outer -> Void))
 (define (t-dtg37-bad (T37-Outer (T37-Hidden x)))
   (let _ = (the Integer x))
-  Unit)
+  (values))
 
 --------------------------------------------------------------------------------
 
