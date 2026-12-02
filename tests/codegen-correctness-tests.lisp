@@ -20,6 +20,20 @@
 (defun codegen-test-eval (text)
   (eval (list 'coalton:coalton (read-from-string text))))
 
+#+sbcl
+(deftest codegen-noinline-prevents-host-constant-folding ()
+  ;; Opening the inline definition here would make SBCL warn about division
+  ;; by zero during compilation, even when the caller never takes the branch.
+  (multiple-value-bind (fn warnings failure)
+      (compile nil '(lambda (take-branch)
+                      (if take-branch
+                          (coalton:coalton (coalton:noinline (coalton/math/fraction:mkFraction 1 0)))
+                          42)))
+    (declare (ignore warnings))
+    (is (not failure))
+    (is (= 42 (funcall fn nil)))
+    (signals division-by-zero (funcall fn t))))
+
 (deftest forward-hidden-superclass-dictionaries ()
   (with-codegen-test-environment
     (codegen-test-compile

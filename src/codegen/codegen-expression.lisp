@@ -406,14 +406,22 @@ return (VALUES COMPRESSED-REPR T)."
   ;; Parallel to node-application above but uses the function name directly.
   (:method ((node node-direct-application) env)
     (declare (type tc:environment env))
-    (let* ((positional-rands (node-direct-application-rands node))
+    (let* ((name (node-direct-application-rator node))
+           (positional-rands (node-direct-application-rands node))
            (keyword-rands (node-direct-application-keyword-rands node))
            (dynamic-keywords-p
              (some #'node-application-keyword-arg-supplied-p keyword-rands))
+           ;; Override the Lisp INLINE proclamation at this reference, not in
+           ;; its operands. Leave ordinary direct worker calls on their ABI.
+           (notinline-function
+             (when (getf (node-properties node) ':noinline)
+               (alexandria:when-let ((entry (tc:lookup-function env name :no-error t)))
+                 (when (tc:function-env-entry-inline-p entry)
+                   `(locally (declare (notinline ,name)) #',name)))))
            (call (if dynamic-keywords-p
-                     `(apply #',(node-direct-application-rator node)
+                     `(apply ,(or notinline-function `#',name)
                              ,(keyword-call-args-list-form positional-rands keyword-rands env))
-                     `(,(node-direct-application-rator node)
+                     `(,@(if notinline-function `(funcall ,notinline-function) (list name))
                        ,@(mapcar (lambda (subnode)
                                    (codegen-expression subnode env))
                                  positional-rands)

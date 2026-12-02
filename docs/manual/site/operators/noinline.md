@@ -18,6 +18,7 @@ weight: 80
 - `noinline` is a function of type `(:a -> :a)` that returns the value of its argument unchanged.
 - Unlike [`inline`](/manual/operators/inline/), `noinline` is only an expression-level operator and cannot be used as a top-level attribute.
 - When the argument to `noinline` is syntactically a function application `(f a1 ...)`, Coalton marks that application node `:noinline` in the codegen AST, preventing Coalton's AST inliner and scalar-replacement passes from inlining `f` at that call site.
+- If Coalton declared the direct target `inline` in Common Lisp, it overrides that declaration at this call site as well.
 - If the argument is not a syntactic function application, `(noinline expr)` simply evaluates to `expr`.
 
 ## Examples
