@@ -381,12 +381,14 @@ ascendant list is empty."
                       (make-action when 'node
                                    (lambda (node &rest _rest)
                                      (declare (ignore _rest))
-                                     (push node traversal-path))))
+                                     (push node traversal-path)
+                                     (values))))
                      (:after
                       (make-action when 'node
                                    (lambda (&rest _rest)
                                      (declare (ignore _rest))
-                                     (pop traversal-path))))))))
+                                     (pop traversal-path)
+                                     (values))))))))
       (let* ((before-node-action (find-if (lambda (action)
                                             (declare (type action action)
                                                      (values boolean &optional))

@@ -31,6 +31,7 @@ weight: 190
 
 The optional leading property list contains compiler annotations. An empty `()` is equivalent to omitting it. Unknown or repeated keys are errors.
 
+- `:clonable t` permits the compiler to copy the code when specializing a function. Running the copy instead of the original must have the same behavior, including effects and load-time state. It does not permit moving, repeating, or discarding an evaluation.
 - `:flushable t` permits the compiler to omit the operation when none of its values are used. Omitting it must not change observable behavior, including signaling an error. This does not allow the compiler to reorder the operation or skip effects that produce its inputs. Option values are literal `t` or `nil`; `nil` makes no promise.
 
 - `lisp` evaluates `⟨lisp-form⟩+` as an implicit `cl:progn` in Common Lisp with lexical bindings established by `(⟨var-spec⟩...)`.

@@ -15,3 +15,11 @@ Options take literal `t` or `nil`, not Coalton expressions. `nil` makes the same
 With `:flushable t`, when **all** results are unused the optimizer may omit an evaluation that would otherwise take place. This must preserve observable behavior for valid inputs, including termination, conditions and nonlocal exits, side effects, and load-time behavior if the host code is omitted. For example, reading a slot from an already evaluated, valid cell can be flushable even though moving the read across a write would change its value. I/O, a division that can signal on a valid input, and a form with an observable load-time initializer are not flushable.
 
 The permission is for the embedded operation, not for the computations producing its inputs, nor for a different expression sequenced before it. It permits neither reordering nor duplicating an evaluation. Dead control-flow paths do not need this annotation to be unreachable at runtime.
+
+### `:clonable`
+
+With `:clonable t`, the compiler may copy the code into another function. Calling a copy **instead of** the original, with the same operands and dynamic context, must preserve values, effects, conditions, control flow, and observable compile/load-time behavior. This is a promise about the expanded Common Lisp, including macros. It excludes dependencies on unlisted lexical bindings, enclosing control targets, or the identity of the compiled occurrence. For example, incrementing a supplied counter is clonable; incrementing a private counter allocated by `load-time-value` is not.
+
+Cloning code does not permit evaluating it more often, earlier, later, or not at all. `:clonable` and `:flushable` are independent. Neither one implies that a function object passed to Lisp will not escape.
+
+The monomorphizer requires this permission for embedded Lisp in the body it proposes to clone, whether specializing dictionaries or callbacks. A callback copied into that body must meet the same requirement. The annotations do not change the meaning of Common Lisp declarations, explicit inlining directives, or `unsafe`.

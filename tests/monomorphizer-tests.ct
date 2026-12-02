@@ -103,3 +103,252 @@
               candidate-node
               (lambda (name)
                 (eq name integer-<))))))))
+
+(defun monomorphizer-test-calls (root prefix)
+  (let ((calls nil))
+    (traverse:traverse
+     (coalton:lookup-code root)
+     (list (traverse:action (:after ast:node-direct-application call)
+             (when (alexandria:starts-with-subseq prefix (symbol-name (ast:node-rator-name call)))
+               (push call calls))
+             (values))))
+    calls))
+
+(deftest monomorphize-closed-callbacks ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(declare walk ((Integer * Integer -> Integer) * (List Integer) * Integer -> Integer))
+      (define (walk f xs acc)
+        (match xs
+          ((Cons x rest) (walk f rest (f acc x)))
+          ((Nil) acc)))
+      (monomorphize)
+      (declare twice ((List Integer) -> Integer))
+      (define (twice xs)
+        (let cb = (fn (a b) (- a b)))
+        (+ (walk cb xs 0) (walk cb xs 20)))
+      (monomorphize)
+      (declare captured ((List Integer) * Integer -> Integer))
+      (define (captured xs k) (walk (fn (a b) (+ k (+ a b))) xs 0))
+      (declare add (Integer * Integer -> Integer))
+      (define (add a b) (+ a b))
+      (monomorphize)
+      (declare named ((List Integer) -> Integer))
+      (define (named xs) (walk add xs 0))
+      (monomorphize)
+      (declare early ((List Integer) -> Integer))
+      (define (early xs) (+ 10 (walk (fn :transparent-to-return (a b) (return (+ a b))) xs 0)))")
+    (let* ((calls (monomorphizer-test-calls (intern "TWICE") "WALK"))
+           (clone (ast:node-rator-name (first calls))))
+      (is (= 2 (length calls)))
+      (is (not (eq clone (intern "WALK"))))
+      (is (every (lambda (c) (and (eq clone (ast:node-rator-name c))
+                                  (= 2 (length (ast:node-rands c)))))
+                 calls))
+      (is (eq clone (ast:node-rator-name (first (monomorphizer-test-calls clone "WALK"))))))
+    (dolist (root '("CAPTURED" "NAMED" "EARLY"))
+      (is (eq (intern "WALK") (ast:node-rator-name (first (monomorphizer-test-calls (intern root) "WALK"))))))
+    (is (= 8 (funcall (intern "TWICE") '(1 2 3))))
+    (is (= 12 (funcall (intern "CAPTURED") '(1 2 3) 2)))
+    (is (= 1 (funcall (intern "EARLY") '(1 2 3))))))
+
+(deftest monomorphize-callback-budget-preserves-dictionary-specialization ()
+  (with-codegen-test-environment
+    (let ((coalton-impl/codegen/monomorphize::*callback-variant-limit* 1))
+      (codegen-test-compile
+       "(declare combine (Num :a => (:a * :a -> :a) * :a * :a -> :a))
+        (define (combine f a b) (+ a (f a b)))
+        (monomorphize)
+        (declare plus-case (Integer * Integer -> Integer))
+        (define (plus-case a b) (combine (fn (x y) (+ x y)) a b))
+        (monomorphize)
+        (declare minus-case (Integer * Integer -> Integer))
+        (define (minus-case a b) (combine (fn (x y) (- x y)) a b))"))
+    (let ((calls (append (monomorphizer-test-calls (intern "PLUS-CASE") "COMBINE#")
+                         (monomorphizer-test-calls (intern "MINUS-CASE") "COMBINE#"))))
+      ;; Both calls drop the dictionary; only one also drops the callback.
+      (is (equal '(2 3) (sort (mapcar (lambda (c) (length (ast:node-rands c))) calls) #'<))))
+    (is (= 17 (funcall (intern "PLUS-CASE") 7 3)))
+    (is (= 11 (funcall (intern "MINUS-CASE") 7 3)))))
+
+(deftest monomorphize-callback-identity-and-escape ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(declare invoke ((Void -> String) * Boolean -> String))
+      (define (invoke f yes) (if yes (f) \"unused\"))
+      (monomorphize)
+      (declare distinguish (Boolean -> Boolean))
+      (define (distinguish yes)
+        (== (invoke (fn () \"A\") yes) (invoke (fn () \"a\") yes)))
+      (declare expose ((Void -> String) * Boolean -> String))
+      (define (expose f yes)
+        (if yes (f) (lisp (-> String) (f) (cl:funcall f))))
+      (monomorphize)
+      (declare exposed (Boolean -> String))
+      (define (exposed yes) (expose (fn () \"kept\") yes))")
+    (is (= 2 (length (remove-duplicates
+                      (mapcar #'ast:node-rator-name
+                              (monomorphizer-test-calls (intern "DISTINGUISH") "INVOKE#"))))))
+    (is (not (funcall (intern "DISTINGUISH") t)))
+    (is (funcall (intern "DISTINGUISH") nil))
+    (is (eq (intern "EXPOSE")
+            (ast:node-rator-name (first (monomorphizer-test-calls (intern "EXPOSED") "EXPOSE")))))
+    (is (string= "kept" (funcall (intern "EXPOSED") nil)))))
+
+(deftest monomorphize-callback-after-dictionary-specialization ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(monomorphize)
+      (declare total ((coalton/iterator:Iterator F64) -> F64))
+      (define (total it) (coalton/iterator:sum! it))
+      (monomorphize)
+      (declare direct-total ((coalton/iterator:Iterator F64) -> F64))
+      (define (direct-total it) (coalton/iterator:fold! (fn (a b) (+ a b)) 0.0d0 it))")
+    (let* ((sum (first (monomorphizer-test-calls (intern "TOTAL") "SUM!#")))
+           (fold (first (monomorphizer-test-calls (ast:node-rator-name sum) "FOLD!"))))
+      ;; The generic + captures Num; in the SUM! clone it is a closed F64 function.
+      (is (find #\# (symbol-name (ast:node-rator-name fold)))))
+    (is (monomorphizer-test-calls (intern "DIRECT-TOTAL") "FOLD!#"))
+    (is (= 6d0 (codegen-test-eval "(total (coalton/iterator:range-increasing 1.0d0 0.0d0 4.0d0))")))
+    (is (= 6d0 (codegen-test-eval "(direct-total (coalton/iterator:range-increasing 1.0d0 0.0d0 4.0d0))")))))
+
+(deftest monomorphize-callback-preserves-load-time-state ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(declare next-count ((Integer -> Integer) * Integer -> Integer))
+      (define (next-count f bias)
+        (+ bias (f (lisp (-> Integer) () (cl:incf (cl:car (cl:load-time-value (cl:list 0))))))))
+      (monomorphize)
+      (declare counts (Integer -> Integer))
+      (define (counts bias)
+        (+ (next-count (fn (x) x) bias) (next-count (fn (x) (+ 100 x)) bias)))")
+    ;; Both calls must use the single counter in NEXT-COUNT.
+    (is (= 103 (funcall (intern "COUNTS") 0)))
+    (is (= 107 (funcall (intern "COUNTS") 0)))))
+
+(deftest monomorphize-recursive-worker-from-fasl ()
+  (with-codegen-test-environment
+    (let ((before entry:*global-environment*))
+      (multiple-value-bind (source fasl)
+          (compile-and-load-forms
+           (list `(in-package ,(package-name *package*))
+                 (read-from-string
+                  "(coalton-toplevel
+                     (abi :unpacked)
+                     (declare walk ((Tuple F64 F64) * (F64 * F64 -> F64) * (List F64) -> F64))
+                     (define (walk state f xs)
+                       (let (Tuple acc bias) = state)
+                       (match xs
+                         ((Nil) (lisp (:clonable t) (-> F64) (acc bias) (cl:+ acc bias)))
+                         ((Cons x tail) (walk (Tuple (f acc x) bias) f tail)))))")))
+        (unwind-protect
+             (progn
+               (setf entry:*global-environment* before)
+               (load fasl)
+               (codegen-test-compile
+                "(monomorphize)
+                 (declare total ((List F64) -> F64))
+                 (define (total xs) (walk (Tuple 0.0d0 1.0d0) (fn (a b) (+ a b)) xs))")
+               (let* ((outer (ast:node-rator-name (first (monomorphizer-test-calls (intern "TOTAL") "WALK#"))))
+                      (edge (first (monomorphizer-test-calls outer "WALK%UNPACKED#")))
+                      (worker (ast:node-rator-name edge)))
+                 ;; The product before F shifted its slot from 1 to 2 on the stored worker edge.
+                 (is (= 3 (length (ast:node-rands edge))))
+                 (is (eq worker (ast:node-rator-name (first (monomorphizer-test-calls worker "WALK"))))))
+               (is (= 7d0 (funcall (intern "TOTAL") '(1d0 2d0 3d0)))))
+          (delete-file source)
+          (delete-file fasl))))))
+
+(deftest monomorphize-invariant-callback-under-unsafe ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(declare walk ((Integer * Integer -> Integer) * (Integer -> Integer) * (List Integer) * Integer -> Integer))
+      (define (walk f g xs acc)
+        (match xs
+          ((Nil) acc)
+          ((Cons x tail) (coalton++:unsafe (walk f (fn (y) (+ y 1)) tail (f acc (g x)))))))
+      (monomorphize)
+      (declare total ((List Integer) -> Integer))
+      (define (total xs) (walk (fn (a b) (+ a b)) (fn (y) (- y 1)) xs 0))")
+    (let* ((call (first (monomorphizer-test-calls (intern "TOTAL") "WALK#")))
+           (clone (ast:node-rator-name call)))
+      (is (= 3 (length (ast:node-rands call))))
+      (is (eq clone (ast:node-rator-name (first (monomorphizer-test-calls clone "WALK"))))))
+    (is (= 10 (funcall (intern "TOTAL") '(2 3 4))))))
+
+(deftest monomorphize-lisp-permissions ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(declare check ((I64 -> Boolean) * I64 -> Boolean))
+      (define (check pred x) (pred x))
+      (monomorphize)
+      (declare checked (I64 -> Boolean))
+      (define (checked x) (check (fn (y) (> (+ y 1) 3)) x))
+      (monomorphize)
+      (declare opaque (I64 -> Boolean))
+      (define (opaque x) (check (fn (y) (lisp (:clonable nil :flushable t) (-> Boolean) (y) (cl:plusp y))) x))
+      (declare forward ((Integer -> Integer) * Integer -> (Integer -> Integer)))
+      (define (forward f _) f)
+      (monomorphize)
+      (declare escaped (Integer -> (Integer -> Integer)))
+      (define (escaped x) (forward (fn (n) (+ 1 n)) x))")
+    (is (monomorphizer-test-calls (intern "CHECKED") "CHECK#"))
+    (is (null (monomorphizer-test-calls (intern "OPAQUE") "CHECK#")))
+    (is (null (monomorphizer-test-calls (intern "ESCAPED") "FORWARD#")))
+    (is (funcall (intern "CHECKED") 3))
+    (is (not (funcall (intern "CHECKED") 2)))))
+
+(deftest monomorphize-shared-let-callback ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(declare apply-two ((Integer * Integer -> Integer) * Integer -> Integer))
+      (define (apply-two f x) (f x x))
+      (monomorphize)
+      (declare twice (Integer -> Integer))
+      (define (twice x)
+        (let ((cb (fn (a b) (+ a b)))
+              (y (apply-two cb x)))
+          (+ y (apply-two cb x))))")
+    (let ((calls (monomorphizer-test-calls (intern "TWICE") "APPLY-TWO#")))
+      (is (= 2 (length calls)))
+      (is (= 1 (length (remove-duplicates calls :key #'ast:node-rator-name)))))
+    (is (= 20 (funcall (intern "TWICE") 5)))))
+
+(deftest monomorphize-preserves-host-effects ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(declare apply-one ((Integer -> Integer) * Integer -> Integer))
+      (define (apply-one f x) (f x))
+      (monomorphize)
+      (declare logged (Integer -> Integer))
+      (define (logged x)
+        (apply-one (fn (y)
+                     (lisp (:clonable t) (-> Void) (y) (cl:push y coalton-tests::*codegen-events*) (cl:values))
+                     y) x))
+      (declare counter (Num :a => :a -> :a))
+      (define (counter n)
+        (+ n (fromInt (lisp (-> Integer) () (cl:incf (cl:car (cl:load-time-value (cl:list 0))))))))
+      (monomorphize)
+      (declare int-count (Integer -> Integer))
+      (define (int-count n) (counter n))")
+    (is (monomorphizer-test-calls (intern "LOGGED") "APPLY-ONE#"))
+    (is (= 4 (funcall (intern "LOGGED") 4)))
+    (is (equal '(4) *codegen-events*))
+    (is (null (monomorphizer-test-calls (intern "INT-COUNT") "COUNTER#")))))
+
+(deftest monomorphize-lexical-loop-and-local-return ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(declare adjust (Integer &key (:by Integer) -> Integer))
+      (define (adjust x &key (by 0)) (+ x by))
+      (declare scan ((Integer -> Integer) * (List Integer) -> Integer))
+      (define (scan f xs)
+        (rec go ((rest xs) (acc 0))
+          (match rest
+            ((Nil) (adjust acc :by 1))
+            ((Cons x more) (go more (+ acc (f x)))))))
+      (monomorphize)
+      (declare run ((List Integer) -> Integer))
+      (define (run xs) (scan (fn (x) (when (< x 0) (return 0)) x) xs))")
+    (is (monomorphizer-test-calls (intern "RUN") "SCAN#"))
+    (is (= 6 (funcall (intern "RUN") '(2 -8 3))))))

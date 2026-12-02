@@ -80,19 +80,19 @@
     (inline)
     (define (cls:+ a b)
       (coalton++:unsafe
-        (lisp (-> Bit) (a b)
+        (lisp (:clonable t :flushable t) (-> Bit) (a b)
           (cl:logxor a b))))
 
     (inline)
     (define (cls:- a b)
       (coalton++:unsafe
-        (lisp (-> Bit) (a b)
+        (lisp (:clonable t :flushable t) (-> Bit) (a b)
           (cl:logxor a b))))
 
     (inline)
     (define (cls:* a b)
       (coalton++:unsafe
-        (lisp (-> Bit) (a b)
+        (lisp (:clonable t :flushable t) (-> Bit) (a b)
           (cl:logand a b))))
 
     (inline)
@@ -100,7 +100,7 @@
       "The integer `x` is converted to a `Bit` by its zeroth bit (i.e.,
 whether it's even or odd)."
       (coalton++:unsafe
-        (lisp (-> Bit) (x)
+        (lisp (:clonable t :flushable t) (-> Bit) (x)
           (cl:ldb (cl:byte 1 0) x)))))
 
   ;; UFixes are unsafe and depend on implementation.
@@ -108,28 +108,28 @@ whether it's even or odd)."
     (inline)
     (define (cls:+ a b)
       (coalton++:unsafe
-        (lisp (-> UFix) (a b)
+        (lisp (:clonable t) (-> UFix) (a b)
           (cl:locally (cl:declare (cl:optimize cl:speed (cl:safety 0)))
             (cl:+ a b)))))
 
     (inline)
     (define (cls:- a b)
       (coalton++:unsafe
-        (lisp (-> UFix) (a b)
+        (lisp (:clonable t) (-> UFix) (a b)
           (cl:locally (cl:declare (cl:optimize cl:speed (cl:safety 0)))
             (cl:- a b)))))
 
     (inline)
     (define (cls:* a b)
       (coalton++:unsafe
-        (lisp (-> UFix) (a b)
+        (lisp (:clonable t) (-> UFix) (a b)
           (cl:locally (cl:declare (cl:optimize cl:speed (cl:safety 0)))
             (cl:* a b)))))
 
     (inline)
     (define (cls:fromInt x)
       (coalton++:unsafe
-        (lisp (-> UFix) (x)
+        (lisp (:clonable t) (-> UFix) (x)
           (cl:mod x #.(cl:expt 2 +unsigned-fixnum-bits+))))))
 
 

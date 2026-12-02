@@ -68,6 +68,7 @@ Supports multiple coordinated entrypoints per function:
    #:find-calling-convention
    #:abi-layout-type
    #:abi-layout-leaf-types
+   #:abi-layout-leaf-count-list
    #:abi-layout-result-type
    #:abi-layout-identity-p
    #:compute-function-entrypoints

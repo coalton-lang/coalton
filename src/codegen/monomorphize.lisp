@@ -1,41 +1,10 @@
 ;;;; src/codegen/monomorphize.lisp
 ;;;;
-;;;; Recompile specialized versions of type class generic functions across a call graph.
+;;;; Specialize helper calls on static dictionaries and closed callbacks.
 ;;;;
-;;;; The monomorphizer works by traversing a callgraph, it starts at a
-;;;; given entrypoint and looks up the optimized AST associated with that
-;;;; entrypoint. The function CANDIDATE-SELECTION then finds function
-;;;; applications within that entrypoint that are being passed
-;;;; statically known typeclass dictionaries. These application sites
-;;;; and their arguments are referred to as "compile candidates".
-;;;;
-;;;; (declare (Num :a => :a -> :a))
-;;;; (define (f x)
-;;;;   (+ 1 2)               <- Addition on "Integer"
-;;;;   (+ (Some x) (Some x)) <- Addition on "Optional :a"
-;;;;   (+ x x)               <- Addition on ":a"
-;;;;
-;;;; In the above example only the first function application is a
-;;;; valid candidate. The later calls to + do not have statically
-;;;; known dictionaries. SOME has no typeclass dictionaries and thus
-;;;; is also not a valid candidate.
-;;;;
-;;;; Candidates are comprised of a function name, which currently must
-;;;; be defined at the top level. And a list of arguments which can be
-;;;; nodes or the placeholder value '@@unpropagated. Unpropagated
-;;;; values will remain as function arguments in the recompiled
-;;;; version of a function. Valid candidates have at least two
-;;;; arguments, at least one argument must not be '@@unpropagated, and
-;;;; they must have at least one unpropagated argument.
-;;;; 
-;;;; Valid candidates can have unknown typeclass dictionaries as long
-;;;; as at least one argument is a valid dictionary. Candidates are
-;;;; each given a unique name, used as the name of their recompiled
-;;;; function. Candidates are only recompiled once per callgraph, but
-;;;; the same function may be recompiled many times with different
-;;;; static dictionaries as arguments. Candidate recompilation can
-;;;; also be deduplicated across multiple monomorphized callgraphs in
-;;;; the same compilation unit.
+;;;; Starting at a marked root, rewrite calls and queue a copy of each known
+;;;; callee with its static parameters removed. Repeat on the specialized
+;;;; bodies. The candidate manager is shared by all roots in a translation unit.
 
 (defpackage #:coalton-impl/codegen/monomorphize
   (:use
@@ -44,28 +13,27 @@
   (:import-from
    #:coalton-impl/codegen/transformations
    #:action
-   #:traverse-with-binding-list
-   #:node-free-p)
+   #:node-free-p
+   #:non-escaping-bind-function-p
+   #:non-escaping-let-function-names
+   #:node-mutated-variables)
+  (:import-from #:coalton-impl/codegen/constant-propagation #:closed-dictionary-node-p)
+  (:import-from #:coalton-impl/codegen/inliner #:inline-code-from-application)
+  (:import-from #:coalton-impl/codegen/calling-convention #:abi-layout-leaf-count-list)
+  (:import-from #:coalton-impl/codegen/lawnmower #:freshen-abstraction)
   (:import-from
    #:coalton-impl/codegen/ast-substitutions
-   #:ast-substitution
    #:make-ast-substitution
-   #:ast-substitution-from
-   #:ast-substitution-to
    #:apply-ast-substitution)
   (:import-from
    #:coalton-impl/codegen/typecheck-node
    #:typecheck-node)
-  (:import-from
-   #:coalton-impl/codegen/hoister
-   #:make-hoister
-   #:pop-final-hoist-point)
   (:local-nicknames
+   (#:tr #:coalton-impl/codegen/traverse)
    (#:util #:coalton-impl/util)
    (#:tc #:coalton-impl/typechecker))
   (:export
    #:make-candidate-manager
-   #:dictionary-node-p
    #:monomorphize))
 
 (in-package #:coalton-impl/codegen/monomorphize)
@@ -81,7 +49,7 @@
 
 (defstruct compile-candidate
   "A COMPILE-CANDIDATE is a compilation of a NAME and a list of
-ARGUMENTS some of which are statically known dictionaries."
+ARGUMENTS some of which are statically known."
   (name      (util:required 'name) :type symbol        :read-only t)
   (args      (util:required 'args) :type argument-list :read-only t))
 
@@ -90,39 +58,19 @@ ARGUMENTS some of which are statically known dictionaries."
 (defun propagatable-p (x)
   (not (eq x '@@unpropagated)))
 
-(defun dictionary-node-p (node env)
-  "Does NODE represent an instance dictionary?"
-  (cond
-    ((and
-      (node-global-variable-p node)
-      (tc:lookup-instance-by-codegen-sym env (node-variable-value node) :no-error t))
-     t)
-
-    ((and
-      (node-direct-application-p node)
-      (tc:lookup-instance-by-codegen-sym env (node-direct-application-rator node) :no-error t))
-     t) 
-
-    ((and
-      (node-application-p node)
-      (node-global-variable-p (node-application-rator node))
-      (tc:lookup-instance-by-codegen-sym env (node-variable-value (node-application-rator node)) :no-error t))
-     t)
-
-    (t
-     nil)))
-
-(defun node-can-be-propagated (node env)
-  "Returns true if a given node should be const propagated to a callee.
-Currently only typeclass dictionaries will be propagated, although
-constant values could be."
-  (dictionary-node-p node env))
+(defvar *callback-variant-limit* 8
+  "Maximum new callback specializations per callee per compilation unit.")
 
 (defstruct candidate-manager
   "A CANDIDATE-MANAGER is used to deduplicate COMPILE-CANDIDATE
 recompilation, and also maintains a stack of uncompiled candidates."
   (map   (make-hash-table :test #'equalp) :type hash-table            :read-only t)
-  (stack nil                              :type compile-candidate-list            ))
+  (stack nil :type compile-candidate-list)
+  ;; Lambda -> private lexical reference; its name -> original lambda.
+  (callbacks (make-hash-table :test #'eq) :type hash-table :read-only t)
+  (clonable (make-hash-table :test #'eq) :type hash-table :read-only t)
+  (parameter-uses (make-hash-table :test #'equal) :type hash-table :read-only t)
+  (callback-counts (make-hash-table :test #'eq) :type hash-table :read-only t))
 
 (defun candidate-manager-get (candidate-manager candidate)
   "Returns name the given to a compile-candidate"
@@ -136,20 +84,18 @@ recompilation, and also maintains a stack of uncompiled candidates."
   "Push a new candidate to be compiled. This function is idempotent."
   (declare (type candidate-manager candidate-manager)
            (type compile-candidate candidate)
-           (values))
+           (values symbol &optional))
 
-  (when (candidate-manager-get candidate-manager candidate)
-    (return-from candidate-manager-push nil))
+  (alexandria:when-let ((name (candidate-manager-get candidate-manager candidate)))
+    (return-from candidate-manager-push name))
 
   (let ((new-name
           (gentemp (concatenate 'string (symbol-name (compile-candidate-name candidate)) "#")
                    package)))
 
-    (setf (gethash candidate (candidate-manager-map candidate-manager)) new-name))
-
-  (push candidate (candidate-manager-stack candidate-manager))
-
-  nil)
+    (setf (gethash candidate (candidate-manager-map candidate-manager)) new-name)
+    (push candidate (candidate-manager-stack candidate-manager))
+    new-name))
 
 (defun candidate-manager-pop (candidate-manager)
   "Returns a candidate that has been queued for compilation"
@@ -157,31 +103,23 @@ recompilation, and also maintains a stack of uncompiled candidates."
            (values (or null compile-candidate)))
   (pop (candidate-manager-stack candidate-manager)))
 
-(defun valid-candidate-p (name args bound-variables env)
-  "Returns the candidate for a given function and arguments. Returns nil if a given application cannot be a candidate."
+(defun dictionary-candidate (name args bound-variables env)
+  "Return a dictionary specialization, or NIL if no parameter can be removed."
   (declare (type symbol name)
            (type node-list args)
            (type util:symbol-list bound-variables)
            (type tc:environment env)
            (values (or compile-candidate null) &optional))
 
-  ;; Only functions with known code are valid candidates.
-  (let ((code (tc:lookup-code env name :no-error t)))
-    (unless code
-      (return-from valid-candidate-p nil))
-    (when (and (node-abstraction-p code)
-               (node-abstraction-keyword-params code))
-      (return-from valid-candidate-p nil)))
-
   (let ((new-args (loop :for node :in args
-                    :if (and (node-can-be-propagated node env) (node-free-p node bound-variables))
+                    :if (and (closed-dictionary-node-p node env) (node-free-p node bound-variables))
                       :collect node
                     :else
                       :collect '@@unpropagated)))
 
     ;; Candidates must have at least one propagatable argument
     (unless (some #'propagatable-p new-args)
-      (return-from valid-candidate-p nil))
+      (return-from dictionary-candidate nil))
 
     ;; Fully propagating arguments could change the ordering of side effects
     ;; Exit early to avoid this
@@ -190,17 +128,18 @@ recompilation, and also maintains a stack of uncompiled candidates."
     (when (every #'propagatable-p new-args)
       (let ((function (tc:lookup-function env name :no-error t)))
         (unless function
-          (return-from valid-candidate-p nil))
+          (return-from dictionary-candidate nil))
         (unless (> (tc:function-env-entry-arity function) (length new-args))
-          (return-from valid-candidate-p nil))))
+          (return-from dictionary-candidate nil))))
 
     (make-compile-candidate
      :name name
      :args new-args)))
 
-(defun compile-candidate (candidate node env)
+(defun compile-candidate (candidate node manager env)
   (declare (type compile-candidate candidate)
            (type node-abstraction node)
+           (type candidate-manager manager)
            (type tc:environment env))
 
   (let* (;; The type of node after all arguments in candidate have been processed
@@ -226,10 +165,15 @@ recompilation, and also maintains a stack of uncompiled candidates."
 
                          :do (setf new-type (tc:function-type-to new-type))))
 
-         (subexpr (apply-ast-substitution ast-subs (node-abstraction-subexpr node))))
+         (subexpr (apply-ast-substitution ast-subs (node-abstraction-subexpr node)))
+         (callbacks
+           (loop :for arg :in (compile-candidate-args candidate)
+                 :when (node-local-variable-p arg)
+                   :collect (cons (node-variable-value arg)
+                                  (gethash (node-variable-value arg)
+                                           (candidate-manager-callbacks manager))))))
 
     (setf arg-tys (reverse arg-tys))
-
     (let ((new-node
             (cond
               ;; Candidate is fully applied
@@ -298,6 +242,15 @@ recompilation, and also maintains a stack of uncompiled candidates."
               (t
                (util:unreachable)))))
 
+      ;; Do not apply the callee's type substitutions to the caller's lambda.
+      ;; Its private lexical name identifies this candidate on recursive edges.
+      (when callbacks
+        (let ((body (node-abstraction-subexpr new-node)))
+          (loop :for (var . fn) :in (remove-duplicates callbacks :key #'car)
+                :do (setf body (make-node-bind :type (node-type body) :name var
+                                               :expr (freshen-abstraction fn) :body body)))
+          (setf new-node (make-node-abstraction :type (node-type new-node)
+                                                :vars (node-abstraction-vars new-node) :subexpr body))))
       (typecheck-node new-node env)
       new-node)))
 
@@ -318,112 +271,283 @@ propagate dictionaries that have been moved by the hoister."
         resolved
         node)))
 
-(defun candidate-selection (node candidate-manager resolve-table package env)
+(defun clonable-body-p (node)
+  (declare (type node node))
+  (tr:traverse node (list (action (:before node-lisp n)
+                            (unless (getf (node-lisp-options n) :clonable)
+                              (return-from clonable-body-p nil))
+                            (values))))
+  t)
+
+(defun recursive-slot (name callee position code entry)
+  "Return the callback slot and physical arity of a self-call, if any."
+  (cond ((eq name callee) (values position (length (node-abstraction-vars code))))
+        (entry
+         (alexandria:when-let ((spec (find name (tc:function-env-entry-entrypoints entry)
+                                           :key #'tc:entrypoint-spec-symbol)))
+           (let ((layouts (tc:entrypoint-spec-input-layouts spec)))
+             (values (when (tc:abi-leaf-p (nth position layouts))
+                       (abi-layout-leaf-count-list (subseq layouts 0 position)))
+                     (tc:entrypoint-spec-arity spec)))))))
+
+(defun callback-parameter-p (code callee position arity env)
+  "The callback is called, not observed, and unchanged on *every* recursive edge."
+  (declare (type node-abstraction code) (type symbol callee) (type unsigned-byte position arity)
+           (type tc:environment env))
+  (let ((var (nth position (node-abstraction-vars code)))
+        (entry (tc:lookup-function env callee :no-error t))
+        (local-functions nil)
+        (called nil))
+    (labels ((var-p (n) (and (node-local-variable-p n) (eq var (node-variable-value n))))
+             (visit-call (call)
+               (multiple-value-bind (slot nargs) (recursive-slot (node-rator-name call) callee position code entry)
+                 (let ((args (node-rands call))
+                       (keys (node-keyword-rands call)))
+                   (when (and nargs (not (and slot (null keys) (= nargs (length args)) (var-p (nth slot args)))))
+                     (return-from callback-parameter-p nil))
+                   (cond ((and (node-application-p call) (var-p (node-application-rator call)))
+                          (unless (and (null keys) (= arity (length args))) (return-from callback-parameter-p nil))
+                          (setf called t))
+                         ((node-application-p call) (funcall tr:*traverse* (node-application-rator call)))
+                         ((eq var (node-rator-name call)) (return-from callback-parameter-p nil)))
+                   (loop :for arg :in args :for i :from 0
+                         :unless (eql i slot) :do (funcall tr:*traverse* arg))
+                   (dolist (key keys)
+                     (funcall tr:*traverse* (node-application-keyword-arg-value key))
+                     (alexandria:when-let ((supplied (node-application-keyword-arg-supplied-p key)))
+                       (funcall tr:*traverse* supplied)))))
+               call))
+      (tr:traverse
+       (node-abstraction-subexpr code)
+       (list
+        (action (:traverse node-application) #'visit-call)
+        (action (:traverse node-direct-application) #'visit-call)
+        (action (:before node-local-variable n)
+          (when (var-p n) (return-from callback-parameter-p nil))
+          (values))
+        (action (:before node-bind n)
+          (when (and (node-abstraction-p (node-bind-expr n))
+                     (not (node-free-p (node-bind-expr n) (list var)))
+                     (non-escaping-bind-function-p n))
+            (push (node-bind-expr n) local-functions))
+          (values))
+        (action (:before node-let n)
+          (when (some (lambda (b) (and (node-abstraction-p (cdr b))
+                                       (not (node-free-p (cdr b) (list var)))))
+                      (node-let-bindings n))
+            (dolist (name (non-escaping-let-function-names n))
+              (push (cdr (assoc name (node-let-bindings n))) local-functions)))
+          (values))
+        (action (:before node-abstraction n)
+          (unless (or (member n local-functions) (node-free-p n (list var)))
+            (return-from callback-parameter-p nil))
+          (values))
+        (action (:before node-lisp n)
+          (when (find var (node-lisp-vars n) :key #'cdr) (return-from callback-parameter-p nil))
+          (values))
+        (action (:before node-setq n)
+          (when (eq var (node-setq-name n)) (return-from callback-parameter-p nil))
+          (values)))))
+    called))
+
+(defun policy-free-locally-p (node)
+  (and (node-locally-p node) (null (node-locally-noinline-functions node))
+       (null (node-locally-type-check node))))
+
+(defun positional-callback-type-p (type)
+  (and (typep type 'tc:function-ty) (not (tc:function-ty-keyword-open-p type))
+       (null (tc:function-ty-keyword-input-types type)) (not (tc:contains-forall-ty-p type))))
+
+(defun closed-callback (node bound &key polymorphic)
+  (declare (type node node) (type util:symbol-list bound) (values (or null node-abstraction) &optional))
+  ;; A declaration-free LOCALLY is used to bind a lambda in value position.
+  (when (policy-free-locally-p node)
+    (setf node (node-locally-subexpr node)))
+  (when (and (node-abstraction-p node) (null (node-abstraction-keyword-params node))
+             (positional-callback-type-p (node-type node))
+             (or polymorphic (not (tc:type-variables (node-type node))))
+             (node-free-p node bound))
+    ;; Variable capture is not the only way to refer to an enclosing scope.
+    (flet ((exit-target (n parents)
+             (unless (loop :for p :in (funcall parents)
+                           :thereis (etypecase n
+                                      (node-return-from (and (typep p 'node-block)
+                                                             (eq (node-block-name p) (node-return-from-name n))))
+                                      (node-break (and (typep p 'node-for) (eq (node-for-label p) (node-break-label n))))
+                                      (node-continue (and (typep p 'node-for) (eq (node-for-label p) (node-continue-label n))))))
+               (return-from closed-callback nil))
+             (values)))
+      (tr:traverse-with-path
+       node (list (action (:before node-return-from) #'exit-target)
+                  (action (:before node-break) #'exit-target)
+                  (action (:before node-continue) #'exit-target)
+                  (action (:before node-lisp n parents)
+                    (declare (ignore parents))
+                    (unless (getf (node-lisp-options n) :clonable) (return-from closed-callback nil))
+                    (values)))))
+    node))
+
+(defun close-dictionary-wrapper (node scope wrappers env)
+  "Recognize (fn (x...) (local static-dict... x...)) for a closed local function.
+Key its specialization by that binding, dictionaries and type, not the fresh x's."
+  (when (policy-free-locally-p node) (setf node (node-locally-subexpr node)))
+  (when (and (node-abstraction-p node) (null (node-abstraction-keyword-params node))
+             (positional-callback-type-p (node-type node)) (not (tc:type-variables (node-type node))))
+    (let ((call (node-abstraction-subexpr node)))
+      (when (and (or (node-direct-application-p call)
+                     (and (node-application-p call) (node-local-variable-p (node-application-rator call))))
+                 (not (node-keyword-rands call)) (not (node-properties call)))
+        (let* ((fn (cdr (assoc (node-rator-name call) scope)))
+               (args (node-rands call)) (vars (node-abstraction-vars node))
+               (extra (- (length args) (length vars))))
+          (when (and fn (plusp extra) (= (length args) (length (node-abstraction-vars fn)))
+                     (every (lambda (arg var) (and (node-local-variable-p arg)
+                                                   (eq (node-variable-value arg) var)))
+                            (nthcdr extra args) vars))
+            (let ((dicts (subseq args 0 extra)))
+              (when (every (lambda (arg) (closed-dictionary-node-p arg env)) dicts)
+                (alexandria:ensure-gethash
+                 (cons (node-type node) dicts)
+                 (alexandria:ensure-gethash fn wrappers (make-hash-table :test #'equalp))
+                 (make-node-abstraction :type (node-type node) :vars vars
+                                        :subexpr (inline-code-from-application call fn)))))))))))
+
+(defun callback-candidate (name args manager)
+  "Key on lambda identity, not EQUALP on bodies containing user literals."
+  (declare (type symbol name) (type argument-list args) (type candidate-manager manager))
+  (let* ((callbacks (candidate-manager-callbacks manager))
+         (counts (candidate-manager-callback-counts manager))
+         (key (loop :for arg :in args
+                    :collect (cond ((not (node-abstraction-p arg)) arg)
+                                   ((gethash arg callbacks))
+                                   ((>= (gethash name counts 0) *callback-variant-limit*)
+                                    (return-from callback-candidate nil))
+                                   (t (let ((sym (gensym "CALLBACK-")))
+                                        (setf (gethash sym callbacks) arg
+                                              (gethash arg callbacks)
+                                              (make-node-local-variable :type (node-type arg) :value sym)))))))
+         (candidate (make-compile-candidate :name name :args key)))
+    (cond ((candidate-manager-get manager candidate) candidate)
+          ((< (gethash name counts 0) *callback-variant-limit*)
+           (incf (gethash name counts 0))
+           candidate))))
+
+(defun specialized-application (call candidate name)
+  (declare (type (or node-application node-direct-application) call)
+           (type compile-candidate candidate) (type symbol name))
+  (let ((type (node-rator-type call)) (types nil) (args nil))
+    (loop :for arg :in (node-rands call) :for static :in (compile-candidate-args candidate)
+          :unless (propagatable-p static)
+            :do (push arg args) (push (node-type arg) types)
+          :do (setf type (tc:function-type-to type)))
+    (let ((rator (make-node-global-variable
+                  :type (tc:prepend-function-input-types (nreverse types) type)
+                  :value name)))
+      (if args
+          (make-node-application :type (node-type call) :properties (node-properties call)
+                                 :rator rator :rands (nreverse args))
+          rator))))
+
+(defun rewrite-callsites (node candidate-manager resolve-table package env)
   (declare (type node node)
            (type candidate-manager candidate-manager)
            (type hash-table resolve-table)
            (type package package)
-           (type tc:environment env))
-  (labels ((validate-candidate (node bound-variables)
-             (when (or (and (node-application-p node)
-                            (node-application-keyword-rands node))
-                       (and (node-direct-application-p node)
-                            (node-direct-application-keyword-rands node)))
-               (return-from validate-candidate nil))
-             (let ((name (node-rator-name node))
-                   (rands (node-rands node)))
-
-               (unless name
-                 (return-from validate-candidate nil))
-
-               (let ((candidate
-                       (valid-candidate-p
-                        name
-                        (loop :for rand :in rands
-                              :collect (resolve-var rand resolve-table))
-                        bound-variables
-                        env)))
-
-                 (unless candidate
-                   (return-from validate-candidate nil))
-
-                 (candidate-manager-push candidate-manager candidate package)
-
-                 nil))))
-
-    (traverse-with-binding-list
-     node
-     (list
-      (action (:after node-direct-application) #'validate-candidate)
-      (action (:after node-application) #'validate-candidate))))
-  (values))
-
-
-(defun rewrite-callsites (node candidate-manager resolve-table env)
-  (declare (type node node)
-           (type candidate-manager candidate-manager)
-           (type hash-table resolve-table)
            (type tc:environment env)
            (values node &optional))
 
-  (labels ((apply-candidate (node bound-variables)
-             (when (or (and (node-application-p node)
-                            (node-application-keyword-rands node))
-                       (and (node-direct-application-p node)
-                            (node-direct-application-keyword-rands node)))
-               (return-from apply-candidate nil))
-             (let ((name (node-rator-name node))
-                   (rands (node-rands node)))
-
-               (unless name
-                 (return-from apply-candidate nil))
-
-               (let ((candidate (valid-candidate-p
-                                 name
-                                 (loop :for rand :in rands
-                                       :collect (resolve-var rand resolve-table))
-                                 bound-variables
-                                 env)))
-
-                 (unless candidate
-                   (return-from apply-candidate nil))
-
-                 (let* ((function-name (candidate-manager-get candidate-manager candidate))
-
-                        (new-type (node-rator-type node))
-
-                        (arg-tys nil) 
-
-                        (args (loop
-                                :for arg :in (node-rands node)
-                                :for candidate-arg :in (compile-candidate-args candidate)
-
-                                :when (eq candidate-arg '@@unpropagated)
-                                  :collect (progn
-                                             (push (node-type arg) arg-tys)
-                                             arg)
-
-                                :do (setf new-type (tc:function-type-to new-type)))))
-
-                   (if (null args)
-                       (make-node-global-variable
-                        :type new-type
-                        :value function-name)
-                       (make-node-application
-                        :type (node-type node)
-                        :properties '()
-                        :rator (make-node-global-variable
-                                :type (tc:prepend-function-input-types
-                                       (reverse arg-tys)
-                                       new-type)
-                                :value function-name)
-                        :rands args)))))))
-
-    (traverse-with-binding-list
-     node
-     (list
-      (action (:after node-application) #'apply-candidate)
-      (action (:after node-direct-application) #'apply-candidate)))))
+  (let ((mutated (node-mutated-variables node))
+        (wrappers (make-hash-table :test #'eq))
+        (policy-depth 0))
+    (labels ((extend (names scope) (nconc (mapcar #'list names) scope))
+             (callback (arg scope &key polymorphic)
+               (cond ((node-local-variable-p arg)
+                      (let ((var (node-variable-value arg)))
+                        (when (or (zerop policy-depth) (gethash var (candidate-manager-callbacks candidate-manager)))
+                          (cdr (assoc var scope)))))
+                     ((zerop policy-depth)
+                      (or (closed-callback arg (mapcar #'car scope) :polymorphic polymorphic)
+                          (close-dictionary-wrapper arg scope wrappers env)))))
+             (binding-value (name rhs scope)
+               (unless (member name mutated)
+                 (or (gethash name (candidate-manager-callbacks candidate-manager))
+                     (callback rhs scope :polymorphic t))))
+             (rewrite (call scope)
+               (let* ((name (node-rator-name call))
+                      (code (and name (not (node-keyword-rands call))
+                                 (tc:lookup-code env name :no-error t)))
+                      (rands (node-rands call)))
+                 (unless (and (node-abstraction-p code) (not (node-abstraction-keyword-params code)))
+                   (return-from rewrite nil))
+                 (let* ((dict (dictionary-candidate
+                               name (mapcar (lambda (a) (resolve-var a resolve-table)) rands)
+                               (mapcar #'car scope) env))
+                        (candidate dict)
+                        (callback-call (and (= (length rands) (length (node-abstraction-vars code)))
+                                            (some (lambda (arg) (typep (node-type arg) 'tc:function-ty)) rands))))
+                   (unless (and (or dict callback-call)
+                                (alexandria:ensure-gethash code (candidate-manager-clonable candidate-manager)
+                                                           (clonable-body-p code)))
+                     (return-from rewrite nil))
+                   (when callback-call
+                     (let ((args (if dict (copy-list (compile-candidate-args dict))
+                                     (make-list (length rands) :initial-element '@@unpropagated)))
+                           (used nil))
+                       (loop :for arg :in rands :for slot :on args :for i :from 0
+                             :for formal :in (tc:function-type-arguments (node-type code))
+                             :for fn := (and (positional-callback-type-p formal) (callback arg scope))
+                             :when (and fn (not (tc:type-variables (node-type fn)))
+                                        (tc:ty= (node-type arg) (node-type fn))
+                                        (let ((arity (length (node-abstraction-vars fn))))
+                                          (alexandria:ensure-gethash
+                                           (list name i arity) (candidate-manager-parameter-uses candidate-manager)
+                                           (callback-parameter-p code name i arity env))))
+                               :do (setf (car slot) fn used t))
+                       (when (and used (member '@@unpropagated args))
+                         (setf candidate (or (callback-candidate name args candidate-manager) dict)))))
+                   (when candidate
+                     (specialized-application call candidate
+                                              (candidate-manager-push candidate-manager candidate package)))))))
+      (tr:traverse
+       node
+       (append
+        (list
+         (action (:traverse node-bind n scope)
+           (let* ((var (node-bind-name n)) (rhs (funcall tr:*traverse* (node-bind-expr n) scope))
+                  (fn (binding-value var rhs scope))
+                  (body (funcall tr:*traverse* (node-bind-body n) (acons var fn scope))))
+             (cond ((and fn (gethash fn (candidate-manager-callbacks candidate-manager))
+                         (node-free-p body (list var)))
+                    body)
+                   (t (make-node-bind :type (node-type n) :name var :expr rhs :body body)))))
+         (action (:traverse node-let n scope)
+           (let* ((bindings (node-let-bindings n))
+                  (masked (extend (mapcar #'car bindings) scope))
+                  (known (loop :for (var . rhs) :in bindings
+                               :collect (cons var (binding-value var rhs masked))))
+                  (inner (append known scope))
+                  (new-bindings (loop :for (var . rhs) :in bindings
+                                      :collect (cons var (funcall tr:*traverse* rhs inner))))
+                  (body (funcall tr:*traverse* (node-let-subexpr n) inner))
+                  (keep (loop :for b :in new-bindings :for (var . fn) :in known
+                              :unless (and fn (or (gethash fn wrappers)
+                                                  (gethash fn (candidate-manager-callbacks candidate-manager)))
+                                           (node-free-p body (list var))
+                                           (every (lambda (b) (node-free-p (cdr b) (list var))) new-bindings))
+                                :collect b)))
+             (if keep (make-node-let :type (node-type n) :bindings keep :subexpr body) body)))
+         (action (:before node-locally n scope)
+           (declare (ignore scope))
+           (unless (policy-free-locally-p n) (incf policy-depth))
+           (values))
+         (action (:after node-locally n scope)
+           (declare (ignore scope))
+           (unless (policy-free-locally-p n) (decf policy-depth))
+           (values))
+         (action (:after node-application) #'rewrite)
+         (action (:after node-direct-application) #'rewrite))
+        (tr:make-binding-list-actions #'extend))
+       nil))))
 
 (defun monomorphize (name manager package resolve-table inline-p-table optimize-node env)
   (declare (type symbol name)
@@ -439,8 +563,7 @@ propagate dictionaries that have been moved by the hoister."
 
          (binding-group nil))
 
-    (candidate-selection initial-code manager resolve-table package env)
-    (push (cons name (rewrite-callsites initial-code manager resolve-table env)) binding-group)
+    (push (cons name (rewrite-callsites initial-code manager resolve-table package env)) binding-group)
 
     (loop :for candidate := (candidate-manager-pop manager)
           :while candidate
@@ -451,17 +574,14 @@ propagate dictionaries that have been moved by the hoister."
           :for inline-p := (and (node-abstraction-p code)
                                 function-env-entry
                                 (tc:function-env-entry-inline-p function-env-entry))
-          :for new-code := (funcall optimize-node (compile-candidate candidate code env) env)
+          :for new-code := (funcall optimize-node (compile-candidate candidate code manager env) env)
 
-          :for new-code_ := (progn
-                              (candidate-selection new-code manager resolve-table package env)
-                              (rewrite-callsites new-code manager resolve-table env))
+          :for new-code_ := (rewrite-callsites new-code manager resolve-table package env)
 
           :for new-code__ := (funcall optimize-node new-code_ env)
           :for candidate-name := (candidate-manager-get manager candidate)
 
-          :do (candidate-selection new-code__ manager resolve-table package env)
-          :do (push (cons candidate-name (rewrite-callsites new-code__ manager resolve-table env))
+          :do (push (cons candidate-name (rewrite-callsites new-code__ manager resolve-table package env))
                     binding-group)
           :do (when inline-p
                 (setf (gethash candidate-name inline-p-table) t)))

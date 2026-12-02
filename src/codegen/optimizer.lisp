@@ -181,9 +181,8 @@ calling-convention entrypoint selection, and scalar replacement."
                 :do (setf env (update-binding-env optimized-scc inline-p-table env calling-convention-table))
                 :append optimized-scc)))
 
-    (let* ((manager (make-candidate-manager))
-
-           (resolve-table (alexandria:alist-hash-table bindings))
+    (let* ((resolve-table (when (plusp (hash-table-count monomorphize-table))
+                            (alexandria:alist-hash-table bindings)))
 
            (bindings
              (loop :with function-table := (make-function-table env)
@@ -194,25 +193,17 @@ calling-convention entrypoint selection, and scalar replacement."
             :do (typecheck-node node env)
             :do (setf env (tc:set-code env name node)))
 
-      ;; Run the monomorphizer
-      (setf bindings
-            (loop :for (name . node) :in bindings
-
-                  :if (gethash name monomorphize-table)
-                    :append (optimize-bindings-initial
-                             (monomorphize
-                              name
-                              manager
-                              package
-                              resolve-table
-                              inline-p-table
-                              (lambda (node env)
-                                (optimize-node node env))
-                              env)
-                             package env)
-                  :else
-                    :collect (cons name node)))
-
+      (when resolve-table
+        (setf bindings
+              (loop :with manager := (make-candidate-manager)
+                    :for (name . node) :in bindings
+                    :if (gethash name monomorphize-table)
+                      :append (optimize-bindings-initial
+                               (monomorphize name manager package resolve-table inline-p-table
+                                             #'optimize-node env)
+                               package env)
+                    :else
+                      :collect (cons name node))))
 
       ;; Update function env (including multi-entrypoint descriptors)
       (setf env (update-binding-env bindings inline-p-table env calling-convention-table))

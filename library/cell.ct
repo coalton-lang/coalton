@@ -54,14 +54,14 @@ lexical variable with no heap allocation.")
 In release mode, if the resulting `Cell` is bound locally and never escapes, the
 compiler eliminates the `cell-internal` allocation and stores `data` in a typed
 local lexical variable."
-    (lisp (-> (Cell :a)) (data)
+    (lisp (:clonable t) (-> (Cell :a)) (data)
       (make-cell-internal :inner data)))
 
   (inline)
   (declare read (Cell :a -> :a))
   (define (read cel)
     "Read the value of a mutable cell `cel`."
-    (lisp (-> :a) (cel)
+    (lisp (:clonable t :flushable t) (-> :a) (cel)
       (cell-internal-inner cel)))
 
   (inline)
@@ -69,7 +69,7 @@ local lexical variable."
   (define (swap! cel data)
     "Replace the value of a mutable cell `cel` with a new value `data`,
 then return the old value."
-    (lisp (-> :a) (data cel)
+    (lisp (:clonable t) (-> :a) (data cel)
       (cl:let* ((old (cell-internal-inner cel)))
         (cl:setf (cell-internal-inner cel) data)
         old)))
@@ -79,7 +79,7 @@ then return the old value."
   (define (write! cel data)
     "Set the value of a mutable cell `cel` to `data`, returning the new
 value."
-    (lisp (-> :a) (data cel)
+    (lisp (:clonable t) (-> :a) (data cel)
       (cl:setf (cell-internal-inner cel) data)))
 
   (inline)
