@@ -26,7 +26,7 @@ Supports multiple coordinated entrypoints per function:
    #:rename-type-variables)
   (:import-from
    #:coalton-impl/codegen/typecheck-node
-   #:explicit-nullary-callable-p
+   #:application-invokes-result-p
    #:typecheck-node)
   (:import-from
    #:coalton-impl/codegen/codegen-expression
@@ -1445,13 +1445,7 @@ entrypoint in ENV."
                         (length (tc:entrypoint-spec-input-layouts spec)))
                      ;; Do not rewrite if the residual call is an explicit-nullary
                      ;; function value auto-invoked by codegen-expression.
-                     (let ((residual-type
-                             (tc:function-remove-arguments
-                              (node-direct-application-rator-type call-node)
-                              (length (node-direct-application-rands call-node)))))
-                       (not (and (tc:function-type-p residual-type)
-                                 (explicit-nullary-callable-p residual-type)
-                                 (not (tc:function-type-p (node-type call-node)))))))
+                     (not (application-invokes-result-p call-node)))
             (when print-rewrites
               (with-standard-io-syntax
                 (format t "~&;; Calling ~S via ~S entrypoint ~S~%"

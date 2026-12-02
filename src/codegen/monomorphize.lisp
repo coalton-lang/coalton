@@ -21,6 +21,7 @@
   (:import-from #:coalton-impl/codegen/inliner #:inline-code-from-application)
   (:import-from #:coalton-impl/codegen/calling-convention #:abi-layout-leaf-count-list)
   (:import-from #:coalton-impl/codegen/lawnmower #:freshen-abstraction)
+  (:import-from #:coalton-impl/codegen/effects #:clonable-body-p)
   (:import-from
    #:coalton-impl/codegen/ast-substitutions
    #:make-ast-substitution
@@ -270,14 +271,6 @@ propagate dictionaries that have been moved by the hoister."
     (if resolved
         resolved
         node)))
-
-(defun clonable-body-p (node)
-  (declare (type node node))
-  (tr:traverse node (list (action (:before node-lisp n)
-                            (unless (getf (node-lisp-options n) :clonable)
-                              (return-from clonable-body-p nil))
-                            (values))))
-  t)
 
 (defun recursive-slot (name callee position code entry)
   "Return the callback slot and physical arity of a self-call, if any."

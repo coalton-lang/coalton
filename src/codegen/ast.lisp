@@ -183,6 +183,7 @@
    #:node-setq-expr                     ; READER
    #:node-values                        ; STRUCT
    #:make-node-values                   ; CONSTRUCTOR
+   #:zero-values-node                   ; FUNCTION
    #:node-values-p                      ; FUNCTION
    #:node-values-nodes                  ; READER
    #:node-values-bind                   ; STRUCT
@@ -510,6 +511,9 @@ thrown, before unwinding. Branches of `catch` run after unwinding."
 ;;;
 ;;; Functions
 ;;;
+
+(defun zero-values-node ()
+  (make-node-values :type (tc:output-types-result-type nil) :nodes nil))
 
 (defun node-binding-sccs (bindings &optional env)
   "Returns a list of SCCs ordered from least to most depended on.

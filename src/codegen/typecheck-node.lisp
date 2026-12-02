@@ -10,6 +10,7 @@
    (#:tc #:coalton-impl/typechecker))
   (:export
    #:explicit-nullary-callable-p ; FUNCTION
+   #:application-invokes-result-p ; FUNCTION
    #:typecheck-node ; FUNCTION
    ))
 
@@ -111,6 +112,16 @@ rigid skolem flags so post-translation codegen typechecking can unify physical s
        (zerop (length (tc:function-ty-positional-input-types type)))
        (null (tc:function-ty-keyword-input-types type))
        (not (tc:function-ty-keyword-open-p type))))
+
+(defun application-invokes-result-p (call)
+  "Would direct-call codegen also invoke a nullary function returned by CALL?"
+  (declare (type (or node-application node-direct-application) call)
+           (values boolean &optional))
+  (and (node-direct-application-p call)
+       (not (tc:function-type-p (node-type call)))
+       (explicit-nullary-callable-p
+        (tc:function-remove-arguments (node-direct-application-rator-type call)
+                                      (length (node-direct-application-rands call))))))
 
 (defun abstraction-subexpr-type (expr)
   (declare (type node-abstraction expr)
