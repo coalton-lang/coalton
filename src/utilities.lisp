@@ -10,6 +10,7 @@
    (#:cst #:concrete-syntax-tree))
   (:export
    #:+keyword-package+                  ; CONSTANT
+   #:mksym                              ; FUNCTION
    #:dynamic-variable-name-p           ; FUNCTION
    #:required                           ; FUNCTION
    #:unreachable                        ; MACRO
@@ -50,10 +51,39 @@
          (char= (char string (1- length)) #\*)
          (not (null (find #\* string :test-not #'char= :start 1 :end (1- length)))))))
 
+(eval-when (:compile-toplevel :load-toplevel :execute)
+  (defun mksym (pkg &rest objects)
+    "Construct a symbol by concatenating the aesthetic representations of OBJECTS
+under standard IO syntax.
+
+PKG specifies where the symbol is interned:
+  - T: the current *PACKAGE*
+  - NIL: an uninterned symbol (via MAKE-SYMBOL)
+  - a PACKAGE or STRING: that package (symbol package designators are disallowed)"
+    (declare (type (or boolean string package) pkg)
+             (values symbol &optional))
+    (let ((name (with-standard-io-syntax
+                  (with-output-to-string (stream)
+                    (dolist (object objects)
+                      (typecase object
+                        (string
+                         (write-string object stream))
+                        (symbol
+                         (write-string (symbol-name object) stream))
+                        (t
+                         (princ object stream))))))))
+      (etypecase pkg
+        ((eql t)
+         (values (intern name *package*)))
+        (null
+         (make-symbol name))
+        ((or string package)
+         (values (intern name pkg)))))))
+
 (defmacro define-list-type (name element-predicate &key compile-toplevel)
   "Define NAME as a proper list satisfying ELEMENT-PREDICATE, with predicate NAME-P.
 COMPILE-TOPLEVEL also makes NAME-P available while compiling the containing file."
-  (let* ((predicate (alexandria:format-symbol (symbol-package name) "~A-P" name))
+  (let* ((predicate (mksym (symbol-package name) name "-P"))
          (definition
            `(defun ,predicate (x)
               (and (alexandria:proper-list-p x)

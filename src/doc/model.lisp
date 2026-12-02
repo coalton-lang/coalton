@@ -237,9 +237,10 @@
          (name (tc:type-entry-name entry))
          (source-name (or (tc:type-entry-source-name entry)
                           (symbol-name name))))
-    (format nil "~A~{ ~S~}"
-            source-name
-            (mapcar #'tc:tyvar-source-name (tc:type-entry-tyvars entry)))))
+    (with-standard-io-syntax
+      (format nil "~A~{ ~S~}"
+              source-name
+              (mapcar #'tc:tyvar-source-name (tc:type-entry-tyvars entry))))))
 
 (defmethod object-type ((self coalton-struct))
   "STRUCT")
@@ -330,10 +331,12 @@
 (defmethod object-name ((object coalton-value))
   (let ((name (tc:name-entry-name (name-entry object))))
     (if (%function-p object)
-        (format nil "(~A~{ ~A~})"
-                (symbol-name name)
-                (tc:lookup-function-source-parameter-names ; todo -> env
-                 entry:*global-environment* name))
+        (with-standard-io-syntax
+          (let ((*print-readably* nil))
+            (format nil "(~A~{ ~A~})"
+                    (symbol-name name)
+                    (tc:lookup-function-source-parameter-names ; todo -> env
+                     entry:*global-environment* name))))
         (lookup-constructor-source-name name))))
 
 (defmethod object-type ((object coalton-value))
@@ -456,8 +459,7 @@ One exception: COALTON/UTILS, this package is internal to the standard library."
   nil)
 
 (defmethod object-name ((x coalton-macro))
-  (let ((*print-pretty* nil)
-        (*print-circle* nil))
+  (with-standard-io-syntax
     (with-output-to-string (s)
       (format s "~A " (coalton-macro-name x))
       (print-lambda-list s (get (coalton-macro-name x) ':coalton-macro-lambda-list)))))

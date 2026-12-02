@@ -636,8 +636,9 @@ signaled with the expectation that they may be ignored."
       (handler-case (subtypep lisp-type 'serious-condition)
         (error () (values nil nil)))
     (unless subtype-p
-      (let ((printed-type (let ((*package* (find-package "KEYWORD")))
-                            (prin1-to-string lisp-type))))
+      (let ((printed-type (with-standard-io-syntax
+                            (let ((*package* (find-package "KEYWORD")))
+                              (prin1-to-string lisp-type)))))
         (if known-p
             (tc-error "Invalid repr :native attribute"
                       (tc-note repr "native exceptions must be serious conditions, but ~A is not a subtype of COMMON-LISP:SERIOUS-CONDITION"
@@ -839,7 +840,7 @@ signaled with the expectation that they may be ignored."
                   :for ctor-name
                     := (parser:identifier-src-name (parser:type-definition-ctor-name ctor))
                   :for classname
-                    := (alexandria:format-symbol *package* "~A/~A" name ctor-name)
+                    := (util:mksym t name "/" ctor-name)
                   :for ctor-docstring
                     := (source:docstring ctor)
                   :collect (tc:make-constructor-entry
@@ -942,7 +943,7 @@ CLASS is defined. This is how the only instances of `Exception` and
   (declare (type type-definition type)
            (values parser:tyvar-list))
   (loop :for i :below (tc:kind-arity (tc:tycon-kind (type-definition-type type)))
-        :for tvar-name := (alexandria:format-symbol util:+keyword-package+ "~d" i)
+        :for tvar-name := (util:mksym util:+keyword-package+ i)
         :collect (parser:make-tyvar
                   :location (source:location type)
                   :name tvar-name

@@ -260,7 +260,7 @@ Returns (VALUES CORE-PATTERN NEW-BINDINGS)."
             (package (symbol-package classname)))
        (values field-types
                (loop :for i :from 0 :below (length field-types)
-                     :for accessor := (alexandria:format-symbol package "~A-_~D" classname i)
+                     :for accessor := (util:mksym package classname "-_" i)
                      :collect `(,accessor ,col-var)))))))
 
 (defun replace-nth-with-list (list index replacement)

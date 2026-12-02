@@ -174,8 +174,8 @@ Furthermore, `best-approx` returns the simplest fraction, and both functions may
 
 (cl:defmacro %define-native-rationals (type)
   (cl:let
-      ((round (cl:intern (cl:concatenate 'cl:string (cl:symbol-name type) "-ROUND")))
-       (trunc (cl:intern (cl:concatenate 'cl:string (cl:symbol-name type) "-TRUNCATE"))))
+      ((round (coalton-impl/util:mksym cl:t type "-ROUND"))
+       (trunc (coalton-impl/util:mksym cl:t type "-TRUNCATE")))
     `(coalton-toplevel
        (define-instance (Quantizable ,type)
          (inline)

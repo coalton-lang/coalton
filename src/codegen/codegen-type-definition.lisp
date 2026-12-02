@@ -11,6 +11,7 @@
    #:coalton-impl/codegen/codegen-exception
    #:codegen-exception)
   (:local-nicknames
+   (#:util #:coalton-impl/util)
    (#:settings #:coalton-impl/settings)
    (#:source #:coalton-impl/source)
    (#:global-lexical #:coalton-impl/global-lexical)
@@ -22,8 +23,8 @@
 (in-package #:coalton-impl/codegen/codegen-type-definition)
 
 (defun constructor-slot-name (constructor-entry i)
-  (alexandria:format-symbol (symbol-package (tc:constructor-entry-classname constructor-entry))
-                            "_~D" i))
+  (util:mksym (symbol-package (tc:constructor-entry-classname constructor-entry))
+              "_" i))
 
 (defun native-exception-p (def)
   "Is DEF an exception type represented by an existing Lisp condition type?"

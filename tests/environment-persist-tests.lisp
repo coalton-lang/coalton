@@ -10,7 +10,7 @@
                   name-environment method-inline-environment code-environment
                   specialization-environment source-name-environment))
          (accessors (mapcar (lambda (slot)
-                              (alexandria:format-symbol package "ENVIRONMENT-~A" slot))
+                              (util:mksym package "ENVIRONMENT-" slot))
                             slots))
          (copy (env::update-environment env)))
     (is (not (eq copy env)))

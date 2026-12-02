@@ -45,7 +45,8 @@
 (defun %write-default-type-name (stream symbol env)
   (cond
     ((eq (symbol-package symbol) (find-package '#:keyword))
-     (format stream "~S" symbol))
+     (write-char #\: stream)
+     (write-string (symbol-name symbol) stream))
     (t
      (write-string (%type-name env symbol) stream))))
 
@@ -58,12 +59,14 @@
      (let ((name (tycon-name (pprint-tvar ty))))
        (cond
          ((eq (symbol-package name) (find-package '#:keyword))
-          (format stream "~S" name))
+          (write-char #\: stream)
+          (write-string (symbol-name name) stream))
          (t
           (write-string (symbol-name name) stream)))))
     (t
-     (write-string "#T" stream)
-     (write (tyvar-id ty) :stream stream))))
+     (with-standard-io-syntax
+       (write-string "#T" stream)
+       (write (tyvar-id ty) :stream stream)))))
 
 (defun %write-default-keyword-name (stream keyword)
   (format stream ":~(~A~)" (symbol-name keyword)))
@@ -79,19 +82,28 @@
 
 (defun %write-symbolic-type-name (stream symbol env)
   (declare (ignore env))
-  (write symbol :stream stream))
+  (let ((package *package*)
+        (escape *print-escape*))
+    (with-standard-io-syntax
+      (let ((*package* package))
+        (write symbol :stream stream :escape escape :readably nil)))))
 
 (defun %write-symbolic-class-name (stream symbol env)
   (declare (ignore env))
-  (write symbol :stream stream))
+  (let ((package *package*)
+        (escape *print-escape*))
+    (with-standard-io-syntax
+      (let ((*package* package))
+        (write symbol :stream stream :escape escape :readably nil)))))
 
 (defun %write-symbolic-tyvar (stream ty)
   (cond
     (*coalton-pretty-print-tyvars*
      (pprint-ty stream (pprint-tvar ty)))
     (t
-     (write-string "#T" stream)
-     (write (tyvar-id ty) :stream stream))))
+     (with-standard-io-syntax
+       (write-string "#T" stream)
+       (write (tyvar-id ty) :stream stream)))))
 
 (defun render-type-object (stream object &key
                                           env
@@ -243,8 +255,9 @@
                   (t
                    (write-application-ty ty context))))
                (tgen
-                (write-string "#GEN" stream)
-                (write (tgen-id ty) :stream stream)))
+                (with-standard-io-syntax
+                  (write-string "#GEN" stream)
+                  (write (tgen-id ty) :stream stream))))
 
              (when (and (eq *coalton-type-printing-mode* ':types-and-aliases)
                         (ty-alias ty))

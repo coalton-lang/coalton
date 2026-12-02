@@ -193,10 +193,12 @@ If the next element is not a symbol, signal an error with NOT-SYMBOL as the mess
 (defun discard-symbol (cursor &optional symbol message)
   "Read and discard a symbol from CURSOR.
 Signal a condition with MESSAGE if a symbol is not present."
-  (let ((s (next-symbol cursor (or message (format nil "expected ~A" symbol))
+  (let ((s (next-symbol cursor (or message (with-standard-io-syntax
+                                             (format nil "expected ~A" symbol)))
                         (or message "must be a symbol"))))
     (when (and symbol (not (string-equal s symbol)))
-      (error cursor ':last (or message (format nil "expected ~A" symbol))))
+      (error cursor ':last (or message (with-standard-io-syntax
+                                         (format nil "expected ~A" symbol)))))
     s))
 
 (defun collect-symbols (cursor)

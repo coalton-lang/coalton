@@ -723,7 +723,7 @@
   (declare (type symbol name)
            (type fixnum index)
            (values symbol &optional))
-  (alexandria:format-symbol (symbol-package name) "~A/~A-_~D" name name index))
+  (util:mksym (symbol-package name) name "/" name "-_" index))
 
 (defstruct struct-entry
   (name      (util:required 'name)      :type symbol            :read-only t)
@@ -1662,9 +1662,9 @@ constructor instead of MAKE-<name>."
                 :for (name constructor) := (alexandria:ensure-list specification)
                 :collect (list name
                                (alexandria:make-keyword name)
-                               (alexandria:format-symbol (symbol-package name) "ENVIRONMENT-~A" name)
+                               (util:mksym (symbol-package name) "ENVIRONMENT-" name)
                                (or constructor
-                                   (alexandria:format-symbol (symbol-package name) "MAKE-~A" name))))))
+                                   (util:mksym (symbol-package name) "MAKE-" name))))))
     `(progn
        (defstruct environment
          ,@(loop :for (name) :in slots

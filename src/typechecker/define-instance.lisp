@@ -164,24 +164,25 @@ must not collapse distinct variables or specialize one to a concrete type.
       (let* ((previous-instance (tc:lookup-class-instance-by-head env pred :no-error t))
              (instance-codegen-sym
                (or (and previous-instance (tc:ty-class-instance-codegen-sym previous-instance))
-                   (a:format-symbol
-                *package*
-                "INSTANCE/~A"
-                (with-output-to-string (s)
-                  (tc:with-pprint-variable-context ()
-                    (let ((*print-escape* t))
-                      (tc:pprint-predicate s pred)))))))
+                   (util:mksym
+                    t
+                    "INSTANCE/"
+                    (let ((package *package*))
+                      (with-standard-io-syntax
+                        (let ((*package* package)
+                              (*print-readably* nil))
+                          (with-output-to-string (s)
+                            (tc:with-pprint-variable-context ()
+                              (tc:pprint-predicate s pred)))))))))
 
              (method-names (mapcar #'tc:ty-class-method-name
                                    (tc:ty-class-unqualified-methods class)))
 
              (method-codegen-syms (or (and previous-instance
-                                          (tc:ty-class-instance-method-codegen-syms previous-instance))
-                                     (mapcar (lambda (method-name)
-                                            (a:format-symbol *package* "~A-~S"
-                                                             instance-codegen-sym
-                                                             method-name))
-                                          method-names)))
+                                           (tc:ty-class-instance-method-codegen-syms previous-instance))
+                                      (mapcar (lambda (method-name)
+                                                (util:mksym t instance-codegen-sym "-" method-name))
+                                              method-names)))
 
              (method-codegen-inline-p
                (loop :for method-name :in method-names

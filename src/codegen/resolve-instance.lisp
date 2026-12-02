@@ -131,8 +131,11 @@
   (let ((class (tc:lookup-class env (tc:ty-predicate-class ctx-pred))))
     (loop :for super :in (tc:context-superclasses class ctx-pred)
           :for (nil . field) :in (tc:ty-class-superclass-dict class)
-          :for accessor := (alexandria:format-symbol (symbol-package field) "CLASS/~A-~A"
-                                                     (tc:ty-class-name class) field)
+          :for accessor := (util:mksym (symbol-package field)
+                                       "CLASS/"
+                                       (tc:ty-class-name class)
+                                       "-"
+                                       field)
           :thereis (lookup-pred pred super ctx-pred accessor env))))
 
 (defun lookup-pred (pred ctx-pred sub-pred method-accessor env)

@@ -212,15 +212,15 @@ are floored and truncated division, respectively."
          (values (fromInt d) m)))))
 
 (cl:defmacro %define-integral-native (type signed cl:&optional width)
-  (cl:let ((even? (cl:intern (cl:concatenate 'cl:string (cl:symbol-name type) "-EVEN?")))
-           (odd? (cl:intern (cl:concatenate 'cl:string (cl:symbol-name type) "-ODD?")))
-           (gcd (cl:intern (cl:concatenate 'cl:string (cl:symbol-name type) "-GCD")))
-           (^ (cl:intern (cl:concatenate 'cl:string (cl:symbol-name type) "-^")))
-           (^^ (cl:intern (cl:concatenate 'cl:string (cl:symbol-name type) "-^^")))
-           (lcm (cl:intern (cl:concatenate 'cl:string (cl:symbol-name type) "-LCM")))
-           (isqrt (cl:intern (cl:concatenate 'cl:string (cl:symbol-name type) "-ISQRT")))
-           (lsh-ufix (cl:intern (cl:concatenate 'cl:string (cl:symbol-name type) "-UFIX-LSH")))
-           (rsh-ufix (cl:intern (cl:concatenate 'cl:string (cl:symbol-name type) "-UFIX-RSH")))
+  (cl:let ((even? (coalton-impl/util:mksym cl:t type "-EVEN?"))
+           (odd? (coalton-impl/util:mksym cl:t type "-ODD?"))
+           (gcd (coalton-impl/util:mksym cl:t type "-GCD"))
+           (^ (coalton-impl/util:mksym cl:t type "-^"))
+           (^^ (coalton-impl/util:mksym cl:t type "-^^"))
+           (lcm (coalton-impl/util:mksym cl:t type "-LCM"))
+           (isqrt (coalton-impl/util:mksym cl:t type "-ISQRT"))
+           (lsh-ufix (coalton-impl/util:mksym cl:t type "-UFIX-LSH"))
+           (rsh-ufix (coalton-impl/util:mksym cl:t type "-UFIX-RSH"))
            (mask (cl:and width (cl:1- (cl:ash 1 width)))))
     `(cl:progn 
        (%define-remainder-native ,type)
@@ -356,8 +356,8 @@ are floored and truncated division, respectively."
 (%define-remainder-native F64)
 
 (cl:defmacro %define-native-expt (type)
-  (cl:let ((^ (cl:intern (cl:concatenate 'cl:string (cl:symbol-name type) "-^")))
-           (^^ (cl:intern (cl:concatenate 'cl:string (cl:symbol-name type) "-^^"))))
+  (cl:let ((^ (coalton-impl/util:mksym cl:t type "-^"))
+           (^^ (coalton-impl/util:mksym cl:t type "-^^")))
 
     `(coalton-toplevel
        (specialize ^ ,^ (,type * Integer -> ,type))

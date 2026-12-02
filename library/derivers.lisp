@@ -296,8 +296,8 @@ Requires field to only have a single constructor."
   (unless (= 1 (length (parser:type-definition-ctors def)))
     (let ((type-name (parser:identifier-src-name (parser:type-definition-name def))))
       (tc:tc-error (format nil "Cannot derive class ~A for type ~A."
-                           class
-                           type-name)
+                           (symbol-name class)
+                           (symbol-name type-name))
                    (source:note (parser:type-definition-derive def)
                                 "Class ~A can only be derived for types with a single constructor."
                                 class)

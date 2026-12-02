@@ -1062,7 +1062,7 @@ Returns a `node'.")
                         (push (cons var-name (node-variable-value translated-var))
                               lisp-vars))
                       (t
-                        (let ((temp-name (gensym (format nil "~A-" var-name))))
+                        (let ((temp-name (gensym (concatenate 'string (symbol-name var-name) "-"))))
                           (push (cons temp-name translated-var) bindings)
                           (push (cons var-name temp-name) lisp-vars))))))
         (let ((node-lisp

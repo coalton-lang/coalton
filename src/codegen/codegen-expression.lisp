@@ -63,15 +63,15 @@
 
 (defun continue-label (label)
   (declare (type symbol label))
-  (alexandria:format-symbol :keyword "~a-CONTINUE" label))
+  (util:mksym "KEYWORD" label "-CONTINUE"))
 
 (defun break-label (label)
   (declare (type symbol label))
-  (alexandria:format-symbol :keyword "~a-BREAK" label))
+  (util:mksym "KEYWORD" label "-BREAK"))
 
 (defun block-label (label)
   (declare (type symbol label))
-  (alexandria:format-symbol :keyword "~a-BLOCK" label))
+  (util:mksym "KEYWORD" label "-BLOCK"))
 
 (defun values-binding-decls (vars types)
   (declare (type list vars)

@@ -338,10 +338,16 @@ Eclector bracket reader in parser/reader.lisp."
 
 (defun print-form (form)
   "Prevent truncation of a FORM that will be immediately re-read."
-  (let ((*print-length* nil)
-        (*print-level* nil)
-        (*print-circle* t))
-    (prin1-to-string form)))
+  (let ((package *package*)
+        (readtable *readtable*))
+    (with-standard-io-syntax
+      (let ((*package* package)
+            (*readtable* readtable)
+            (*print-readably* nil)
+            (*print-length* nil)
+            (*print-level* nil)
+            (*print-circle* t))
+        (prin1-to-string form)))))
 
 (defun macro-body-start (form)
   "Return the source offset of the first body form inside CST FORM."

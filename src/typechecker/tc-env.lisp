@@ -118,7 +118,7 @@ type variables instead of re-instantiating the declared scheme."
     ;; If the symbol names a type, user may have intended to use a type constructor
     (let ((type (tc:lookup-type (tc-env-env env) name :no-error t)))
       (when type
-        (push (format nil "Did you mean a constructor of type ~A?" (tc:type-entry-name type))
+        (push (format nil "Did you mean a constructor of type ~A?" (symbol-name (tc:type-entry-name type)))
               suggestions)))
     (nreverse suggestions)))
 
@@ -133,11 +133,12 @@ type variables instead of re-instantiating the declared scheme."
                      (tc:lookup-value-type (tc-env-env env) var-name :no-error t))))
     (unless scheme
       ;; Variable is unbound: create an error
-      (apply #'tc:tc-error (format nil "Unknown variable ~a" var-name)
+      (apply #'tc:tc-error (format nil "Unknown variable ~A" (symbol-name var-name))
              (cons (source:note (source:location var)
-                                (format nil "unknown variable ~a" var-name))
+                                "unknown variable ~A"
+                                (symbol-name var-name))
                    (loop :for suggestion :in (tc-env-suggest-value env var-name)
-                         :collect (source:help (source:location var) #'identity suggestion)))))
+                         :collect (source:help (source:location var) #'identity "~A" suggestion)))))
     (let ((qualified-type (tc:fresh-inst scheme)))
       (values (tc:qualified-ty-type qualified-type)
               (loop :for pred :in (tc:qualified-ty-predicates qualified-type)

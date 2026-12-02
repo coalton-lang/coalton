@@ -198,14 +198,14 @@ blackboard-bold 𝕚.)"
 (cl:defmacro %define-native-complex-instances (type repr cl:&key (division cl:t))
 
   (cl:let
-      ((conj (cl:intern (cl:concatenate 'cl:string (cl:symbol-name type) "-COMPLEX-CONJUGATE")))
-       (equal (cl:intern (cl:concatenate 'cl:string (cl:symbol-name type) "-COMPLEX-EQUAL")))
-       (plus (cl:intern (cl:concatenate 'cl:string (cl:symbol-name type) "-COMPLEX-PLUS")))
-       (minus (cl:intern (cl:concatenate 'cl:string (cl:symbol-name type) "-COMPLEX-MINUS")))
-       (times (cl:intern (cl:concatenate 'cl:string (cl:symbol-name type) "-COMPLEX-TIMES")))
-       (cfromint (cl:intern (cl:concatenate 'cl:string (cl:symbol-name type) "-COMPLEX-FROMINT")))
-       (divide (cl:if (cl:not division) cl:nil (cl:intern (cl:concatenate 'cl:string (cl:symbol-name type) "-COMPLEX-DIVIDE"))))
-       (recip (cl:if (cl:not division) cl:nil (cl:intern (cl:concatenate 'cl:string (cl:symbol-name type) "-COMPLEX-RECIPROCAL")))))
+      ((conj (coalton-impl/util:mksym cl:t type "-COMPLEX-CONJUGATE"))
+       (equal (coalton-impl/util:mksym cl:t type "-COMPLEX-EQUAL"))
+       (plus (coalton-impl/util:mksym cl:t type "-COMPLEX-PLUS"))
+       (minus (coalton-impl/util:mksym cl:t type "-COMPLEX-MINUS"))
+       (times (coalton-impl/util:mksym cl:t type "-COMPLEX-TIMES"))
+       (cfromint (coalton-impl/util:mksym cl:t type "-COMPLEX-FROMINT"))
+       (divide (cl:if (cl:not division) cl:nil (coalton-impl/util:mksym cl:t type "-COMPLEX-DIVIDE")))
+       (recip (cl:if (cl:not division) cl:nil (coalton-impl/util:mksym cl:t type "-COMPLEX-RECIPROCAL"))))
 
     `(cl:progn
        (cl:pushnew ',repr *native-complex-types* :test 'cl:equal)

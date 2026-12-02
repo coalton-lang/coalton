@@ -252,13 +252,16 @@ the link and its label."
   (write-string
    (html-entities:encode-entities
     (with-output-to-string (tyvar-stream)
-      (tc:pprint-ty tyvar-stream (tc:pprint-tvar ty))))
+      (coalton-impl/typechecker/type-string::%write-default-tyvar tyvar-stream ty)))
    stream))
 
 (defun write-markdown-type-name (stream symbol env)
   (declare (ignore env))
   (if (eq (symbol-package symbol) (find-package '#:keyword))
-      (write-string (html-entities:encode-entities (format nil "~S" symbol)) stream)
+      (write-string
+       (html-entities:encode-entities
+        (concatenate 'string ":" (symbol-name symbol)))
+       stream)
       (let ((source-name (lookup-type-source-name symbol)))
         (format stream "<a href=\"#~A\">~A</a>"
                 (package-qualified-anchor
