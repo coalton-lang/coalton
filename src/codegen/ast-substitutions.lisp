@@ -84,6 +84,7 @@ is true."
                   :collect (cons lisp-var coalton-var) :into lisp-var-bindings
                 :finally (return (values let-bindings lisp-var-bindings)))
         (let ((new-lisp-node (make-node-lisp
+                              :options (node-lisp-options node)
                               :type (node-type node)
                               :vars lisp-var-bindings
                               :form (node-lisp-form node))))

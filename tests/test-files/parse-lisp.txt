@@ -128,3 +128,27 @@ error: Malformed lisp return type
    |
  3 |  (define f (lisp :multiple-values))
    |                  ^^^^^^^^^^^^^^^^ use `(-> ...)` return type syntax in `lisp` forms
+
+================================================================================
+111 Empty lisp option list
+================================================================================
+
+(package test-package)
+
+(define f (lisp () (-> Integer) () 42))
+
+================================================================================
+112 Unknown lisp option
+================================================================================
+
+(package test-package)
+
+(define f (lisp (:unknown t) (-> Integer) () 42))
+
+--------------------------------------------------------------------------------
+
+error: Unknown lisp option
+  --> test:3:17
+   |
+ 3 |  (define f (lisp (:unknown t) (-> Integer) () 42))
+   |                   ^^^^^^^^ unsupported option

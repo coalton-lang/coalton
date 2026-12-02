@@ -78,6 +78,7 @@
    #:node-dynamic-let-subexpr           ; READER
    #:node-lisp                          ; STRUCT
    #:make-node-lisp                     ; CONSTRUCTOR
+   #:node-lisp-options                  ; READER
    #:node-lisp-p                        ; FUNCTION
    #:node-lisp-vars                     ; READER
    #:node-lisp-form                     ; READER
@@ -352,6 +353,7 @@ coalton symbols (`parser:identifier`)"
 
 (defstruct (node-lisp (:include node))
   "An embedded lisp form"
+  (options nil :type list :read-only t)
   (vars (util:required 'vars) :type lisp-coalton-var-alist    :read-only t)
   (form (util:required 'form) :type t                         :read-only t))
 

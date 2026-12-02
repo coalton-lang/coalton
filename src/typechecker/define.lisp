@@ -2844,6 +2844,7 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
                nil
                nil
                (make-node-lisp
+                :options (parser:node-lisp-options node)
                 :type (tc:qualify nil type)
                 :location (source:location node)
                 :vars var-nodes

@@ -1067,6 +1067,7 @@ Returns a `node'.")
                           (push (cons var-name temp-name) lisp-vars))))))
         (let ((node-lisp
                 (make-node-lisp
+                 :options (tc:node-lisp-options expr)
                  :type (tc:qualified-ty-type qual-ty)
                  :vars (nreverse lisp-vars)
                  :form (tc:node-lisp-body expr))))
