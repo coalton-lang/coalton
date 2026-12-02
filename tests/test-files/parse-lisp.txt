@@ -152,3 +152,35 @@ error: Unknown lisp option
    |
  3 |  (define f (lisp (:unknown t) (-> Integer) () 42))
    |                   ^^^^^^^^ unsupported option
+
+================================================================================
+113 Nonliteral lisp option value
+================================================================================
+
+(package test-package)
+
+(define f (lisp (:flushable (not nil)) (-> Integer) () 42))
+
+--------------------------------------------------------------------------------
+
+error: Invalid lisp option value
+  --> test:3:28
+   |
+ 3 |  (define f (lisp (:flushable (not nil)) (-> Integer) () 42))
+   |                              ^^^^^^^^^ expected literal t or nil
+
+================================================================================
+114 Duplicate lisp option even when the first value is nil
+================================================================================
+
+(package test-package)
+
+(define f (lisp (:flushable nil :flushable t) (-> Integer) () 42))
+
+--------------------------------------------------------------------------------
+
+error: Duplicate lisp option
+  --> test:3:32
+   |
+ 3 |  (define f (lisp (:flushable nil :flushable t) (-> Integer) () 42))
+   |                                  ^^^^^^^^^^ option already specified

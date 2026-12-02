@@ -48,6 +48,37 @@
     (define (observe x)
       (lisp (-> Integer) (x) (cl:push x coalton-tests::*codegen-events*) x))"))
 
+(deftest codegen-flushable-lisp ()
+  (with-codegen-test-environment
+    (codegen-test-event-recorder)
+    (codegen-test-compile
+     "(declare discard-host (Integer -> Integer))
+      (define (discard-host x)
+        (let y = (observe x))
+        (let _unused = (lisp (:flushable t) (-> Integer) (y) (cl:abs y)))
+        (let (values _a _b) = (lisp (:flushable t) (-> Integer * Integer) (y) (cl:values y y)))
+        (let ((_ignored (lisp (:flushable t) (-> Integer) (y) (cl:1+ y))))
+          (lisp (:flushable t) (-> Void) (y) (cl:values))
+          (observe (+ x 1))))
+      (declare keep-host (Integer -> Integer * Integer))
+      (define (keep-host x)
+        (lisp (:flushable nil) (-> Void) (x) (cl:push x coalton-tests::*codegen-events*) (cl:values))
+        (lisp (:flushable t) (-> Integer * Integer) (x) (cl:values x (cl:abs x))))")
+    (flet ((flushable-forms (name)
+             (let ((count 0))
+               (traverse:traverse
+                (coalton:lookup-code (intern name))
+                (list (traverse:action (:before ast:node-lisp n)
+                        (when (getf (ast:node-lisp-options n) :flushable) (incf count))
+                        (values))))
+               count)))
+      (is (zerop (flushable-forms "DISCARD-HOST")))
+      (is (= 1 (flushable-forms "KEEP-HOST"))))
+    (is (= 5 (funcall (intern "DISCARD-HOST") 4)))
+    (is (equal '(4 5) (reverse *codegen-events*)))
+    (is (equal '(-3 3) (multiple-value-list (funcall (intern "KEEP-HOST") -3))))
+    (is (= -3 (first *codegen-events*)))))
+
 (deftest codegen-struct-accessors ()
   (with-codegen-test-environment
     (codegen-test-event-recorder)

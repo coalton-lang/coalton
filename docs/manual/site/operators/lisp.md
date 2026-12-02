@@ -31,6 +31,8 @@ weight: 190
 
 The optional leading property list contains compiler annotations. An empty `()` is equivalent to omitting it. Unknown or repeated keys are errors.
 
+- `:flushable t` permits the compiler to omit the operation when none of its values are used. Omitting it must not change observable behavior, including signaling an error. This does not allow the compiler to reorder the operation or skip effects that produce its inputs. Option values are literal `t` or `nil`; `nil` makes no promise.
+
 - `lisp` evaluates `⟨lisp-form⟩+` as an implicit `cl:progn` in Common Lisp with lexical bindings established by `(⟨var-spec⟩...)`.
 - Each `⟨var-spec⟩` captures a Coalton variable in scope:
   - A bare `⟨coalton-var⟩` binds the same symbol in the Common Lisp body.
