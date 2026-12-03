@@ -549,6 +549,66 @@
                                         entry:*global-environment*)))
       (is (tc:ty-scheme= expected (codegen-test-eval "(describe-key (the Integer 1))"))))))
 
+(deftest reflection-improves-fresh-outputs-from-given-fundeps ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-class (Keyed :k :v (:k -> :v))
+        (key-value (:k -> :v))
+        (key-agrees (:k * :v -> Boolean)))
+      (define-class (Keyed :k :v => View :k :v))
+      (define-class (Keyed :k :v => Hidden :k))
+      (define-type (Tag :a) (declare L (Tag Integer)))
+      (define-type (Key :k) (declare AnInt (Key Integer)) (declare AString (Key String)))
+      (declare outside (Keyed Integer String => Tag :a * :a -> coalton/types:TypeScheme))
+      (define (outside _tag _k) (type-of (match _tag ((L) (key-value _k)))))
+      (declare inside (Keyed Integer String => Tag :a * :a -> coalton/types:TypeScheme))
+      (define (inside tag _k) (match tag ((L) (type-of (key-value _k)))))
+      (declare by-super (View :k String => :k -> coalton/types:TypeScheme))
+      (define (by-super _k) (type-of (key-value _k)))
+      (declare by-hidden (Hidden :k => :k -> coalton/types:TypeScheme))
+      (define (by-hidden _k) (type-of (Tuple _k (key-value _k))))
+      (declare correlated (Keyed :k :k => Key :k * :k -> coalton/types:TypeScheme))
+      (define (correlated _tag _k)
+        (type-of (Tuple _k (match _tag ((AnInt) (key-value _k)) ((AString) (key-value _k))))))
+      (declare independent (Keyed Integer String => :x -> coalton/types:TypeScheme))
+      (define (independent _x) (type-of (Tuple _x (key-value _x))))
+      (declare fixed-output (Keyed Integer String => :v -> coalton/types:TypeScheme))
+      (define (fixed-output _v) (type-of (key-agrees (the Integer 0) _v)))")
+    ;; Compare schemes in the environment in which they were captured. The
+    ;; concrete instances are needed only to call the functions.
+    (let ((env entry:*global-environment*))
+      (codegen-test-compile
+       "(define-instance (Keyed Integer String)
+          (define (key-value _) \"\") (define (key-agrees _ _) False))
+        (define-instance (View Integer String))
+        (define-instance (Hidden Integer))
+        (define-instance (Keyed String String)
+          (define (key-value x) x) (define (key-agrees _ _) False))")
+      (dolist (case '(("(outside L 1)" "String")
+                      ("(inside L 1)" "String")
+                      ("(by-super (the Integer 1))" "String")
+                      ("(by-hidden (the Integer 1))" "(Keyed :k :v => Tuple :k :v)")
+                      ("(correlated AString \"x\")" "(Tuple :k :k)")
+                      ("(independent True)" "(Keyed :k :v => Tuple :k :v)")
+                      ("(fixed-output True)" "(Keyed Integer :v => Boolean)")))
+        (let ((expected (tc:parse-ty-scheme (parse-form (second case) #'parser:parse-qualified-type) env))
+              (got (codegen-test-eval (first case))))
+          (is (tc:ty-scheme= expected got) "Reflected ~A as ~A, expected ~A" (first case) got expected))))))
+
+(deftest reflected-fundep-and-accessor-chain ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-class (Probes :k :p (:k -> :p)) (get-probe (:k -> :p)))
+      (define-struct Probe (label String))
+      (define-struct (Holder :k) (key :k))
+      (define-type (Tag :a) (declare L (Tag Integer)))
+      (declare inside (Probes Integer Probe => Tag :a * Holder :a -> coalton/types:TypeScheme))
+      (define (inside tag _h)
+        (match tag ((L) (type-of (.label (get-probe (.key _h)))))))")
+    (codegen-test-compile
+     "(define-instance (Probes Integer Probe) (define (get-probe _) (error \"evaluated a reflected operand\")))")
+    (is (tc:ty-scheme= (tc:to-scheme tc:*string-type*) (codegen-test-eval "(inside L (Holder 1))")))))
+
 (deftest gadt-binder-evidence-cannot-escape ()
   (dolist (body '("(let (Pack x) = p) x"
                   "(coalton/monad/identity:run-identity (do ((Pack x) <- (pure p)) (pure x)))"

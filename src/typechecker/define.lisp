@@ -55,6 +55,8 @@
   "Enclosing blocks whose return types must be checked under the current pattern evidence.")
 (defvar *enclosing-predicates* nil
   "Dictionaries supplied by enclosing declarations, in the current branch's types.")
+(defvar *reflecting-type-p* nil
+  "Improve reflected branch results before projecting them out of their pattern scopes.")
 (defstruct branch-result-choice
   (type (util:required 'type) :type tc:ty :read-only t)
   (candidates (util:required 'candidates) :type tc:ty-list :read-only t)
@@ -1243,6 +1245,22 @@ the operator of the expression, used in error messages."
     (t
       1)))
 
+(defun solve-reflected-constraints (predicates accessors subs watermark env &key solve-instances)
+  "Alternate FD improvement and field resolution: either can expose the next determinant or receiver."
+  (loop
+    (let ((wanted (funcall predicates subs)))
+      (when solve-instances
+        (setf subs (nth-value 1 (tc:solve-fundeps env wanted subs))))
+      (let ((improved (tc:match-given-fundeps env wanted *enclosing-predicates* subs watermark)))
+        (when improved
+          (setf subs (tc:compose-substitution-lists improved subs)))
+        (multiple-value-bind (remaining field-subs)
+            (solve-accessors (tc:apply-substitution subs accessors) env)
+          (setf accessors remaining)
+          (unless (or improved field-subs) (return (values accessors subs)))
+          (when field-subs
+            (setf subs (tc:compose-substitution-lists field-subs subs))))))))
+
 (defun reflect-expression-type-scheme (node subs env)
   (declare (type parser:node node)
            (type tc:substitution-list subs)
@@ -1254,6 +1272,8 @@ the operator of the expression, used in error messages."
     ;; The operand can use lexical givens, but its result and outstanding
     ;; predicates belong to the reflected scheme, not to the enclosing callable.
     (let* ((global (tc-env-env env))
+           (watermark tc:*next-variable-id*)
+           (*reflecting-type-p* t)
            (proofs (make-branch-predicate-scope :givens *enclosing-predicates*))
            (*branch-predicate-scopes* (list proofs))
            ;; A scheme may describe an already-open skolem. Only openings
@@ -1264,7 +1284,7 @@ the operator of the expression, used in error messages."
            (*return-result-contexts* nil))
       (multiple-value-bind (ty preds accessors operand subs)
           (infer-expression-type node (tc:make-variable :kind tc:+kstar+ :allow-result-p t) subs env)
-        (labels ((wanted (&key final)
+        (labels ((wanted (subs &key final)
                    (let ((ordinary (tc:apply-substitution subs preds))
                          (deferred (resolve-branch-result-predicates proofs subs global :defer-hidden (not final))))
                      ;; Keep ordinary predicates during FD improvement. Once
@@ -1275,14 +1295,8 @@ the operator of the expression, used in error messages."
                          (setf ordinary (remove-if (lambda (p) (tc:entail global givens p)) ordinary))))
                      (if deferred (append ordinary deferred) ordinary)))
                  (solve-fields ()
-                   (loop
-                     (setf subs (nth-value 1 (tc:solve-fundeps global (wanted) subs)))
-                     (unless accessors (return))
-                     (multiple-value-bind (remaining field-subs)
-                         (solve-accessors (tc:apply-substitution subs accessors) global)
-                       (setf accessors remaining)
-                       (unless field-subs (return))
-                       (setf subs (tc:compose-substitution-lists field-subs subs))))))
+                   (multiple-value-setq (accessors subs)
+                     (solve-reflected-constraints #'wanted accessors subs watermark global :solve-instances t))))
           ;; A field can determine which spelling of a projected result is
           ;; needed; conversely a completed choice can expose a receiver.
           (solve-fields)
@@ -1293,7 +1307,7 @@ the operator of the expression, used in error messages."
             (tc:tc-error "Ambiguous accessor"
                          (source:note (first accessors) "accessor is ambiguous")))
           (let* ((residual (remove-if (lambda (p) (null (tc:solve-fundeps global (list p) subs)))
-                                      (tc:reduce-context global (wanted :final t) subs)))
+                                      (tc:reduce-context global (wanted subs :final t) subs)))
                  (qual-ty (tc:qualify residual (tc:apply-substitution subs ty))))
             (values (tc:remove-source-info (tc:quantify (tc:type-variables qual-ty) qual-ty))
                     (finalize-branch-result-node operand proofs subs)
@@ -2219,8 +2233,8 @@ produces runtime dictionary applications."
   "Deepest chain of instance contexts searched when proving a predicate on an
 existential type. A predicate needing a deeper proof is reported as unsolved.")
 
-(defun discharge-hidden-obligations (hidden preds accessors subs env)
-  "Solve the obligations of a GADT branch that mention its existential types.
+(defun solve-pattern-obligations (hidden preds accessors subs env &optional watermark)
+  "Improve reflected results in the local indices, and discharge obligations on existential types.
 
 The pattern scope is the last place where an existential type is known, so
 an obligation which mentions one is solved here or not at all. Accessors are
@@ -2235,8 +2249,13 @@ Returns (VALUES PREDS ACCESSORS SUBS)."
            (type accessor-list accessors)
            (type tc:substitution-list subs)
            (type tc-env env))
+  (when (and *reflecting-type-p* watermark preds *enclosing-predicates*)
+    ;; After projection the result may be shared by sibling arms with
+    ;; different indices. Only improve this arm's own variables here.
+    (multiple-value-setq (accessors subs)
+      (solve-reflected-constraints (constantly preds) accessors subs watermark (tc-env-env env))))
   (when (null hidden)
-    (return-from discharge-hidden-obligations (values preds accessors subs)))
+    (return-from solve-pattern-obligations (values preds accessors subs)))
   (let ((global (tc-env-env env)))
     (flet ((hidden-p (object)
              (some (lambda (var) (member var hidden :test #'tc:ty=))
@@ -3620,10 +3639,10 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
                 (infer-expression-type (parser:node-abstraction-body node) body-result-ty local-subs env)
               (refine-branch-result-predicates predicate-mark local-subs)
               (multiple-value-setq (preds accessors local-subs)
-                (discharge-hidden-obligations untouchable-existentials
-                                              (nconc (pattern-predicates typed-positional-params) default-preds preds)
-                                              (append default-accessors accessors)
-                                              local-subs env))
+                (solve-pattern-obligations untouchable-existentials
+                                           (nconc (pattern-predicates typed-positional-params) default-preds preds)
+                                           (append default-accessors accessors)
+                                           local-subs env (and abstraction-gadt-p watermark)))
               (flet ((in-body (object)
                        (if abstraction-gadt-p (tc:apply-substitution local-subs object) object)))
                 (let* ((body-ty (tc:apply-substitution local-subs body-ty))
@@ -3945,9 +3964,8 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
                                                      pat-subs branch-env))
                           (refine-branch-result-predicates predicate-mark body-subs)
                           (multiple-value-setq (body-preds body-accessors body-subs)
-                            (discharge-hidden-obligations hidden
-                                                          (append body-preds pat-preds (pattern-predicates pat))
-                                                          body-accessors body-subs branch-env))
+                            (solve-pattern-obligations hidden (append body-preds pat-preds (pattern-predicates pat))
+                                                       body-accessors body-subs branch-env watermark))
                           (when evidence
                             (setf body-preds
                                   (defer-branch-result-predicates
@@ -4081,7 +4099,7 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
               (progn
                 (setf subs (tc:unify subs ret-ty expected-type))
                 (multiple-value-setq (preds accessors subs)
-                  (discharge-hidden-obligations hidden preds accessors subs env))
+                  (solve-pattern-obligations hidden preds accessors subs env))
                 (let ((type (tc:apply-substitution subs ret-ty)))
                   (check-pattern-scope hidden watermark type preds accessors subs (source:location node))
                   (values
@@ -4159,7 +4177,7 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
             (progn
               (setf subs (tc:unify subs expr-ty expected-type))
               (multiple-value-setq (preds accessors subs)
-                (discharge-hidden-obligations hidden preds accessors subs env))
+                (solve-pattern-obligations hidden preds accessors subs env))
               (let ((type (tc:apply-substitution subs expr-ty)))
                 (check-pattern-scope hidden watermark type preds accessors subs (source:location node))
                 (values

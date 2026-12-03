@@ -269,6 +269,7 @@
    #:*given-superclass-expansions*          ; VARIABLE
    #:update-instance-fundeps                ; FUNCTION
    #:check-instance-fundep-consistency      ; FUNCTION
+   #:match-given-fundeps                    ; FUNCTION
    #:solve-fundeps                          ; FUNCTION
    #:synchronize-type-variable-counter      ; FUNCTION
    ))
@@ -3180,15 +3181,15 @@ that variable, so this falls back to the full instance list."
         (coalton-internal-type-error ()
           (values subs nil))))))
 
-(defun improve-predicate-fundeps (env preds subs &optional (unify-outputs #'unify-list))
-  "Relate every pair of predicates whose determinants are equal under SUBS."
+(defun improve-predicate-fundeps (env preds subs &optional (unify-outputs #'unify-list) (against nil against-p))
+  "Relate pairs with equal determinants under SUBS, within PREDS or from PREDS to AGAINST."
   (loop :for remaining :on preds
         :for pred := (first remaining)
         :for class-name := (ty-predicate-class pred)
         :for class := (lookup-class env class-name)
         :for class-vars := (ty-class-class-variables class)
         :when (ty-class-fundeps class)
-          :do (dolist (other (rest remaining))
+          :do (dolist (other (if against-p against (rest remaining)))
                 (when (eq class-name (ty-predicate-class other))
                   (handler-case
                       (dolist (fundep (ty-class-fundeps class))
@@ -3206,6 +3207,41 @@ that variable, so this falls back to the full instance list."
                              :first-pred (apply-substitution subs pred)
                              :second-pred (apply-substitution subs other)))))))
   subs)
+
+(defun match-given-fundeps (env preds givens subs watermark)
+  "Return improvements to fresh wanted outputs justified by supplied dictionaries.
+Neither their determinants nor variables belonging to the enclosing scope may be solved."
+  (unless (and preds givens) (return-from match-given-fundeps nil))
+  (let* ((wanted (apply-substitution subs preds))
+         (givens (apply-substitution subs givens))
+         (visible (type-variables givens))
+         (available (loop :for given :in givens :append (superclass-closure env given)))
+         ;; Unification in the operand may have renamed an older variable to
+         ;; a fresh representative, or exposed fresh components of its type.
+         (fixed (type-variables
+                 (append available
+                         (loop :for sub :in subs :when (< (tyvar-id (substitution-from sub)) watermark)
+                                 :collect (substitution-to sub)))))
+         (local (remove-if-not (lambda (var)
+                                 (and (>= (tyvar-id var) watermark)
+                                      (not (tyvar-rigid-p var))
+                                      (not (member var fixed :test #'ty=))))
+                               (type-variables wanted))))
+    (when local
+      (flet ((match-outputs (improved left right)
+               (loop :for w :in left :for g :in right
+                     :for match := (try-unify nil (apply-substitution improved w) g)
+                     ;; An unnamed superclass field is evidence, not a type
+                     ;; that reflection can expose as a new universal variable.
+                     :when (and match
+                                (every (lambda (sub)
+                                         (and (member (substitution-from sub) local :test #'ty=)
+                                              (subsetp (type-variables (substitution-to sub)) visible :test #'ty=)))
+                                       match))
+                       :do (setf improved (compose-substitution-lists match improved))
+                     :finally (return improved))))
+        (improve-predicate-fundeps env (loop :for pred :in wanted :append (superclass-closure env pred))
+                                   nil #'match-outputs available)))))
 
 (defun solve-fundeps (env preds subs &key given-expansions)
   "First, this function creates and applies substitutions to preds based
