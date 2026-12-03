@@ -47,7 +47,7 @@
 
 \title{The type system of Coalton}
 \author{}
-\date{Source revision \texttt{1d8f02923ea6}, based on \texttt{fd01c1db}}
+\date{Source revision \texttt{062f094b277d}, based on \texttt{fd01c1db}}
 \begin{document}
 \maketitle
 
@@ -1649,9 +1649,13 @@ discards the cleanup result. \code{type-of} checks its operand with the
 lexical givens and index equations, but with its own result choices and
 predicate obligations, not the enclosing callable's result hints. It
 resolves these choices before quantifying, and records residual predicates
-in the reflected scheme rather than requiring them of the caller. The typed
-operand remains available for pattern checking: a later use of an enclosing
-variable can still rule out a constructor written inside \code{type-of}.
+in the reflected scheme rather than requiring them of the caller.
+After improvement, ordinary predicates are tested against the lexical
+givens; deferred predicates use the givens from their own arms.
+A skolem opened before reflection may occur free in the scheme.
+One opened inside the operand still cannot escape its pattern scope.
+The typed operand remains available for pattern checking: a later use of an
+enclosing variable can still rule out a constructor written inside \code{type-of}.
 Only the quoted $\mathsf{TypeScheme}$ reaches runtime; the operand is
 not evaluated.
 
