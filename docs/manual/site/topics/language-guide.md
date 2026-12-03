@@ -538,16 +538,16 @@ COALTON-USER> (set-type-printing-mode :types)
 :TYPES
 
 COALTON-USER> shifted-coordinate ;; from the example above
-#.(TUPLE 1 0)
+#[1 0]
 
 COALTON-USER> (coalton (type-of shifted-coordinate))
-TUPLE INTEGER INTEGER
+#[INTEGER INTEGER]
 
 COALTON-USER> (describe-type-of 'shifted-coordinate)
-[PAIR [COORDINATE := INTEGER] := TUPLE [COORDINATE := INTEGER] [COORDINATE := INTEGER]]
+[PAIR [COORDINATE := INTEGER] := #[[COORDINATE := INTEGER] [COORDINATE := INTEGER]]]
 
 COALTON-USER> (describe-type-alias 'Pair)
-; prints a diagnostic representation containing [PAIR :A := TUPLE :A :A]
+; prints a diagnostic representation containing [PAIR :A := #[:A :A]]
 ```
 
 ## Local bindings, sequencing, and conditionals
@@ -794,6 +794,7 @@ When the Coalton reader is active, square brackets construct collections and key
 
 - `[a b c]` is a collection builder, and `[]` is an empty collection builder.
 - `[k => v ...]` is an association builder, and `[=>]` is an empty association builder.
+- `#[a b ...]` is tuple syntax for fixed-arity heterogeneous tuples of 2 to 8 elements (`Tuple` through `Tuple8`), usable for construction, pattern matching, and type annotations (see [`#[]`](/manual/operators/tuple-syntax/)).
 
 Collection builders are homogeneous in their element type; association builders are homogeneous in both their key type and their value type. Mixing element types in a builder is a compile-time type error:
 
@@ -1615,7 +1616,7 @@ Using `:local-nicknames` avoids symbol clashes: many Coalton packages intentiona
 
 Coalton code can be written in `.ct` files or in ordinary `.lisp` files:
 
-- A `.ct` file is read using Coalton's readtable automatically (enabling accurate source locations for compiler diagnostics, `[...]` builder syntax, and `ƒ` shorthand).
+- A `.ct` file is read using Coalton's readtable automatically (enabling accurate source locations for compiler diagnostics, `[...]` builder syntax, `#[...]` tuple syntax, and `ƒ` shorthand).
 - If you write Coalton in a `.lisp` file, enable the readtable explicitly after `in-package`:
 
   ```lisp

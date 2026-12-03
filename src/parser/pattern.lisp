@@ -7,6 +7,7 @@
    #:parse-error)
   (:local-nicknames
    (#:cst #:concrete-syntax-tree)
+   (#:reader #:coalton-impl/parser/reader)
    (#:source #:coalton-impl/source)
    (#:util #:coalton-impl/util))
   (:export
@@ -104,10 +105,24 @@ runtime value and binds it to a variable."
   (name     (util:required 'name)     :type identifier           :read-only t)
   (patterns (util:required 'patterns) :type pattern-list         :read-only t))
 
+(defun parse-tuple-pattern (form source)
+  (declare (type cst:cst form)
+           (values pattern-constructor &optional))
+  (multiple-value-bind (ctor-sym elements)
+      (reader:resolve-tuple-syntax-form form source :dotted-error-title "Invalid pattern")
+    (make-pattern-constructor
+     :name ctor-sym
+     :patterns (loop :for elem :in elements
+                     :collect (parse-pattern elem source))
+     :location (form-location source form))))
+
 (defun parse-pattern (form source)
   (declare (type cst:cst form))
 
   (cond
+    ((reader:tuple-syntax-form-p form)
+     (parse-tuple-pattern form source))
+
     ((and (cst:consp form)
           (cst:atom (cst:first form))
           (eq 'coalton:= (cst:raw (cst:first form))))
@@ -252,9 +267,21 @@ runtime value and binds it to a variable."
   (when *print-readably*
     (return-from print-object (call-next-method)))
 
-  (princ "(" stream)
-  (princ (pattern-constructor-name obj) stream)
-  (loop :for pattern :in (pattern-constructor-patterns obj)
-        :do (princ " " stream)
-        :do (princ pattern stream))
-  (princ ")" stream))
+  (let ((patterns (pattern-constructor-patterns obj)))
+    (cond
+      ((eql (reader:tuple-symbol-arity (pattern-constructor-name obj))
+            (length patterns))
+       (princ "#[" stream)
+       (loop :for pattern :in patterns
+             :for firstp := t :then nil
+             :do (unless firstp
+                   (princ " " stream))
+                 (princ pattern stream))
+       (princ "]" stream))
+      (t
+       (princ "(" stream)
+       (princ (pattern-constructor-name obj) stream)
+       (loop :for pattern :in patterns
+             :do (princ " " stream)
+                 (princ pattern stream))
+       (princ ")" stream)))))

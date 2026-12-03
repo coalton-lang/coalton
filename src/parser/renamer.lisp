@@ -90,7 +90,8 @@
     (declare (type algo:immutable-map ctx)
              (values node algo:immutable-map))
 
-    (let ((new-name (algo:immutable-map-lookup ctx (node-variable-name node))))
+    (let ((new-name (and (not (node-variable-global-p node))
+                         (algo:immutable-map-lookup ctx (node-variable-name node)))))
 
       (values
        (if new-name

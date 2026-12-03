@@ -272,6 +272,19 @@ Eclector bracket reader in parser/reader.lisp."
   (declare (ignore stream char))
   (error "Unmatched close bracket `]`"))
 
+(defun read-cl-tuple-form (stream subchar arg)
+  "Reader macro for `#[...]` tuple syntax on the CL readtable.
+Reads a `]`-delimited list and returns a tuple syntax form, mirroring the
+Eclector tuple reader in parser/reader.lisp."
+  (declare (ignore subchar))
+  (when arg
+    (error "Malformed tuple syntax: numeric prefix argument ~D is not allowed before `#[`"
+           arg))
+  (let ((items (read-delimited-list #\] stream t)))
+    (unless (alexandria:proper-list-p items)
+      (error "Malformed tuple syntax: unexpected dotted list in `#[...]`"))
+    (preader:tuple-syntax-form items)))
+
 (defun read-cl-short-lambda-char-string (char)
   (let ((string (string char)))
     (ecase (readtable-case *readtable*)
@@ -328,6 +341,7 @@ Eclector bracket reader in parser/reader.lisp."
   (:macro-char #\( 'read-coalton-toplevel-open-paren)
   (:macro-char #\[ 'read-cl-bracket-form)
   (:macro-char #\] 'read-cl-close-bracket)
+  (:dispatch-macro-char #\# #\[ 'read-cl-tuple-form)
   (:macro-char #\ƒ 'read-cl-short-lambda-form)
   (:macro-char #\` (lambda (s c)
                      (let ((*coalton-reader-allowed* nil))

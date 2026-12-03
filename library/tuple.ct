@@ -4,6 +4,8 @@
    #:coalton/builtin
    #:coalton/classes
    #:coalton/hash)
+  (:local-nicknames
+   (#:show #:coalton/show))
   (:export
    #:fst
    #:snd
@@ -19,7 +21,16 @@
    #:sequence-tuple4
    #:Tuple5
    #:.fifth
-   #:sequence-tuple5))
+   #:sequence-tuple5
+   #:Tuple6
+   #:.sixth
+   #:sequence-tuple6
+   #:Tuple7
+   #:.seventh
+   #:sequence-tuple7
+   #:Tuple8
+   #:.eighth
+   #:sequence-tuple8))
 
 (in-package #:coalton/tuple)
 
@@ -33,25 +44,25 @@
   ;;
 
   (inline)
-  (declare fst ((Tuple :a :b) -> :a))
-  (define (fst (Tuple a _))
+  (declare fst (#[:a :b] -> :a))
+  (define (fst #[a _])
     "Get the first element of a tuple."
     a)
 
   (inline)
-  (declare snd ((Tuple :a :b) -> :b))
-  (define (snd (Tuple _ b))
+  (declare snd (#[:a :b] -> :b))
+  (define (snd #[_ b])
     "Get the second element of a tuple."
     b)
 
-  (declare sequence-tuple (Monad :m => Tuple (:m :a) (:m :b) -> :m (Tuple :a :b)))
-  (define (sequence-tuple (Tuple a? b?))
-    "Flatten a Tuple of wrapped-values. Particularly useful for types like
-(Tuple (Optional :a) (Optional :b)), etc."
+  (declare sequence-tuple (Monad :m => #[(:m :a) (:m :b)] -> :m #[:a :b]))
+  (define (sequence-tuple #[a? b?])
+    "Flatten a tuple of wrapped values. Particularly useful for types like
+`#[(Optional :a) (Optional :b)]`, etc."
     (do
      (a <- a?)
      (b <- b?)
-     (pure (Tuple a b))))
+     (pure #[a b])))
 
   (derive Eq Ord Hash Default)
   (define-struct (Tuple3 :a :b :c)
@@ -60,16 +71,16 @@
     (third :c))
 
   (declare sequence-tuple3 (Monad :m
-                            => Tuple3 (:m :a) (:m :b) (:m :c)
-                            -> :m (Tuple3 :a :b :c)))
-  (define (sequence-tuple3 (Tuple3 a? b? c?))
-    "Flatten a Tuple of wrapped-values. Particularly useful for types like
-(Tuple (Optional :a) (Optional :b)), etc."
+                            => #[(:m :a) (:m :b) (:m :c)]
+                            -> :m #[:a :b :c]))
+  (define (sequence-tuple3 #[a? b? c?])
+    "Flatten a tuple of wrapped values. Particularly useful for types like
+`#[(Optional :a) (Optional :b) (Optional :c)]`, etc."
     (do
      (a <- a?)
      (b <- b?)
      (c <- c?)
-     (pure (Tuple3 a b c))))
+     (pure #[a b c])))
 
   (derive Eq Ord Hash Default)
   (define-struct (Tuple4 :a :b :c :d)
@@ -79,17 +90,17 @@
     (fourth :d))
 
   (declare sequence-tuple4 (Monad :m
-                            => Tuple4 (:m :a) (:m :b) (:m :c) (:m :d)
-                            -> :m (Tuple4 :a :b :c :d)))
-  (define (sequence-tuple4 (Tuple4 a? b? c? d?))
-    "Flatten a Tuple of wrapped-values. Particularly useful for types like
-(Tuple (Optional :a) (Optional :b)), etc."
+                            => #[(:m :a) (:m :b) (:m :c) (:m :d)]
+                            -> :m #[:a :b :c :d]))
+  (define (sequence-tuple4 #[a? b? c? d?])
+    "Flatten a tuple of wrapped values. Particularly useful for types like
+`#[(Optional :a) (Optional :b) (Optional :c) (Optional :d)]`, etc."
     (do
      (a <- a?)
      (b <- b?)
      (c <- c?)
      (d <- d?)
-     (pure (Tuple4 a b c d))))
+     (pure #[a b c d])))
 
   (derive Eq Ord Hash Default)
   (define-struct (Tuple5 :a :b :c :d :e)
@@ -100,65 +111,189 @@
     (fifth :e))
 
   (declare sequence-tuple5 (Monad :m
-                            => Tuple5 (:m :a) (:m :b) (:m :c) (:m :d) (:m :e)
-                            -> :m (Tuple5 :a :b :c :d :e)))
-  (define (sequence-tuple5 (Tuple5 a? b? c? d? e?))
-    "Flatten a Tuple of wrapped-values. Particularly useful for types like
-(Tuple (Optional :a) (Optional :b)), etc."
+                            => #[(:m :a) (:m :b) (:m :c) (:m :d) (:m :e)]
+                            -> :m #[:a :b :c :d :e]))
+  (define (sequence-tuple5 #[a? b? c? d? e?])
+    "Flatten a tuple of wrapped values. Particularly useful for types like
+`#[(Optional :a) (Optional :b) (Optional :c) (Optional :d) (Optional :e)]`, etc."
     (do
      (a <- a?)
      (b <- b?)
      (c <- c?)
      (d <- d?)
      (e <- e?)
-     (pure (Tuple5 a b c d e))))
+     (pure #[a b c d e])))
+
+  (derive Eq Ord Hash Default)
+  (define-struct (Tuple6 :a :b :c :d :e :f)
+    (first :a)
+    (second :b)
+    (third :c)
+    (fourth :d)
+    (fifth :e)
+    (sixth :f))
+
+  (declare sequence-tuple6 (Monad :m
+                            => #[(:m :a) (:m :b) (:m :c) (:m :d) (:m :e) (:m :f)]
+                            -> :m #[:a :b :c :d :e :f]))
+  (define (sequence-tuple6 #[a? b? c? d? e? f?])
+    "Flatten a tuple of wrapped values."
+    (do
+     (a <- a?)
+     (b <- b?)
+     (c <- c?)
+     (d <- d?)
+     (e <- e?)
+     (f <- f?)
+     (pure #[a b c d e f])))
+
+  (derive Eq Ord Hash Default)
+  (define-struct (Tuple7 :a :b :c :d :e :f :g)
+    (first :a)
+    (second :b)
+    (third :c)
+    (fourth :d)
+    (fifth :e)
+    (sixth :f)
+    (seventh :g))
+
+  (declare sequence-tuple7 (Monad :m
+                            => #[(:m :a) (:m :b) (:m :c) (:m :d) (:m :e) (:m :f) (:m :g)]
+                            -> :m #[:a :b :c :d :e :f :g]))
+  (define (sequence-tuple7 #[a? b? c? d? e? f? g?])
+    "Flatten a tuple of wrapped values."
+    (do
+     (a <- a?)
+     (b <- b?)
+     (c <- c?)
+     (d <- d?)
+     (e <- e?)
+     (f <- f?)
+     (g <- g?)
+     (pure #[a b c d e f g])))
+
+  (derive Eq Ord Hash Default)
+  (define-struct (Tuple8 :a :b :c :d :e :f :g :h)
+    (first :a)
+    (second :b)
+    (third :c)
+    (fourth :d)
+    (fifth :e)
+    (sixth :f)
+    (seventh :g)
+    (eighth :h))
+
+  (declare sequence-tuple8 (Monad :m
+                            => #[(:m :a) (:m :b) (:m :c) (:m :d) (:m :e) (:m :f) (:m :g) (:m :h)]
+                            -> :m #[:a :b :c :d :e :f :g :h]))
+  (define (sequence-tuple8 #[a? b? c? d? e? f? g? h?])
+    "Flatten a tuple of wrapped values."
+    (do
+     (a <- a?)
+     (b <- b?)
+     (c <- c?)
+     (d <- d?)
+     (e <- e?)
+     (f <- f?)
+     (g <- g?)
+     (h <- h?)
+     (pure #[a b c d e f g h])))
 
   ;;
   ;; Tuple instances
   ;;
 
-  (define-instance ((Eq :a) (Eq :b) => Eq (Tuple :a :b))
+  (define-instance ((Eq :a) (Eq :b) => Eq #[:a :b])
     (inline)
-    (define (== (Tuple a1 b1) (Tuple a2 b2))
+    (define (== #[a1 b1] #[a2 b2])
       (and (== a1 a2)
            (== b1 b2))))
 
-  (define-instance ((Ord :a) (Ord :b) => Ord (Tuple :a :b))
+  (define-instance ((Ord :a) (Ord :b) => Ord #[:a :b])
     (define (<=> a b)
-      (let (Tuple a1 a2) = a)
-      (let (Tuple b1 b2) = b)
+      (let #[a1 a2] = a)
+      (let #[b1 b2] = b)
       (match (<=> a1 b1)
         ((LT) LT)
         ((GT) GT)
         ((EQ) (<=> a2 b2)))))
 
   (inline)
-  (declare swap (Tuple :a :b -> Tuple :b :a))
-  (define (swap (Tuple a b))
+  (declare swap (#[:a :b] -> #[:b :a]))
+  (define (swap #[a b])
     "Exchange the two elements of a tuple."
-    (Tuple b a))
+    #[b a])
 
-  (define-instance ((Hash :a) (Hash :b) => Hash (Tuple :a :b))
+  (define-instance ((Hash :a) (Hash :b) => Hash #[:a :b])
     (inline)
-    (define (hash item)
+    (define (hash #[a b])
       (combine-hashes
-       (hash (.first item))
-       (hash (.second item)))))
+       (hash a)
+       (hash b))))
 
   (define-instance (Bifunctor Tuple)
     (inline)
-    (define (bimap f g (Tuple a b))
-      (Tuple (f a) (g b))))
+    (define (bimap f g #[a b])
+      #[(f a) (g b)]))
 
   (define-instance (Traversable (Tuple :a))
     (inline)
-    (define (traverse f (Tuple a b))
-      (map ƒx.(Tuple a x)
+    (define (traverse f #[a b])
+      (map ƒx.#[a x]
            (f b))))
 
-  (define-instance ((Default :a) (Default :b) => (Default (Tuple :a :b)))
+  (define-instance ((Default :a) (Default :b) => Default #[:a :b])
     (inline)
-    (define (default) (Tuple (default) (default)))))
+    (define (default) #[(default) (default)])))
+
+(cl:eval-when (:compile-toplevel :load-toplevel :execute)
+  (cl:defmacro %define-tuple-show-instance (cl:&rest tyvars)
+    (cl:let ((vars (cl:loop :for i :below (cl:length tyvars)
+                            :collect (cl:intern (cl:format cl:nil "X~D" i)
+                                                (cl:find-package "COALTON/TUPLE")))))
+      `(coalton-toplevel
+         (define-instance (,@(cl:loop :for tv :in tyvars
+                                      :collect `(show:Show ,tv))
+                           => show:Show #[,@tyvars])
+           (define (show:show-to out #[,@vars])
+             (out "#[")
+             ,@(cl:loop :for (var . more) :on vars
+                        :collect `(show:show-to out ,var)
+                        :when more :collect '(out " "))
+             (out "]"))))))
+
+  (cl:defmacro %define-tuple-print-object (type arity)
+    (cl:let* ((pkg (cl:symbol-package type))
+              (type-name (cl:symbol-name type))
+              (readers (cl:loop :for i :below arity
+                                :collect (cl:intern (cl:format cl:nil "~A/~A-_~D"
+                                                               type-name type-name i)
+                                                    pkg))))
+      `(cl:defmethod cl:print-object :around ((self ,type) stream)
+         (cl:when cl:*print-readably*
+           (cl:return-from cl:print-object (cl:call-next-method)))
+         (cl:write-string "#[" stream)
+         ,@(cl:loop :for (reader . more) :on readers
+                    :collect `(cl:prin1 (,reader self) stream)
+                    :when more :collect '(cl:write-char #\Space stream))
+         (cl:write-char #\] stream)
+         self))))
+
+(%define-tuple-show-instance :a :b)
+(%define-tuple-show-instance :a :b :c)
+(%define-tuple-show-instance :a :b :c :d)
+(%define-tuple-show-instance :a :b :c :d :e)
+(%define-tuple-show-instance :a :b :c :d :e :f)
+(%define-tuple-show-instance :a :b :c :d :e :f :g)
+(%define-tuple-show-instance :a :b :c :d :e :f :g :h)
+
+;; Override the generated `#.(TUPLEn ...)` printers so tuples print with `#[...]` syntax.
+(%define-tuple-print-object Tuple3 3)
+(%define-tuple-print-object Tuple4 4)
+(%define-tuple-print-object Tuple5 5)
+(%define-tuple-print-object Tuple6 6)
+(%define-tuple-print-object Tuple7 7)
+(%define-tuple-print-object Tuple8 8)
 
 #+sb-package-locks
 (sb-ext:lock-package "COALTON/TUPLE")

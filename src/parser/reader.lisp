@@ -5,7 +5,8 @@
    (#:source #:coalton-impl/source))
   (:shadowing-import-from
    #:coalton-impl/parser/base
-   #:parse-error)
+   #:parse-error
+   #:note)
   (:export
    #:*coalton-eclector-client*
    #:*current-source*
@@ -19,6 +20,16 @@
    #:builder-for-marker
    #:builder-below-marker
    #:builder-when-marker
+   #:tuple-syntax-marker
+   #:tuple-syntax-form
+   #:tuple-syntax-form-p
+   #:tuple-symbol-arity
+   #:tuple-constructor-spec
+   #:resolve-tuple-symbol
+   #:tuple-syntax-arity-error-message
+   #:parse-tuple-syntax-elements
+   #:resolve-tuple-syntax-arity
+   #:resolve-tuple-syntax-form
    #:desugar-bracket-builder
    #:with-reader-context
    #:with-coalton-reader-context
@@ -64,6 +75,116 @@
 
 (defun builder-when-marker ()
   (builder-marker-symbol "%BUILDER-WHEN"))
+
+(defconstant +min-tuple-syntax-arity+ 2)
+(defconstant +max-tuple-syntax-arity+ 8)
+
+(defun tuple-syntax-marker ()
+  (builder-marker-symbol "%TUPLE-SYNTAX"))
+
+(defun tuple-constructor-spec (arity)
+  "Return (VALUES PACKAGE-NAME SYMBOL-NAME) for tuple syntax of ARITY, or NIL."
+  (cond
+    ((= arity 2)
+     (values "COALTON/CLASSES" "TUPLE"))
+    ((<= 3 arity +max-tuple-syntax-arity+)
+     (values "COALTON/TUPLE" (format nil "TUPLE~D" arity)))
+    (t
+     nil)))
+
+(defun resolve-tuple-symbol (arity)
+  "Return the canonical Coalton tuple symbol for ARITY, or NIL if unavailable."
+  (multiple-value-bind (package-name symbol-name)
+      (tuple-constructor-spec arity)
+    (when package-name
+      (let ((package (find-package package-name)))
+        (and package
+             (find-symbol symbol-name package))))))
+
+(defun tuple-symbol-arity (symbol)
+  "Return the tuple arity (2 through 8) when SYMBOL is a canonical Coalton tuple
+type/constructor symbol, or NIL otherwise."
+  (when (and symbol (symbolp symbol))
+    (loop :for arity :from +min-tuple-syntax-arity+ :to +max-tuple-syntax-arity+
+          :when (eq symbol (resolve-tuple-symbol arity))
+            :return arity)))
+
+(defun tuple-syntax-arity-error-message (arity)
+  "Return a human-readable error message for an unsupported tuple syntax ARITY."
+  (cond
+    ((zerop arity)
+     (format nil
+             "tuple syntax requires between ~D and ~D elements, got 0 (use `Unit` for the 0-tuple)"
+             +min-tuple-syntax-arity+
+             +max-tuple-syntax-arity+))
+    ((= arity 1)
+     (format nil
+             "tuple syntax requires between ~D and ~D elements, got 1 (use `coalton/monad/identity:Identity` for a 1-tuple)"
+             +min-tuple-syntax-arity+
+             +max-tuple-syntax-arity+))
+    (t
+     (format nil
+             "tuple syntax supports at most ~D elements (Tuple through Tuple~D), got ~D"
+             +max-tuple-syntax-arity+
+             +max-tuple-syntax-arity+
+             arity))))
+
+(defun resolve-tuple-syntax-arity (arity &key form source)
+  "Resolve ARITY to its canonical Coalton tuple symbol.
+When FORM and SOURCE are supplied, signal PARSE-ERROR with source notes;
+otherwise signal a Common Lisp error."
+  (multiple-value-bind (package-name symbol-name)
+      (tuple-constructor-spec arity)
+    (unless package-name
+      (let ((message (tuple-syntax-arity-error-message arity)))
+        (if (and form source)
+            (parse-error "Invalid tuple syntax"
+                         (note source form "~A" message))
+            (error "Invalid tuple syntax: ~A" message))))
+    (let ((ctor (resolve-tuple-symbol arity)))
+      (unless ctor
+        (if (and form source)
+            (parse-error "Tuple syntax unavailable"
+                         (note source form "~A:~A is not defined"
+                               package-name symbol-name))
+            (error "Invalid tuple syntax: ~A:~A is not defined"
+                   package-name symbol-name)))
+      ctor)))
+
+(defun parse-tuple-syntax-elements (form source &key (dotted-error-title "Malformed tuple syntax"))
+  "Validate that tuple CST FORM is a proper list and return its element CSTs."
+  (unless (cst:proper-list-p form)
+    (parse-error dotted-error-title
+                 (note source form "unexpected dotted list")))
+  (cst:listify (cst:rest form)))
+
+(defun resolve-tuple-syntax-form (form source &key (dotted-error-title "Malformed tuple syntax"))
+  "Validate tuple CST FORM and return (VALUES TUPLE-SYMBOL ELEMENT-CSTS)."
+  (let* ((elements (parse-tuple-syntax-elements form source
+                                                :dotted-error-title dotted-error-title))
+         (ctor (resolve-tuple-syntax-arity (length elements)
+                                           :form form
+                                           :source source)))
+    (values ctor elements)))
+
+(defun tuple-syntax-form (items)
+  `(,(tuple-syntax-marker) ,@items))
+
+(defun tuple-syntax-form-p (form)
+  "Return true when CST FORM was produced by `#[...]` tuple reader syntax."
+  (and (cst:consp form)
+       (cst:atom (cst:first form))
+       (eq (tuple-syntax-marker) (cst:raw (cst:first form)))))
+
+;; Allow `#[...]` forms to evaluate directly in Common Lisp (including inside
+;; `(lisp ...)` bodies) when the Coalton readtable is active.
+(defmacro %tuple-syntax (&rest items)
+  `(,(resolve-tuple-syntax-arity (length items)) ,@items))
+
+(defstruct (tuple-form
+            (:constructor make-tuple-form (source)))
+  "Source metadata for reader-expanded `#[...]` tuple syntax."
+  (source (error "Missing tuple form source") :type cons :read-only t))
 
 (defstruct (short-lambda-param
             (:constructor make-short-lambda-param (name source)))
@@ -137,6 +258,9 @@ converted before being used as the character offset it stands for."
 
 (defun bracket-opener-source (source)
   (cons (car source) (1+ (car source))))
+
+(defun tuple-opener-source (source)
+  (cons (car source) (+ (car source) 2)))
 
 (defun short-lambda-char-string (char)
   (let* ((readtable (eclector.reader:state-value eclector.base:*client* 'cl:*readtable*))
@@ -544,6 +668,14 @@ converted before being used as the character offset it stands for."
       (t
        (reader-syntax-error "Unknown bracket reader expansion ~S" marker)))))
 
+(defun tuple-cst (expression children form)
+  (let ((source (tuple-form-source form)))
+    (make-cst-list source
+                   (cons (make-reader-marker-cst (tuple-syntax-marker)
+                                                 (tuple-opener-source source))
+                         children)
+                   expression)))
+
 (defun read-bracket-form (stream char)
   (declare (ignore char))
   (let* ((start (1- (file-position stream)))
@@ -555,6 +687,66 @@ converted before being used as the character offset it stands for."
     (setf (gethash raw *reader-source-table*)
           (make-bracket-form span))
     raw))
+
+(defun tuple-prefix-span (stream arg)
+  "Return the character span covering `#<digits>[` ending at STREAM's position."
+  (let* ((end (file-position stream))
+         (char-end (car (source:stream-span-to-char-span stream *current-source*
+                                                          (cons end end))))
+         (prefix (source:extract-source-text *current-source* (cons 0 char-end))))
+    (cond
+      ((and prefix (>= (length prefix) 2))
+       (let ((idx (- (length prefix) 2)))
+         (loop :while (and (plusp idx)
+                           (digit-char-p (char prefix idx)))
+               :do (decf idx))
+         (cons idx char-end)))
+      (t
+       (let ((width (+ 2 (length (format nil "~D" arg)))))
+         (cons (max 0 (- char-end width)) char-end))))))
+
+(defun read-tuple-form (stream subchar arg)
+  "Reader macro for `#[...]` tuple syntax."
+  (declare (ignore subchar))
+  (when arg
+    (unless *current-source*
+      (reader-syntax-error
+       "Malformed tuple syntax: numeric prefix argument ~D is not allowed before `#[`"
+       arg))
+    (parse-error "Invalid tuple syntax"
+                 (source:note (source:make-location *current-source*
+                                                    (tuple-prefix-span stream arg))
+                              "numeric prefix argument ~D is not allowed before `#[`"
+                              arg)))
+  (let* ((start (- (file-position stream) 2))
+         (items
+           (handler-case
+               (eclector.reader:read-delimited-list #\] stream t)
+             (eclector.reader:unterminated-list (condition)
+               (unless (eql #\] (eclector.base:delimiter condition))
+                 (error condition))
+               (unless *current-source*
+                 (reader-syntax-error "Unterminated tuple: missing closing `]`"))
+               (let ((span (source:stream-span-to-char-span
+                            stream *current-source*
+                            (cons start (file-position stream)))))
+                 (parse-error "Unterminated tuple"
+                              (source:note (source:make-location *current-source* span)
+                                           "missing closing `]` for tuple starting at offset ~A"
+                                           (source:span-start span)))))))
+         (end (file-position stream))
+         (span (source:stream-span-to-char-span stream *current-source*
+                                                (cons start end))))
+    (unless (alexandria:proper-list-p items)
+      (unless *current-source*
+        (reader-syntax-error "Malformed tuple syntax: unexpected dotted list in `#[...]`"))
+      (parse-error "Malformed tuple syntax"
+                   (source:note (source:make-location *current-source* span)
+                                "unexpected dotted list in `#[...]` tuple syntax")))
+    (let ((raw (tuple-syntax-form items)))
+      (setf (gethash raw *reader-source-table*)
+            (make-tuple-form span))
+      raw)))
 
 (defmethod eclector.parse-result:make-expression-result
     ((client coalton-eclector-client)
@@ -571,6 +763,8 @@ converted before being used as the character offset it stands for."
              (short-lambda-cst expression form children source))
             (bracket-form
              (bracket-cst expression children form))
+            (tuple-form
+             (tuple-cst expression children form))
             (t
              (reader-syntax-error "Unknown reader expansion source metadata ~S" form)))))))
 
@@ -579,6 +773,7 @@ converted before being used as the character offset it stands for."
       (eclector.readtable:get-macro-character readtable #\))
     (eclector.readtable:set-macro-character readtable #\[ #'read-bracket-form)
     (eclector.readtable:set-macro-character readtable #\] close-paren)
+    (eclector.readtable:set-dispatch-macro-character readtable #\# #\[ #'read-tuple-form)
     (eclector.readtable:set-macro-character readtable #\ƒ #'read-short-lambda-form))
   readtable)
 
@@ -602,7 +797,8 @@ converted before being used as the character offset it stands for."
                  (list (collection-builder-marker)
                        (association-builder-marker)
                        (collection-comprehension-marker)
-                       (association-comprehension-marker))
+                       (association-comprehension-marker)
+                       (tuple-syntax-marker))
                  :test #'eq)
          (or (cst:source (cst-proper-list-tail form))
              (span-from-csts nil (first elements) (first (last elements)))))
@@ -697,6 +893,8 @@ Returns (VALUES FORM PRESENTP EOFP)"
              eclector-client
              stream
              nil 'eof)))
+      (parse-error (condition)
+        (error condition))
       (eclector.reader:unterminated-list ()
         (error-unterminated-form stream source begin))
       (error (condition)

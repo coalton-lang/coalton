@@ -298,7 +298,7 @@ warn: non-exhaustive match
    |
  4 |    (match x))
    |    ^^^^^^^^^ non-exhaustive match
-   |    --------- missing case "_"
+   |    --------- missing case _
 
 ================================================================================
 105 Parse expression
@@ -403,3 +403,237 @@ error: Reader error
 (define f-parse112
   (the (coalton/seq:Seq (Tuple Integer Integer))
        [x => x :for x :below 10]))
+
+================================================================================
+113 Invalid empty tuple syntax
+================================================================================
+
+(package test-package)
+
+(define x #[])
+
+--------------------------------------------------------------------------------
+
+error: Invalid tuple syntax
+  --> test:3:10
+   |
+ 3 |  (define x #[])
+   |            ^^^ tuple syntax requires between 2 and 8 elements, got 0 (use `Unit` for the 0-tuple)
+
+================================================================================
+114 Invalid unary tuple syntax
+================================================================================
+
+(package test-package)
+
+(define x #[1])
+
+--------------------------------------------------------------------------------
+
+error: Invalid tuple syntax
+  --> test:3:10
+   |
+ 3 |  (define x #[1])
+   |            ^^^^ tuple syntax requires between 2 and 8 elements, got 1 (use `coalton/monad/identity:Identity` for a 1-tuple)
+
+================================================================================
+115 Invalid 9-element tuple syntax
+================================================================================
+
+(package test-package)
+
+(define x #[1 2 3 4 5 6 7 8 9])
+
+--------------------------------------------------------------------------------
+
+error: Invalid tuple syntax
+  --> test:3:10
+   |
+ 3 |  (define x #[1 2 3 4 5 6 7 8 9])
+   |            ^^^^^^^^^^^^^^^^^^^^ tuple syntax supports at most 8 elements (Tuple through Tuple8), got 9
+
+================================================================================
+116 Invalid numeric prefix before tuple syntax
+================================================================================
+
+(package test-package)
+
+(define x #2[1 2])
+
+--------------------------------------------------------------------------------
+
+error: Invalid tuple syntax
+  --> test:3:10
+   |
+ 3 |  (define x #2[1 2])
+   |            ^^^ numeric prefix argument 2 is not allowed before `#[`
+
+================================================================================
+117 Malformed dotted tuple syntax
+================================================================================
+
+(package test-package)
+
+(define x #[1 . 2])
+
+--------------------------------------------------------------------------------
+
+error: Malformed tuple syntax
+  --> test:3:10
+   |
+ 3 |  (define x #[1 . 2])
+   |            ^^^^^^^^ unexpected dotted list in `#[...]` tuple syntax
+
+================================================================================
+118 Malformed fn with unparenthesized tuple argument
+================================================================================
+
+(package test-package)
+
+(define f (fn #[a b] a))
+
+--------------------------------------------------------------------------------
+
+error: Malformed function
+  --> test:3:14
+   |
+ 3 |  (define f (fn #[a b] a))
+   |                ^^^^^^ expected parenthesized argument list, not `#[...]`
+help: wrap tuple pattern in parentheses
+ 3 | (define f (fn (#[a b]) a))
+   |               --------
+
+================================================================================
+119 Malformed match branch with unparenthesized tuple pattern
+================================================================================
+
+(package test-package)
+
+(define (f p)
+  (match p
+    #[a b] a))
+
+--------------------------------------------------------------------------------
+
+error: Malformed match branch
+  --> test:5:4
+   |
+ 5 |      #[a b] a))
+   |      ^^^^^^ match branches must be parenthesized, e.g. `(#[...] body)`
+
+================================================================================
+120 Malformed block let with tuple destructuring
+================================================================================
+
+(package test-package)
+
+(define (f p)
+  (let ((#[a b] p))
+    a))
+
+--------------------------------------------------------------------------------
+
+error: Malformed let binding
+  --> test:4:9
+   |
+ 4 |    (let ((#[a b] p))
+   |           ^^^^^^ block `let` bindings must be variables; use shorthand `(let #[...] = ...)` for tuple destructuring
+
+================================================================================
+121 Malformed define with tuple syntax
+================================================================================
+
+(package test-package)
+
+(define #[a b] 1)
+
+--------------------------------------------------------------------------------
+
+error: Malformed definition
+  --> test:3:8
+   |
+ 3 |  (define #[a b] 1)
+   |          ^^^^^^ tuple syntax `#[...]` cannot be used as a definition name
+
+================================================================================
+122 Invalid toplevel tuple syntax
+================================================================================
+
+(package test-package)
+
+#[1 2]
+
+--------------------------------------------------------------------------------
+
+error: Invalid toplevel form
+  --> test:3:0
+   |
+ 3 |  #[1 2]
+   |  ^^^^^^ tuple syntax `#[...]` cannot appear at top level
+
+================================================================================
+123 Malformed lisp binding list using tuple syntax
+================================================================================
+
+(package test-package)
+
+(define x (lisp (-> Integer) #[a b] 1))
+
+--------------------------------------------------------------------------------
+
+error: Malformed lisp expression
+  --> test:3:29
+   |
+ 3 |  (define x (lisp (-> Integer) #[a b] 1))
+   |                               ^^^^^^ expected binding list
+
+================================================================================
+124 Malformed lisp binding entry using tuple syntax
+================================================================================
+
+(package test-package)
+
+(define x (lisp (-> Integer) (#[a b]) 1))
+
+--------------------------------------------------------------------------------
+
+error: Invalid lisp binding
+  --> test:3:30
+   |
+ 3 |  (define x (lisp (-> Integer) (#[a b]) 1))
+   |                                ^^^^^^ expected identifier or (identifier identifier)
+
+================================================================================
+125 Malformed keyword parameter using tuple syntax
+================================================================================
+
+(package test-package)
+
+(define f (fn (&key #[a]) 1))
+
+--------------------------------------------------------------------------------
+
+error: Malformed function keyword parameter
+  --> test:3:20
+   |
+ 3 |  (define f (fn (&key #[a]) 1))
+   |                      ^^^^ expected `(name init-expr)`
+
+================================================================================
+126 Malformed class method using tuple syntax
+================================================================================
+
+(package test-package)
+
+(define-class (C :a)
+  #[m])
+
+--------------------------------------------------------------------------------
+
+error: Malformed method definition
+  --> test:4:2
+   |
+ 3 |  (define-class (C :a)
+   |                ------ in this class definition
+ 4 |    #[m])
+   |    ^^^^ tuple syntax `#[...]` cannot be used as a method definition

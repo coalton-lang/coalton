@@ -689,6 +689,16 @@ Typical `on-failure` continuations are:
       "Is `x` the default item of its type?"
       (== x (default))))
 
+;; Override the generated `#.(TUPLE ...)` printer so tuples print with `#[...]` syntax.
+(cl:defmethod cl:print-object :around ((self Tuple) stream)
+  (cl:when cl:*print-readably*
+    (cl:return-from cl:print-object (cl:call-next-method)))
+  (cl:write-string "#[" stream)
+  (cl:prin1 (tuple/tuple-_0 self) stream)
+  (cl:write-char #\Space stream)
+  (cl:prin1 (tuple/tuple-_1 self) stream)
+  (cl:write-char #\] stream)
+  self)
 
 #+sb-package-locks
 (sb-ext:lock-package "COALTON/CLASSES")

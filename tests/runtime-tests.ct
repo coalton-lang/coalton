@@ -693,3 +693,252 @@ This test is expected to fail with SBCL for versions below 2.5.7.38."
 (define-test test-nullary-or-and ()
   (is (and))
   (is (not (or))))
+
+(cl:eval-when (:compile-toplevel :load-toplevel :execute)
+  (define-expression-macro %tuple-syntax-make-pair (a b)
+    `#[,a ,b])
+
+  (define-expression-macro %tuple-syntax-make-variadic (cl:&rest elems)
+    `#[,@elems]))
+
+(coalton-toplevel
+  (define-type-alias TupleSyntaxPair #[Integer String])
+  (define-type-alias (TupleSyntaxHomPair :a) #[:a :a])
+
+  (define-type (TupleSyntaxBox :a)
+    (TupleSyntaxBox #[:a Boolean]))
+
+  (define-struct TupleSyntaxRecord
+    (pair #[Integer String])
+    (triple #[Integer String Boolean]))
+
+  (define-class (TupleSyntaxLabel :a)
+    (tuple-syntax-label (:a -> String)))
+
+  (define-instance (TupleSyntaxLabel #[Integer String])
+    (define (tuple-syntax-label #[_ s])
+      s))
+
+  (declare tuple-syntax-swap (forall (:a :b) #[:a :b] -> #[:b :a]))
+  (define (tuple-syntax-swap #[a b])
+    #[b a])
+
+  (declare tuple-syntax-apply (#[(Integer -> Integer) Integer] -> Integer))
+  (define (tuple-syntax-apply #[f x])
+    (f x))
+
+  (declare tuple-syntax-sum3 (#[Integer Integer Integer] -> Integer))
+  (define (tuple-syntax-sum3 t)
+    (let #[a b c] = t)
+    (+ a (+ b c)))
+
+  (declare tuple-syntax-sum4 (#[Integer Integer Integer Integer] -> Integer))
+  (define (tuple-syntax-sum4 t)
+    (match t
+      (#[a b c d] (+ (+ a b) (+ c d)))))
+
+  (declare tuple-syntax-sum5 (#[Integer Integer Integer Integer Integer] -> Integer))
+  (define (tuple-syntax-sum5 #[a b c d e])
+    (+ (+ a b) (+ (+ c d) e)))
+
+  (declare tuple-syntax-sum6 (#[Integer Integer Integer Integer Integer Integer] -> Integer))
+  (define (tuple-syntax-sum6 #[a b c d e f])
+    (+ (+ (+ a b) (+ c d)) (+ e f)))
+
+  (declare tuple-syntax-sum7 (#[Integer Integer Integer Integer Integer Integer Integer] -> Integer))
+  (define (tuple-syntax-sum7 #[a b c d e f g])
+    (+ (+ (+ a b) (+ c d)) (+ (+ e f) g)))
+
+  (declare tuple-syntax-sum8 (#[Integer Integer Integer Integer Integer Integer Integer Integer] -> Integer))
+  (define (tuple-syntax-sum8 #[a b c d e f g h])
+    (+ (+ (+ a b) (+ c d)) (+ (+ e f) (+ g h))))
+
+  (declare tuple-syntax-do-bind (Optional #[Integer Integer] -> Optional Integer))
+  (define (tuple-syntax-do-bind opt)
+    (do
+      (#[a b] <- opt)
+      (pure (+ a b))))
+
+  (declare tuple-syntax-nested-match
+           (#[Boolean (Optional #[Integer String])] -> String))
+  (define (tuple-syntax-nested-match x)
+    (match x
+      (#[(True) (Some (= pair #[0 _]))]
+       (show-as-string pair))
+      (#[(True) (Some #[_ s])]
+       s)
+      (#[(True) (None)]
+       "none")
+      (#[(False) _]
+       "off"))))
+
+(define-test test-tuple-syntax-construction-and-patterns ()
+  ;; Equivalence with named constructors across all supported arities (2..8)
+  (is (== (the #[Integer String] #[1 "a"]) (Tuple 1 "a")))
+  (is (== (the #[Integer String Boolean] #[1 "a" True]) (Tuple3 1 "a" True)))
+  (is (== (the #[Integer String Boolean Char] #[1 "a" True #\x]) (Tuple4 1 "a" True #\x)))
+  (is (== (the #[Integer String Boolean Char Integer] #[1 "a" True #\x 5])
+          (Tuple5 1 "a" True #\x 5)))
+  (is (== (the #[Integer String Boolean Char Integer String] #[1 "a" True #\x 5 "z"])
+          (Tuple6 1 "a" True #\x 5 "z")))
+  (is (== (the #[Integer Integer Integer Integer Integer Integer Integer] #[1 2 3 4 5 6 7])
+          (Tuple7 1 2 3 4 5 6 7)))
+  (is (== (the #[Integer Integer Integer Integer Integer Integer Integer Integer]
+               #[1 2 3 4 5 6 7 8])
+          (Tuple8 1 2 3 4 5 6 7 8)))
+
+  ;; Accessors and sequence-tuple6..8
+  (let t6 = (the #[Integer Integer Integer Integer Integer Integer] #[1 2 3 4 5 6]))
+  (let t7 = (the #[Integer Integer Integer Integer Integer Integer Integer] #[1 2 3 4 5 6 7]))
+  (let t8 = (the #[Integer Integer Integer Integer Integer Integer Integer Integer] #[1 2 3 4 5 6 7 8]))
+  (is (== 6 (coalton/tuple:.sixth t6)))
+  (is (== 7 (coalton/tuple:.seventh t7)))
+  (is (== 8 (coalton/tuple:.eighth t8)))
+  (is (== (Some t6)
+          (coalton/tuple:sequence-tuple6 #[(Some 1) (Some 2) (Some 3) (Some 4) (Some 5) (Some 6)])))
+  (is (== (Some t7)
+          (coalton/tuple:sequence-tuple7
+           #[(Some 1) (Some 2) (Some 3) (Some 4) (Some 5) (Some 6) (Some 7)])))
+  (is (== (Some t8)
+          (coalton/tuple:sequence-tuple8
+           #[(Some 1) (Some 2) (Some 3) (Some 4) (Some 5) (Some 6) (Some 7) (Some 8)])))
+
+  ;; Types, define, fn, shorthand let, match, do, alias (=), nested patterns
+  (is (== #["a" 1] (tuple-syntax-swap (the TupleSyntaxPair #[1 "a"]))))
+  (is (== #[2 1] (tuple-syntax-swap (the (TupleSyntaxHomPair Integer) #[1 2]))))
+  (is (== 11 (tuple-syntax-apply #[(fn (x) (+ x 1)) 10])))
+  (is (== 6 (tuple-syntax-sum3 #[1 2 3])))
+  (is (== 10 (tuple-syntax-sum4 #[1 2 3 4])))
+  (is (== 15 (tuple-syntax-sum5 #[1 2 3 4 5])))
+  (is (== 21 (tuple-syntax-sum6 #[1 2 3 4 5 6])))
+  (is (== 28 (tuple-syntax-sum7 #[1 2 3 4 5 6 7])))
+  (is (== 36 (tuple-syntax-sum8 #[1 2 3 4 5 6 7 8])))
+  (is (== (Some 7) (tuple-syntax-do-bind (Some #[3 4]))))
+  (is (== None (tuple-syntax-do-bind None)))
+  (is (== "#[0 \"zero\"]" (tuple-syntax-nested-match #[True (Some #[0 "zero"])])))
+  (is (== "ok" (tuple-syntax-nested-match #[True (Some #[9 "ok"])])))
+  (is (== "none" (tuple-syntax-nested-match #[True None])))
+  (is (== "off" (tuple-syntax-nested-match #[False None])))
+
+  ;; fn parameter destructuring and nested tuple literals
+  (let combine = (fn (#[a #[b c]]) (+ a (+ b c))))
+  (is (== (the Integer 60) (combine #[10 #[20 30]])))
+
+  ;; define-type, define-struct, define-instance
+  (match (TupleSyntaxBox #[(the Integer 42) True])
+    ((TupleSyntaxBox #[n (True)]) (is (== 42 n)))
+    (_ (is False)))
+  (let rec = (TupleSyntaxRecord #[1 "one"] #[2 "two" True]))
+  (is (== #[1 "one"] (.pair rec)))
+  (is (== #[2 "two" True] (.triple rec)))
+  (is (== "labeled" (tuple-syntax-label #[1 "labeled"])))
+
+  ;; Comprehensions and lisp interop
+  (is (== (the (List #[UFix UFix]) [#[x (* x x)] :for x :below 4])
+          [#[0 0] #[1 1] #[2 4] #[3 9]]))
+  (is (== #[7 "hi"]
+          (lisp (-> #[Integer String]) ()
+            #[7 "hi"])))
+
+  ;; Local bindings shadowing Tuple/TupleN must not capture `#[...]` expressions
+  (is (== (the #[Integer Integer] #[1 2])
+          (let ((Tuple (fn (a b) (+ a b))))
+            (let _ = (Tuple 1 2))
+            #[1 2])))
+  (is (== (the #[Integer Integer Integer] #[1 2 3])
+          ((fn (Tuple3)
+             (let _ = (Tuple3 1 2 3))
+             #[1 2 3])
+           (fn (a b c) (+ (+ a b) c)))))
+
+  ;; Macro expansion using #[...]
+  (is (== (the #[Integer Integer] #[10 20]) (%tuple-syntax-make-pair 10 20)))
+  (is (== (the #[Integer Integer Integer] #[1 2 3])
+          (%tuple-syntax-make-variadic 1 2 3)))
+  (is (== (the #[Integer Integer Integer Integer Integer] #[1 2 3 4 5])
+          (%tuple-syntax-make-variadic 1 2 3 4 5)))
+  (is (== (the #[Integer Integer Integer Integer Integer Integer Integer Integer]
+               #[1 2 3 4 5 6 7 8])
+          (%tuple-syntax-make-variadic 1 2 3 4 5 6 7 8))))
+
+(define-test test-tuple-printing ()
+  ;; Show instances for Tuple through Tuple8
+  (is (== "#[1 \"a\"]" (show-as-string (the #[Integer String] #[1 "a"]))))
+  (is (== "#[1 \"a\" True]" (show-as-string (the #[Integer String Boolean] #[1 "a" True]))))
+  (is (== "#[1 2 3 4]"
+          (show-as-string (the #[Integer Integer Integer Integer] #[1 2 3 4]))))
+  (is (== "#[1 2 3 4 5]"
+          (show-as-string (the #[Integer Integer Integer Integer Integer] #[1 2 3 4 5]))))
+  (is (== "#[1 2 3 4 5 6]"
+          (show-as-string (the #[Integer Integer Integer Integer Integer Integer]
+                               #[1 2 3 4 5 6]))))
+  (is (== "#[1 2 3 4 5 6 7]"
+          (show-as-string (the #[Integer Integer Integer Integer Integer Integer Integer]
+                               #[1 2 3 4 5 6 7]))))
+  (is (== "#[1 2 3 4 5 6 7 8]"
+          (show-as-string (the #[Integer Integer Integer Integer Integer Integer Integer Integer]
+                               #[1 2 3 4 5 6 7 8]))))
+  (is (== "#[#[1 2] #[3 4 5]]"
+          (show-as-string
+           (the #[#[Integer Integer] #[Integer Integer Integer]]
+                #[#[1 2] #[3 4 5]]))))
+  (is (== "#<List [#[1 \"a\"] #[2 \"b\"]]>"
+          (show-as-string (the (List #[Integer String]) [#[1 "a"] #[2 "b"]]))))
+
+  ;; cl:print-object for Tuple through Tuple8 (normal and *print-readably*)
+  (let p2 = (the #[Integer String] #[1 "a"]))
+  (let p3 = (the #[Integer Integer Integer] #[1 2 3]))
+  (let p4 = (the #[Integer Integer Integer Integer] #[1 2 3 4]))
+  (let p5 = (the #[Integer Integer Integer Integer Integer] #[1 2 3 4 5]))
+  (let p6 = (the #[Integer Integer Integer Integer Integer Integer] #[1 2 3 4 5 6]))
+  (let p7 = (the #[Integer Integer Integer Integer Integer Integer Integer] #[1 2 3 4 5 6 7]))
+  (let p8 = (the #[Integer Integer Integer Integer Integer Integer Integer Integer]
+                 #[1 2 3 4 5 6 7 8]))
+  (let nested = (the #[#[Integer Integer] #[Integer Integer]] #[#[1 2] #[3 4]]))
+  (let with-seq = (the #[Integer (seq:Seq Integer)] #[1 (seq:make 2)]))
+  (is (== "#[1 \"a\"]"
+          (lisp (-> String) (p2)
+            (cl:prin1-to-string p2))))
+  (is (== "#[1 \"a\"]"
+          (lisp (-> String) (p2)
+            (cl:princ-to-string p2))))
+  (is (== "#[1 2 3]"
+          (lisp (-> String) (p3)
+            (cl:prin1-to-string p3))))
+  (is (== "#[1 2 3 4]"
+          (lisp (-> String) (p4)
+            (cl:prin1-to-string p4))))
+  (is (== "#[1 2 3 4 5]"
+          (lisp (-> String) (p5)
+            (cl:prin1-to-string p5))))
+  (is (== "#[1 2 3 4 5 6]"
+          (lisp (-> String) (p6)
+            (cl:prin1-to-string p6))))
+  (is (== "#[1 2 3 4 5 6 7]"
+          (lisp (-> String) (p7)
+            (cl:prin1-to-string p7))))
+  (is (== "#[1 2 3 4 5 6 7 8]"
+          (lisp (-> String) (p8)
+            (cl:prin1-to-string p8))))
+  (is (== "#[#[1 2] #[3 4]]"
+          (lisp (-> String) (nested)
+            (cl:prin1-to-string nested))))
+  ;; Under *print-readably*, cl:print-object falls back to readable `#.(...)`
+  ;; notation that reads back as an equal tuple (including list and enum fields).
+  (let readable-tuple = (the #[(List Integer) Ordering String] #[[1 2] LT "x"]))
+  (is (== readable-tuple
+          (lisp (-> #[(List Integer) Ordering String]) (readable-tuple)
+            (cl:with-standard-io-syntax
+              (cl:read-from-string (cl:prin1-to-string readable-tuple))))))
+  ;; *print-readably* with *read-eval* NIL and unreadable elements both signal print-not-readable.
+  (is (lisp (-> Boolean) (p2)
+        (cl:handler-case
+            (cl:let ((cl:*print-readably* cl:t)
+                     (cl:*read-eval* cl:nil))
+              (cl:zerop (cl:length (cl:prin1-to-string p2))))
+          (cl:print-not-readable () cl:t))))
+  (is (lisp (-> Boolean) (with-seq)
+        (cl:handler-case
+            (cl:let ((cl:*print-readably* cl:t))
+              (cl:zerop (cl:length (cl:prin1-to-string with-seq))))
+          (cl:print-not-readable () cl:t)))))

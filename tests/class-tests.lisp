@@ -66,7 +66,11 @@
 (define-test test-tuple-ordering ()
   (is (< (the (Tuple3 UFix UFix UFix) (Tuple3 1 9 9)) (Tuple3 2 0 0)))
   (is (> (Tuple4 "a" True #\z False) (Tuple4 "a" True #\a True)))
-  (is (< (Tuple5 "a" "b" "c" "d" False) (Tuple5 "a" "b" "c" "d" True))))
+  (is (< (Tuple5 "a" "b" "c" "d" False) (Tuple5 "a" "b" "c" "d" True)))
+  (is (< (Tuple6 "a" "b" "c" "d" "e" False) (Tuple6 "a" "b" "c" "d" "e" True)))
+  (is (< (Tuple7 "a" "b" "c" "d" "e" "f" False) (Tuple7 "a" "b" "c" "d" "e" "f" True)))
+  (is (< (Tuple8 "a" "b" "c" "d" "e" "f" "g" False)
+         (Tuple8 "a" "b" "c" "d" "e" "f" "g" True))))
 
 (define-test test-bifunctor ()
   (let ((orig (the (Result String String) (Ok "hi"))))

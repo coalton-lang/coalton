@@ -1157,6 +1157,10 @@ consume all attributes")))
 
     (t
      (cond
+       ((tuple-syntax-form-p form)
+        (parse-error "Invalid toplevel form"
+                     (note source form "tuple syntax `#[...]` cannot appear at top level")))
+
        ((and (cst:atom (cst:first form))
              (symbolp (cst:raw (cst:first form)))
              (macro-function (cst:raw (cst:first form))))
@@ -1170,6 +1174,17 @@ consume all attributes")))
        ((parse-error "Invalid toplevel form"
                      (note source (cst:first form) "unknown toplevel form")))))))
 
+
+(defun forbid-tuple-syntax (form source title role &optional secondary)
+  "Signal a parse error when FORM is `#[...]` tuple syntax in a non-tuple position."
+  (when (tuple-syntax-form-p form)
+    (apply #'parse-error
+           title
+           (note source form
+                 "tuple syntax `#[...]` cannot be used as ~A"
+                 role)
+           (when secondary
+             (list secondary)))))
 
 (defun parse-define (form source)
   (declare (type cst:cst form)
@@ -1271,6 +1286,11 @@ consume all attributes")))
     (unless (cst:consp (cst:rest form))
       (parse-error (format nil "Malformed ~a definition" definition-category)
                    (note source form "expected body")))
+
+    (forbid-tuple-syntax (cst:second form)
+                         source
+                         (format nil "Malformed ~a definition" definition-category)
+                         "a type name")
 
     (cond
       ((cst:atom (cst:second form))
@@ -1391,6 +1411,11 @@ consume all attributes")))
     (unless (cst:consp (cst:rest form))
       (parse-error "Malformed type alias definition"
                    (note source form "expected body")))
+
+    (forbid-tuple-syntax (cst:second form)
+                         source
+                         "Malformed type alias definition"
+                         "a type alias name")
 
     (cond
       ;; (define-type-alias _ ...)
@@ -1538,6 +1563,11 @@ consume all attributes")))
       (parse-error "Malformed struct definition"
                    (note source form "expected body")))
 
+    (forbid-tuple-syntax (cst:second form)
+                         source
+                         "Malformed struct definition"
+                         "a struct name")
+
     (if (cst:atom (cst:second form))
         ;; (define-struct S ...)
         (setf unparsed-name (cst:second form))
@@ -1588,6 +1618,11 @@ consume all attributes")))
                    (note source form "expected body")))
 
     ;; (define-class C)
+    (forbid-tuple-syntax (cst:second form)
+                         source
+                         "Malformed class definition"
+                         "a class head")
+
     (unless (cst:consp (cst:second form))
       (parse-error "Malformed class definition"
                    (note source (cst:second form)
@@ -1753,6 +1788,11 @@ consume all attributes")))
                    (note-end source (cst:first form) "expected an instance head")))
 
     ;; (define-instance 5)
+    (forbid-tuple-syntax (cst:second form)
+                         source
+                         "Malformed instance definition"
+                         "an instance head")
+
     (unless (cst:consp (cst:second form))
       (parse-error "Malformed instance definition"
                    (note source (cst:second form) "expected a list")))
@@ -1915,6 +1955,12 @@ consume all attributes")))
 
   (let ((class-note (secondary-note source (cst:second form)
                                     "in this class definition")))
+    (forbid-tuple-syntax method-form
+                         source
+                         "Malformed method definition"
+                         "a method definition"
+                         class-note)
+
     ;; m or (m)
     (unless (and (cst:consp method-form)
                  (cst:consp (cst:rest method-form)))
@@ -1998,6 +2044,13 @@ consume all attributes")))
   (declare (type cst:cst form enclosing-form)
            (values constructor))
 
+  (forbid-tuple-syntax form
+                       source
+                       "Malformed constructor"
+                       "a constructor definition"
+                       (secondary-note source (cst:second enclosing-form)
+                                       "in this type definition"))
+
   (let (unparsed-name
         unparsed-fields)
 
@@ -2039,6 +2092,12 @@ consume all attributes")))
   ;; (define x 1)
   (when (cst:atom form)
     (return-from parse-argument-list (values (parse-variable form source) nil nil nil)))
+
+  ;; (define #[a b] 1)
+  (forbid-tuple-syntax form
+                       source
+                       "Malformed definition"
+                       "a definition name")
 
   ;; (define (0.5 x y) ...)
   (unless (identifierp (cst:raw (cst:first form)))
@@ -2286,6 +2345,11 @@ consume all attributes")))
 (defun parse-struct-field (form source)
   (declare (type cst:cst form)
            (values struct-field))
+
+  (forbid-tuple-syntax form
+                       source
+                       "Malformed struct field"
+                       "a struct field")
 
   (let ((cursor (cursor:make-cursor form source "Malformed struct field")))
     (when (cursor:atom-p cursor)

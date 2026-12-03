@@ -267,3 +267,115 @@ error: Malformed type
 help: remove `=>`
  3 | (declare f T)
    |            -
+
+================================================================================
+Invalid empty tuple type
+================================================================================
+
+(package test-package)
+
+(declare x #[])
+
+--------------------------------------------------------------------------------
+
+error: Invalid tuple syntax
+  --> test:3:11
+   |
+ 3 |  (declare x #[])
+   |             ^^^ tuple syntax requires between 2 and 8 elements, got 0 (use `Unit` for the 0-tuple)
+
+================================================================================
+Invalid unary tuple type
+================================================================================
+
+(package test-package)
+
+(declare x #[Integer])
+
+--------------------------------------------------------------------------------
+
+error: Invalid tuple syntax
+  --> test:3:11
+   |
+ 3 |  (declare x #[Integer])
+   |             ^^^^^^^^^^ tuple syntax requires between 2 and 8 elements, got 1 (use `coalton/monad/identity:Identity` for a 1-tuple)
+
+================================================================================
+Invalid 9-element tuple type
+================================================================================
+
+(package test-package)
+
+(declare x #[A B C D E F G H I])
+
+--------------------------------------------------------------------------------
+
+error: Invalid tuple syntax
+  --> test:3:11
+   |
+ 3 |  (declare x #[A B C D E F G H I])
+   |             ^^^^^^^^^^^^^^^^^^^^ tuple syntax supports at most 8 elements (Tuple through Tuple8), got 9
+
+================================================================================
+Malformed tuple type with arrow
+================================================================================
+
+(package test-package)
+
+(declare x #[Integer -> String])
+
+--------------------------------------------------------------------------------
+
+error: Malformed tuple type
+  --> test:3:21
+   |
+ 3 |  (declare x #[Integer -> String])
+   |                       ^^ unexpected `->` in tuple type; parenthesize function types like `#[(A -> B) C]`
+
+================================================================================
+Malformed tuple type with star
+================================================================================
+
+(package test-package)
+
+(declare x #[Integer * String])
+
+--------------------------------------------------------------------------------
+
+error: Malformed tuple type
+  --> test:3:21
+   |
+ 3 |  (declare x #[Integer * String])
+   |                       ^ unexpected `*` in tuple type; tuple elements are separated by spaces
+
+================================================================================
+Malformed tuple type with constraint arrow
+================================================================================
+
+(package test-package)
+
+(declare x #[Eq :a => :a])
+
+--------------------------------------------------------------------------------
+
+error: Malformed tuple type
+  --> test:3:19
+   |
+ 3 |  (declare x #[Eq :a => :a])
+   |                     ^^ unexpected `=>` in tuple type; wrap qualified types in `forall`
+
+================================================================================
+Malformed predicate using tuple syntax
+================================================================================
+
+(package test-package)
+
+(declare f (#[Eq :a] => :a))
+
+--------------------------------------------------------------------------------
+
+error: Malformed type predicate
+  --> test:3:12
+   |
+ 3 |  (declare f (#[Eq :a] => :a))
+   |              ^^^^^^^^ expected class name, not tuple syntax `#[...]`
