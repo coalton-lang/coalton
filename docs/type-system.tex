@@ -47,7 +47,7 @@
 
 \title{The type system of Coalton}
 \author{}
-\date{Source revision \texttt{2c7cecee531e}, based on \texttt{fd01c1db}}
+\date{Source revision \texttt{23e82ed1c75b}, based on \texttt{fd01c1db}}
 \begin{document}
 \maketitle
 
@@ -498,6 +498,10 @@ construction improve those parameters with the same scoped FD solver.
 It may use a supplied superclass field, including its private witness, to
 determine an instance-local variable. With improvement $F$ the recursive
 requests use $\theta=F\circ M$; $F$ cannot specialize the matched head.
+If the private parameters have conflicting FD outputs, this candidate
+has no proof. In particular it cannot justify a numeric default or a
+required superclass. A conflict among the expression's own wanted
+predicates remains a type error.
 The typing argument requires $\theta h=p$; an undetermined prerequisite
 variable is not a free choice of dictionary. When $n=0$, $i(\bar d)$
 denotes the dictionary value $i$, not a nullary call. Translation tries
@@ -752,14 +756,20 @@ given expansions when supplied). \src{solve-fundeps} iterates:
       \emph{equal} determinant vectors, unify its dependent vectors,
       signalling a conflict on failure. In scoped improvement, a comparison
       that would require changing a protected input stays a constraint;
-      incompatible concrete outputs still conflict. Also compare wanted
-      outputs with supplied dictionary fields at equal determinants,
-      without changing those fields or making a nonmatching key agree.
+      incompatible concrete outputs still conflict. In a pattern scope,
+      compare arguments under the equations of the supplied dictionaries.
+      This lets a fresh intermediate type use a proved output equality;
+      the equations are not substitutions on the caller or on a candidate
+      instance head.
 \item A stable instance match can expose its compiled inputs
       $Q_i$, freshly instantiated for further improvement. Freshen the
       head \emph{with} the context so hidden context variables are shared
-      within that occurrence only. A generated predicate remembers its
-      instance path. On a repeated selection the solver substitutes into
+      within that occurrence only. Also compare the inherited superclass
+      fields of each new parameter. If its dictionary is selected, follow
+      that dictionary's inputs rather than also building a separate
+      instance tree for each field. If selection is stuck, the fields may
+      still improve its type on the same instance path; they do not prove
+      the subclass. On a repeated selection the solver substitutes into
       that history and uses the same repeated-key, growth and progress
       tests as evidence search.
       Here $h_0$ and $X$ are the maximum height and free variables of the
@@ -1678,10 +1688,22 @@ not specialize enclosing variables or introduce an unnamed superclass
 witness into the scheme. Global instances and lexical FDs act on the same
 pending prerequisites: an intermediate variable can name a private field
 or acquire a constructor that permits the next instance match. Only the
-improvements visible at the boundary are exported. This alternates with
-field resolution before each indexed arm projects its result. If several
-result spellings are common to the arms, reflection prefers one that proves
-the affected overloaded uses in their own arms; it does not default an
+improvements visible at the boundary are exported. When an arm's evidence
+gives a name to a type containing a private witness, that name can be
+used inside a compound output. Materializing superclass fields does not
+give an ordinary dictionary the authority of a pattern proof.
+Improvement alternates with field resolution before each indexed arm
+projects its result. With retained obligations, first propagate the result
+components for which the arms have just one common spelling. An obligation
+on several components can then use those fixed components when choosing
+the others. If several spellings remain, reflection prefers one that proves
+the affected overloaded uses in their own arms. An obligation spanning
+several still-open components may use a supplied predicate or an instance
+head to propose a tuple of their existing spellings. Only a proposal with
+a unique matching spelling per component that proves the affected
+obligations is eligible; incompatible proposals do not select a winner.
+The trial neither specializes caller types nor replaces ordinary instance
+selection. This procedure does not default an
 otherwise unconstrained numeric result.
 After improvement, ordinary predicates are tested against the lexical
 givens; deferred predicates use the givens from their own arms.
