@@ -691,6 +691,9 @@
       (declare by-views ((FirstView :q :x) (SecondView :k :y) (FirstView :k :z)
                          => SameKey :q :k * :q * :z -> Tuple :x :y))
       (define (by-views w v _z) (match w ((KeysMatch) (fields v))))
+      (declare by-saved-views ((FirstView :q :x) (SecondView :k :y) (FirstView :k :z)
+                               => SameKey :q :k * :q * :z -> Tuple :x :y))
+      (define (by-saved-views w v _z) (let ((r (match w ((KeysMatch) (fields v))))) r))
       (declare by-crossed-views ((FirstView :q :x) (SecondView :k :y) (FirstView :k :z) (SecondView :q :w)
                                  => SameKey :q :k * :q * :z * :w -> Tuple :x :y))
       (define (by-crossed-views proof v _z _w) (match proof ((KeysMatch) (fields v))))
@@ -722,6 +725,7 @@
       (define-instance (FirstView GreenKey Integer)) (define-instance (SecondView GreenKey Integer))")
     (is (codegen-test-eval "(== (noinline (by-match KeysMatch Blue)) (Tuple 11 13))"))
     (is (codegen-test-eval "(== (noinline (by-views KeysMatch Blue (the Integer 0))) (Tuple 11 13))"))
+    (is (codegen-test-eval "(== (noinline (by-saved-views KeysMatch Blue (the Integer 0))) (Tuple 11 13))"))
     (is (codegen-test-eval "(== (noinline (by-crossed-views KeysMatch Green 0 0)) (Tuple 31 37))"))
     (is (codegen-test-eval "(== (noinline (by-reader Green)) (Tuple 31 37))"))))
 

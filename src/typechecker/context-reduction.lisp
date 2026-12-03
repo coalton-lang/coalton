@@ -319,12 +319,13 @@ Returns (VALUES deferred-preds retained-preds defaultable-preds)"
         :else
           :collect pred))
 
-(defun default-builder-context (env tvars preds subs)
+(defun default-builder-context (env tvars preds subs &key improve)
   "Default builder representations before checking ambiguity or numeric defaults.
 
 TVARS protects collection heads belonging to the surrounding environment or an
 explicit signature. Solve the chosen representations' functional dependencies
-and expose their element constraints for the caller's generalization policy."
+and expose their element constraints for the caller's generalization policy.
+IMPROVE, when supplied, solves the residual predicates in the caller's dictionary scope."
   (declare (type environment env)
            (type tyvar-list tvars)
            (type ty-predicate-list preds)
@@ -337,7 +338,9 @@ and expose their element constraints for the caller's generalization policy."
                 subs))
     ;; The collection determines its builder state; defaulting these variables
     ;; independently would report a spurious ambiguity in the builder state.
-    (setf subs (nth-value 1 (solve-fundeps env preds subs)))
+    (if improve
+        (multiple-value-setq (preds subs) (funcall improve preds subs))
+        (setf subs (nth-value 1 (solve-fundeps env preds subs))))
     (setf preds (expand-defaulted-builder-preds env (apply-substitution subs preds)))
     (values (reduce-context env preds nil) subs)))
 

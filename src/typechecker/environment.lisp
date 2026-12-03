@@ -2278,7 +2278,14 @@ predicate containing inference variables through such an instance."
       (let* ((instance (first winners))
              (subs (predicate-match (ty-class-instance-predicate instance) pred)))
         (when *instance-selection-hook*
-          (funcall *instance-selection-hook* pred instance))
+          ;; Revalidation needs the head, not the proof scope of the use
+          ;; that selected it. Those local witnesses must not enter a FASL.
+          (funcall *instance-selection-hook*
+                   (if (and (eq (type-of pred) 'ty-predicate) (null (ty-predicate-superclass-evidence pred)))
+                       pred
+                       (make-ty-predicate :class (ty-predicate-class pred) :types (ty-predicate-types pred)
+                                          :location (source:location pred)))
+                   instance))
         (return-from lookup-class-instance-in-list (values instance subs))))
     (unless no-error
       (error "No stable instance for predicate ~S; retain its class constraint" pred))))
@@ -3234,9 +3241,11 @@ that variable, so this falls back to the full instance list."
                                :second-pred (apply-substitution subs other))))))))
   subs)
 
-(defun scoped-fundep-substitutions (env preds givens subs watermark &key private-parameters fixed-variables)
+(defun scoped-fundep-substitutions (env preds givens subs watermark
+                                    &key private-parameters fixed-variables scope-watermark protected-inputs)
   "Improve fresh variables in PREDS without specializing the enclosing scope.
-A private instance parameter may name a dictionary's hidden field; a reflected type may not."
+A private instance parameter may name a dictionary's hidden field; a reflected type may not.
+The second value lists frozen operand variables opened only for hypothetical supplier matches."
   (unless preds (return-from scoped-fundep-substitutions nil))
   (let* ((wanted (if subs (apply-substitution subs preds) preds))
          (vars (type-variables wanted)))
@@ -3252,7 +3261,8 @@ A private instance parameter may name a dictionary's hidden field; a reflected t
            (local (remove-if (lambda (v)
                                (or (< (tyvar-id v) watermark) (tyvar-rigid-p v)
                                    (member v field-vars :test #'ty=) (member v outer :test #'ty=)
-                                   (member v fixed-variables :test #'ty=)))
+                                   (member v fixed-variables :test #'ty=)
+                                   (member v protected-inputs :test #'ty=)))
                              vars))
            ;; Protect inputs during solving, not by filtering a completed
            ;; substitution: a local improvement might rely on changing an input.
@@ -3264,9 +3274,25 @@ A private instance parameter may name a dictionary's hidden field; a reflected t
            (names (loop :for s :in freeze :collect (make-substitution :from (substitution-to s) :to (substitution-from s))))
            (equations (when (some #'pattern-given-p givens)
                         (pattern-given-equations env (apply-substitution freeze givens))))
+           ;; An input allocated inside the operand can still coincide with a
+           ;; supplier after the arm. It remains rigid for the actual FD solve.
+           (matchable
+             (when (and scope-watermark (or protected-inputs (< scope-watermark watermark)))
+               (let ((captured (type-variables
+                                (loop :for s :in subs :when (< (tyvar-id (substitution-from s)) scope-watermark)
+                                        :collect (substitution-to s)))))
+                 (loop :for s :in names :for v := (substitution-to s)
+                       :when (and (>= (tyvar-id v) scope-watermark)
+                                  (not (member v field-vars :test #'ty=))
+                                  (not (member v captured :test #'ty=))
+                                  (not (member v fixed-variables :test #'ty=)))
+                         :collect s))))
            (improved (nth-value 1 (solve-fundeps env (apply-substitution freeze wanted) nil
                                                 :available (apply-substitution freeze available)
                                                 :given-equations equations
+                                                :supplier-equations (if matchable
+                                                                        (compose-substitution-lists matchable equations)
+                                                                        equations)
                                                 :untouchables (mapcar #'substitution-to freeze))))
            (visible (unless private-parameters (union-tys vars (type-variables givens))))
            (hidden (unless private-parameters
@@ -3302,9 +3328,10 @@ A private instance parameter may name a dictionary's hidden field; a reflected t
                         (push (cons ty name) aliases)
                         name))
                      (t (map-monotype-components #'public ty)))))
-          (loop :for (v . ty) :in outputs :for out := (public ty)
-                :unless (or (ty= v out) (private-p out))
-                  :collect (make-substitution :from v :to out)))))))
+          (values (loop :for (v . ty) :in outputs :for out := (public ty)
+                        :unless (or (ty= v out) (private-p out))
+                          :collect (make-substitution :from v :to out))
+                  (mapcar #'substitution-to matchable)))))))
 
 (defun improve-instance-parameters (env parameters givens watermark)
   "Instantiate context-only variables of a selected dictionary without changing its head."
@@ -3362,24 +3389,26 @@ A private instance parameter may name a dictionary's hidden field; a reflected t
               :for common := (unless (ty= v ty) (if whole-p ty (shared ty (images v))))
               :when common :collect (make-substitution :from v :to common))))))
 
-(defun common-fallback-improvement (env goal suppliers available equations untouchables history)
+(defun common-fallback-improvement (env goal suppliers available equations supplier-equations untouchables history)
   "Try the static alternative in isolation. Keep only a refinement of GOAL valid for every possible supplier."
   (let* ((hook *instance-selection-hook*) (selections nil)
          (*instance-selection-hook* (and hook (lambda (p inst) (push (cons p inst) selections))))
          (trial (handler-case
                     (nth-value 1 (solve-fundeps env (list goal) nil :available available
-                                               :given-equations equations :untouchables untouchables
+                                               :given-equations equations :supplier-equations supplier-equations
+                                               :untouchables untouchables
                                                :fallback-trial (cons goal history)))
                   ;; Failure of this unselected path does not rule out a supplied dictionary.
                   ((or ambiguous-instance-error context-fundep-conflict fundep-nontermination) () nil)))
          (improved (and trial (apply-substitution trial goal))))
     (when (and improved (not (predicate-subsumes-p improved goal)))
-      (let ((common (shared-fallback-bindings goal improved trial suppliers equations)))
+      (let ((common (shared-fallback-bindings goal improved trial suppliers supplier-equations)))
         (when common
           (dolist (selection (nreverse selections)) (funcall hook (car selection) (cdr selection))))
         common))))
 
-(defun solve-fundeps (env preds subs &key given-expansions available given-equations untouchables fallback-trial)
+(defun solve-fundeps (env preds subs &key given-expansions available given-equations
+                                       (supplier-equations given-equations) untouchables fallback-trial)
   "First, this function creates and applies substitutions to preds based
 on functional dependencies that constrain them with respect to one
 another, and then this function creates and applies substitutions to
@@ -3391,6 +3420,7 @@ variables in dictionaries already in scope. AVAILABLE contains supplied
 dictionary fields with fixed variables: their FDs can improve a wanted
 output, including one introduced by reducing an instance prerequisite.
 GIVEN-EQUATIONS compare arguments under pattern evidence, not instance heads.
+SUPPLIER-EQUATIONS may additionally open protected variables for hypothetical matches only.
 UNTOUCHABLES are temporary skolems whose possible equality remains a constraint.
 FALLBACK-TRIAL is (GOAL . HISTORY) when probing a static alternative without nested probes.
 
@@ -3493,11 +3523,11 @@ without reaching a fixed point within +FUNDEP-MAX-DEPTH+ rounds."
                    (let ((goal (apply-substitution subs field)))
                      (when (some (lambda (p) (given-predicate= goal p given-equations)) available)
                        (return-from improve-field subs))
-                     (let ((suppliers (possible-suppliers goal available given-equations)))
+                     (let ((suppliers (possible-suppliers goal available supplier-equations)))
                        (unless suppliers (return-from improve-field (generate-fundep-subs% env goal subs)))
                        (let* ((trial (generate-fundep-subs% env goal nil))
                               (common (and trial (shared-fallback-bindings goal (apply-substitution trial goal)
-                                                                          trial suppliers given-equations))))
+                                                                          trial suppliers supplier-equations))))
                          (if common (compose-substitution-lists common subs) subs)))))
                  (substitute-preds (preds subs)
                    (loop :for pred :in preds
@@ -3552,8 +3582,9 @@ without reaching a fixed point within +FUNDEP-MAX-DEPTH+ rounds."
                          :for suppliers := (when (and available (not supplied)
                                                       (not (and fallback-trial (eq history (cdr fallback-trial))
                                                                 (eq class-name (ty-predicate-class (car fallback-trial)))))
-                                                      (some (complement #'tyvar-rigid-p) (type-variables applied-pred)))
-                                             (possible-suppliers applied-pred available given-equations))
+                                                      (or (not (eq supplier-equations given-equations))
+                                                          (some (complement #'tyvar-rigid-p) (type-variables applied-pred))))
+                                             (possible-suppliers applied-pred available supplier-equations))
                          :for index := (instance-index-for class-name)
                          :for instance-candidates := (indexed-instance-candidates-for-match
                                                       index
@@ -3628,10 +3659,10 @@ without reaching a fixed point within +FUNDEP-MAX-DEPTH+ rounds."
                        (destructuring-bind (original suppliers history) entry
                          (let ((goal (apply-substitution new-subs original)))
                            (unless (eq goal original)
-                             (setf suppliers (possible-suppliers goal available given-equations)))
+                             (setf suppliers (possible-suppliers goal available supplier-equations)))
                            (when suppliers
                              (let ((common (common-fallback-improvement env goal suppliers available given-equations
-                                                                       untouchables history)))
+                                                                        supplier-equations untouchables history)))
                                (when common (setf new-subs (compose-substitution-lists common new-subs)))))))))
                    (cond
                      ((equalp new-subs subs)

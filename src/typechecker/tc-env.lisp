@@ -19,6 +19,7 @@
    #:tc-env-add-definition              ; FUNCTION
    #:tc-env-bound-variables             ; FUNCTION
    #:tc-env-bindings-variables          ; FUNCTION
+   #:predicate-at-use                   ; FUNCTION
    #:tc-env-parser-env                  ; FUNCTION
    #:tc-env-extend-type-variable-scope  ; FUNCTION
    #:tc-env-shadow-definition           ; FUNCTION
@@ -124,6 +125,10 @@
               suggestions)))
     (nreverse suggestions)))
 
+(defgeneric predicate-at-use (pred location)
+  (:method ((pred tc:ty-predicate) location)
+    (tc:make-ty-predicate :class (tc:ty-predicate-class pred) :types (tc:ty-predicate-types pred) :location location)))
+
 (defun tc-env-lookup-value (env var)
   "Lookup the type of a variable named VAR in ENV."
   (declare (type tc-env env)
@@ -144,9 +149,7 @@
     (let ((qualified-type (tc:fresh-inst scheme)))
       (values (tc:qualified-ty-type qualified-type)
               (loop :for pred :in (tc:qualified-ty-predicates qualified-type)
-                    :collect (tc:make-ty-predicate :class (tc:ty-predicate-class pred)
-                                                   :types (tc:ty-predicate-types pred)
-                                                   :location (source:location var)))))))
+                    :collect (predicate-at-use pred (source:location var)))))))
 
 (defun tc-env-add-definition (env name scheme)
   "Add a type named NAME to ENV."

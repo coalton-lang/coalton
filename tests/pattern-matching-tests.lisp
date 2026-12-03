@@ -1015,9 +1015,32 @@
        "(define-instance (Pick (Wrap :k) String))
         (declare describe (Pick :i :v => Tag :i :k * :v -> coalton/types:TypeScheme))
         (define (describe _tag _v)
-          (match _tag ((AtWrap) (type-of (fn (x) (Tuple (view (Wrap x)) _v))))))")
-      (let ((got (codegen-test-eval "(describe (the (Tag (Wrap Integer) Integer) AtWrap) \"outer\")")))
-        (is (tc:ty-scheme= expected got) "A possible supplier has an unknown output; got ~A" got)))
+          (match _tag ((AtWrap) (type-of (fn (x) (Tuple (view (Wrap x)) _v))))))
+        (declare describe-outer (Pick :i :v => Tag :i :k * :v -> coalton/types:TypeScheme))
+        (define (describe-outer _tag _v)
+          (type-of (fn (x) (match _tag ((AtWrap) (Tuple (view (Wrap x)) _v))))))
+        (declare describe-local (Pick :i :v => Tag :i :k * :v -> coalton/types:TypeScheme))
+        (define (describe-local _tag _v)
+          (type-of (let ((f (fn (x) (match _tag ((AtWrap) (Tuple (view (Wrap x)) _v)))))) f)))")
+      (dolist (name '("describe" "describe-outer" "describe-local"))
+        (let ((got (codegen-test-eval (format nil "(~A (the (Tag (Wrap Integer) Integer) AtWrap) \"outer\")" name))))
+          (is (tc:ty-scheme= expected got) "A possible supplier has an unknown output in ~A; got ~A" name got)))
+      (multiple-value-bind (source fasl)
+          (compile-and-load-forms
+           (list `(in-package ,(package-name *package*))
+                 (read-from-string
+                  "(coalton-toplevel
+                     (declare applied (Pick :i :v => Tag :i :k * :k * :v -> coalton/types:TypeScheme))
+                     (define (applied _tag _k _v)
+                       (type-of (let ((f (fn (x) (match _tag ((AtWrap) (view (Wrap x)))))))
+                                  (Tuple _v (Tuple (f _k) (f True)))))))")))
+        (unwind-protect
+             (let ((got (codegen-test-eval "(applied (the (Tag (Wrap Integer) Integer) AtWrap) (the Integer 0) \"outer\")"))
+                   (expected (tc:parse-ty-scheme (parse-form "(Tuple :v (Tuple :v String))" #'parser:parse-qualified-type)
+                                                 entry:*global-environment*)))
+               (is (tc:ty-scheme= expected got) "Only the first application can use the supplied dictionary; got ~A" got))
+          (delete-file source)
+          (delete-file fasl))))
     (is (tc:ty-scheme= (codegen-test-eval "(type-of (fn (x) (view (Wrap x))))")
                        (codegen-test-eval "(type-of (fn (_) \"fallback\"))")))))
 
@@ -1036,7 +1059,9 @@
       (declare outside (Hidden :k => Tag :k * :k -> coalton/types:TypeScheme))
       (define (outside _tag _k) (match _tag ((I) (type-of (progn (render _k (fetch _k)) Unit)))))
       (declare inside (Hidden :k => Tag :k * :k -> coalton/types:TypeScheme))
-      (define (inside _tag _k) (type-of (match _tag ((I) (progn (render _k (fetch _k)) Unit)))))")
+      (define (inside _tag _k) (type-of (match _tag ((I) (progn (render _k (fetch _k)) Unit)))))
+      (declare local-text (Hidden :k => Tag :k * :k -> coalton/types:TypeScheme))
+      (define (local-text _tag _k) (match _tag ((I) (type-of (let ((text (render _k (fetch _k)))) text)))))")
     (signals tc:ambiguous-instance-error
       (tc:entail entry:*global-environment* nil
                  (tc:make-ty-predicate :class (intern "RENDER") :types (list tc:*integer-type* tc:*string-type*))))
@@ -1046,7 +1071,72 @@
       (define-instance (Hidden Integer))")
     (dolist (call '("(outside I (the Integer 1))" "(inside I (the Integer 1))"))
       (let ((got (codegen-test-eval call)))
-        (is (tc:ty-scheme= (tc:to-scheme tc:*unit-type*) got) "Reflected ~A as ~A" call got)))))
+        (is (tc:ty-scheme= (tc:to-scheme tc:*unit-type*) got) "Reflected ~A as ~A" call got)))
+    (is (tc:ty-scheme= (tc:to-scheme tc:*string-type*) (codegen-test-eval "(local-text I (the Integer 1))")))))
+
+(deftest local-bindings-use-supplied-superclass-fields ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-class (Fetch :k :v (:k -> :v)) (fetch (:k -> :v)))
+      (define-class (Render :k :v) (render (:k * :v -> String)))
+      (define-class ((Fetch :k :v) (Render :k :v) => Bundle :k))
+      (define-class (Choose :a :b))
+      (define-type (Tag :a) (declare I (Tag Integer)))
+      (define *text* \"initial\")
+      (overlap) (define-instance (Choose Integer Integer => Render Integer :v) (define (render _ _) \"fallback\"))")
+    (codegen-test-compile
+     "(overlap) (define-instance (Choose Integer :b))
+      (overlap) (define-instance (Choose :a Integer))")
+    (dolist (case '(("implicit" "(let ((text ~A)) text)")
+                    ("declared" "(let ((declare text String) (text ~A)) text)")
+                    ("dynamic" "(dynamic-bind ((*text* ~A)) *text*)")
+                    ("initial" "(rec again ((text ~A)) text)")))
+      (let ((body (format nil (second case) "(render k (fetch k))")))
+        (codegen-test-compile
+         (format nil "(declare reflect-~A (Bundle :k => Tag :k * :k -> coalton/types:TypeScheme))
+                      (define (reflect-~A tag k) (type-of (match tag ((I) ~A))))
+                      (declare run-~A (Bundle :k => Tag :k * :k -> String))
+                      (define (run-~A tag k) (match tag ((I) ~A)))"
+                 (first case) (first case) body (first case) (first case) body))))
+    (handler-case
+        (progn (codegen-test-inspect
+                "(declare missing (Fetch :k :v => Tag :k * :k -> String))
+                 (define (missing tag k) (match tag ((I) (let ((text (render k (fetch k)))) text))))")
+               (is nil "Accepted an initializer without a Render dictionary"))
+      (tc:tc-error (c)
+        (is (string= "Explicit type is missing inferred predicate" (source:message c)))
+        (is (search "Render Integer" (source:message (first (source:notes c)))))))
+    (codegen-test-compile
+     "(overlap) (define-instance (Render Integer String) (define (render _ v) v))
+      (define-instance (Fetch Integer String) (define (fetch _) \"private\"))
+      (define-instance (Bundle Integer))")
+    (dolist (name '("implicit" "declared" "dynamic" "initial"))
+      (is (tc:ty-scheme= (tc:to-scheme tc:*string-type*)
+                         (codegen-test-eval (format nil "(reflect-~A I (the Integer 1))" name))))
+      (is (equal "private" (codegen-test-eval (format nil "(noinline (run-~A I (the Integer 1)))" name)))))))
+
+(deftest a-reflected-arm-does-not-choose-a-lambda-input ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-class (Step :a :k (:a -> :k)) (need-step (:a * :k -> Unit)))
+      (define-class (ReadKey :k :v (:k -> :v)) (read-key (:k -> :v)))
+      (define-type (Tag :a) (declare IntTag (Tag Integer)) (declare OtherTag (Tag :a)))")
+    (let ((basis entry:*global-environment*)
+          (body "(match _tag ((IntTag) (progn (need-step _a k) (read-key k))) ((OtherTag) (read-key k)))"))
+      (codegen-test-compile
+       "(define-instance (Step Integer Integer) (define (need-step _ _) Unit))
+        (define-instance (ReadKey Integer String) (define (read-key _) \"unused\"))
+        (define-instance (ReadKey Boolean Integer) (define (read-key _) 99))")
+      (codegen-test-compile
+       (format nil "(declare applied (Step :a Integer => Tag :a * :a -> coalton/types:TypeScheme))
+                    (define (applied _tag _a) (type-of ((fn (k) ~A) True)))
+                    (declare unapplied (Step :a Integer => Tag :a * :a -> coalton/types:TypeScheme))
+                    (define (unapplied _tag _a) (type-of (fn (k) ~A)))" body body))
+      (dolist (case '(("applied" "(Step Integer Boolean => Integer)")
+                      ("unapplied" "((Step Integer :k) (ReadKey :k :v) => :k -> :v)")))
+        (let ((got (codegen-test-eval (format nil "(~A OtherTag (the Integer 1))" (first case))))
+              (expected (tc:parse-ty-scheme (parse-form (second case) #'parser:parse-qualified-type) basis)))
+          (is (tc:ty-scheme= expected got) "Reflected ~A as ~A, expected ~A" (first case) got expected))))))
 
 (deftest reflected-accessors-use-the-common-output-constructor ()
   (with-codegen-test-environment
