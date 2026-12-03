@@ -47,7 +47,7 @@
 
 \title{The type system of Coalton}
 \author{}
-\date{Source revision \texttt{062f094b277d}, based on \texttt{fd01c1db}}
+\date{Source revision \texttt{3a27a8fffb4b}, based on \texttt{fd01c1db}}
 \begin{document}
 \maketitle
 
@@ -1495,7 +1495,11 @@ request $A\,k\,x\,y$ under $E_G$. Binding inference need not have kept
 that literal spelling at any field. The checker and translator compare
 both sides under the equations of their respective givens; the translator
 prefers an exact path, otherwise projects a field of equal type from the
-original dictionary. Under the hypotheses of Lemma~\ref{lem:fd} each
+original dictionary. Nested patterns retain both the refined and incoming
+views, in that order. A repeated view of the same dictionary, including
+its superclass evidence, is kept only at its first position; two different
+dictionaries with the same predicate remain distinct.
+Under the hypotheses of Lemma~\ref{lem:fd} each
 FD comparison preserves every ground solution, hence representative
 choice does not affect ground equality. This does not assert uniqueness
 of dictionary values or completeness of inference. Retained result
@@ -1572,7 +1576,7 @@ success of expression typing.
 \src{unify-given}; \src{define.lisp}: \src{constrain-pattern-inputs},
 \src{open-constructor-pattern}, \src{infer-pattern-row}, \src{branch-body-equations},
 \src{project-branch-result}, \src{solve-branch-result-choices},
-\src{resolve-branch-result-predicates}, \src{discharge-hidden-obligations},
+\src{resolve-branch-result-predicates}, \src{solve-pattern-obligations},
 \src{check-pattern-scope}; \src{src/analysis/analysis.lisp}:
 \src{analyze-expression-patterns}, \src{analyze-translation-unit};
 \src{src/analysis/pattern-exhaustiveness.lisp}:
@@ -1650,6 +1654,14 @@ lexical givens and index equations, but with its own result choices and
 predicate obligations, not the enclosing callable's result hints. It
 resolves these choices before quantifying, and records residual predicates
 in the reflected scheme rather than requiring them of the caller.
+When a wanted predicate and a supplied dictionary (possibly a superclass
+field) agree on the determinants of an FD, reflection can improve fresh
+dependent types. The determinant need not contain a type variable: a
+given $K\,\Int\,\mathsf{String}$ with $\mathrm{FD}(K):1\to2$ fixes
+the fresh output of $K\,\Int\,b$ to $\mathsf{String}$. This step does
+not specialize enclosing variables or introduce an unnamed superclass
+witness into the scheme. Improvement alternates with field resolution;
+inside an indexed arm it uses the local types before projecting the result.
 After improvement, ordinary predicates are tested against the lexical
 givens; deferred predicates use the givens from their own arms.
 A skolem opened before reflection may occur free in the scheme.
@@ -1695,8 +1707,10 @@ below fixes the signature throughout a run.
 
 \sources \src{control-flow.lisp}: \src{resolve-control-flow};
 \src{define.lisp}: \src{infer-rec-node-type}, \src{infer-dynamic-binding-type},
-\src{reflect-expression-type-scheme}, \src{specialize-lisp-capture},
+\src{reflect-expression-type-scheme}, \src{solve-reflected-constraints},
+\src{specialize-lisp-capture},
 \src{infer-expression-type} methods for the named nodes;
+\src{environment.lisp}: \src{match-given-fundeps};
 \src{specialize.lisp}: \src{process-specialize}; \src{lisp-type.lisp}:
 \src{lisp-type}; \src{define-type.lisp}: \src{validate-gadt-redefinitions};
 \src{src/codegen/effects.lisp}: \src{simplify-for-effect}, \src{clonable-body-p}.
