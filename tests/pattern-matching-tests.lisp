@@ -712,22 +712,55 @@
       (define-class (Bridge :m :v (:m -> :v)))
       (define-class (Via :w :v (:w -> :v)) (get-via (:w * :k -> Tuple :k :v)))
       (define-instance ((Delayed :k :m) (Child :m :v) => Via (Wrap :k) :v)
-        (define (get-via _ _) (error \"evaluated operand\")))")
+        (define (get-via _ _) (error \"evaluated operand\")))
+      (define-class (Direct :w :v (:w -> :v)) (get-direct (:w * :k -> Tuple :k :v)))
+      (define-instance ((Base :m :v) (Delayed :k :m) => Direct (Wrap :k) :v)
+        (define (get-direct _ _) (error \"evaluated operand\")))")
     (codegen-test-compile
      "(define-instance (Step :k :m => Delayed :k :m))
       (define-instance (Bridge :m :v => Base :m :v))
       (define-instance (Bridge :m :v => Child :m :v))
       (declare from-child ((Step :k Integer) (Child Integer String) => :k -> coalton/types:TypeScheme))
       (define (from-child _k) (type-of (get-via (Wrap _k) _k)))
+      (declare from-direct ((Step :k Integer) (Base Integer String) => :k -> coalton/types:TypeScheme))
+      (define (from-direct _k) (type-of (get-direct (Wrap _k) _k)))
       (declare from-base ((Step :k Integer) (Base Integer String) => :k -> coalton/types:TypeScheme))
       (define (from-base _k) (type-of (get-via (Wrap _k) _k)))")
     (let ((basis entry:*global-environment*))
       (codegen-test-compile "(define-instance (Step String Integer)) (define-instance (Bridge Integer String))")
       (dolist (case '(("from-child" "(Tuple :k String)")
+                      ("from-direct" "(Tuple :k String)")
                       ("from-base" "(Via (Wrap :k) String => Tuple :k String)")))
         (let ((got (codegen-test-eval (format nil "(~A \"key\")" (first case))))
               (expected (tc:parse-ty-scheme (parse-form (second case) #'parser:parse-qualified-type) basis)))
           (is (tc:ty-scheme= expected got) "Reflected ~A as ~A, expected ~A" (first case) got expected))))))
+
+(deftest initial-prerequisites-use-late-fd-evidence ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-type (Wrap :k) (Wrap :k))
+      (define-class (Step :k :m (:k -> :m)) (step-key (:k -> :m)))
+      (define-class (Delayed :k :m (:k -> :m)) (delayed-key (:k -> :m)))
+      (define-class (Base :m :v (:m -> :v)))
+      (define-class (Base :m :v => Child :m :v) (describe-key (:m -> String)))
+      (define-class (Bridge :m :v (:m -> :v)) (bridge-text (:m -> String)))
+      (define-class (Run :w) (run (:w -> String)))
+      (define-instance ((Delayed :k :m) (Child :m :v) => Run (Wrap :k))
+        (define (run (Wrap k)) (describe-key (delayed-key k))))")
+    (codegen-test-compile
+     "(define-instance (Step :k :m => Delayed :k :m) (define (delayed-key k) (step-key k)))
+      (define-instance (Bridge :m :v => Base :m :v))
+      (define-instance (Bridge :m :v => Child :m :v) (define (describe-key m) (bridge-text m)))
+      (declare call-with-child ((Step :k Integer) (Child Integer String) => :k -> String))
+      (define (call-with-child k) (run (Wrap k)))")
+    (signals tc:tc-error
+      (codegen-test-inspect
+       "(declare missing-child ((Step :k Integer) (Base Integer String) => :k -> String))
+        (define (missing-child k) (run (Wrap k)))"))
+    (codegen-test-compile
+     "(define-instance (Step Boolean Integer) (define (step-key x) (if x 17 42)))
+      (define-instance (Bridge Integer String) (define (bridge-text n) (if (== n 42) \"right\" \"wrong\")))")
+    (is (equal "right" (codegen-test-eval "(noinline (call-with-child False))")))))
 
 (deftest reflected-result-choices-share-obligations ()
   (with-codegen-test-environment
@@ -776,6 +809,60 @@
         (destructuring-bind (name given order) probe
           (let ((got (codegen-test-eval (format nil "(~A (the (Tag Integer Boolean) TBool))" name))))
             (is (tc:ty-scheme= expected got) "With ~A, reflected ~{~A~^ ~} as ~A, expected ~A" given order got expected)))))))
+
+(deftest joint-result-choices-protect-caller-types ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-type (Tag :k :a)
+        (declare TSame (Tag :x :x)) (declare TStr (Tag :k String)) (declare TBool (Tag :k Boolean)))
+      (define-class (Two :x :y) (mk-two (Unit -> Tuple :x :y)))
+      (define-instance (Two (Tuple :z (Optional String)) (Optional :z))
+        (define (mk-two _) (error \"evaluated operand\")))")
+    (let ((expected (tc:parse-ty-scheme
+                     (parse-form "(Tuple (Tag :k :a) (Tuple (Tuple :k (Optional String)) (Optional :a)))"
+                                 #'parser:parse-qualified-type)
+                     entry:*global-environment*)))
+      (alexandria:map-permutations
+       (lambda (order)
+         (let ((name (symbol-name (gensym "REPEATED"))))
+           (codegen-test-compile
+            (format nil "(declare ~A (Tag :k :a * :k -> coalton/types:TypeScheme))
+                         (define (~A _tag _k) (type-of (Tuple _tag (match _tag ~{~A~^ ~}))))" name name order))
+           (let ((got (codegen-test-eval (format nil "(~A TBool (the Integer 0))" name))))
+             (is (tc:ty-scheme= expected got) "Reflected ~{~A~^ ~} as ~A, expected ~A" order got expected))))
+       '("((TSame) (mk-two Unit))" "((TStr) (Tuple (Tuple _k (Some \"a\")) None))"
+         "((TBool) (Tuple (Tuple _k None) (Some True)))")))))
+
+(deftest reflection-shares-private-field-outputs ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-class (Keyed :k :v (:k -> :v)) (key-value (:k -> :v)))
+      (define-class (Keyed :k :v => Hidden :k))
+      (define-type (Wrap :k) (Wrap :k))
+      (define-class (Lifted :k :v (:k -> :v)) (lift-it (:k -> :v)))
+      (define-instance (Keyed :k :v => Lifted (Wrap :k) (Optional :v))
+        (define (lift-it (Wrap k)) (Some (key-value k))))")
+    (let ((pairs nil))
+      (dolist (body '("(Tuple (key-value _k) (key-value _k))"
+                      "(Tuple (key-value _k) (lift-it (Wrap _k)))"
+                      "(Tuple (lift-it (Wrap _k)) (key-value _k))"
+                      "(Tuple (lift-it (Wrap _k)) (lift-it (Wrap _k)))"))
+        (let ((names (loop :for context :in '("" "Hidden :k =>")
+                           :for name := (symbol-name (gensym "FIELD"))
+                           :do (codegen-test-compile
+                                (format nil "(declare ~A (~A :k -> coalton/types:TypeScheme))
+                                             (define (~A _k) (type-of ~A))" name context name body))
+                           :collect name)))
+          (push (cons body names) pairs)))
+      (codegen-test-compile
+       "(define-instance (Keyed Boolean String) (define (key-value _) \"text\"))
+        (define-instance (Hidden Boolean))")
+      (dolist (pair pairs)
+        (destructuring-bind (body plain hidden) pair
+          (let ((expected (codegen-test-eval (format nil "(~A True)" plain)))
+                (got (codegen-test-eval (format nil "(~A True)" hidden))))
+            (is (= 2 (length (tc:ty-scheme-kinds expected))))
+            (is (tc:ty-scheme= expected got) "Reflected ~A with a hidden field as ~A, expected ~A" body got expected)))))))
 
 (deftest reflection-names-proved-private-fields ()
   (with-codegen-test-environment

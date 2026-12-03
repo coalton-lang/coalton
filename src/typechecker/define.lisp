@@ -2665,15 +2665,20 @@ several ways, keep the choice monomorphic until its uses are known."
                                                            :test #'tc:ty=))
                                            obligations))
                    (head-class (tc:ty-predicate-class goal))
-                   ;; Givens name actual dictionaries in this arm. Only an
-                   ;; instance declaration introduces fresh variables per use.
-                   (heads (append (loop :for g :in givens :append (tc:superclass-closure env g))
+                   (lexical (loop :for g :in givens :append (tc:superclass-closure env g)))
+                   ;; In this trial only the result choices and fresh instance variables may move.
+                   (freeze (skolem-renamings
+                            (remove-if #'tc:tyvar-rigid-p
+                                       (set-difference (tc:type-variables (cons goal lexical)) involved :test #'tc:ty=))))
+                   (hint-goal (tc:apply-substitution freeze goal))
+                   (hint-evidence (if freeze (tc:compose-substitution-lists freeze evidence) evidence))
+                   (heads (append (tc:apply-substitution freeze lexical)
                                   (loop :for inst :in (tc:lookup-class-instances env head-class :no-error t)
                                         :collect (tc:fresh-pred (tc:ty-class-instance-predicate inst)))))
                    (proposal nil))
               (dolist (head heads)
                 (when (eq head-class (tc:ty-predicate-class head))
-                  (let* ((hint (result-spelling-hint shared goal head evidence))
+                  (let* ((hint (result-spelling-hint shared hint-goal head hint-evidence))
                          (trial (and hint (tc:compose-substitution-lists hint subs))))
                     (when (and trial (notany (lambda (other) (unproved-branch-predicate other trial env)) related))
                       (cond ((null proposal) (setf proposal hint))

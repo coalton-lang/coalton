@@ -3275,15 +3275,28 @@ A private instance parameter may name a dictionary's hidden field; a reflected t
           (when (and (tyvar-p rep) (not (tyvar-rigid-p rep)) (not (member rep vars :test #'ty=))
                      (not (find rep names :key #'substitution-from :test #'ty=)))
             (push (make-substitution :from rep :to v) names))))
-      ;; A hidden representative can have a public name, even inside a
-      ;; compound output. Prefer that name to either leaking or discarding it.
-      (labels ((public (ty)
-                 (or (cdr (assoc ty aliases :test #'ty=)) (map-monotype-components #'public ty))))
-        (loop :for v :in local :for ty := (apply-substitution names (apply-substitution improved v))
-              :when (and aliases (intersection hidden (type-variables ty) :test #'ty=))
-                :do (setf ty (public ty))
-              :unless (or (ty= v ty) (and hidden (intersection hidden (type-variables ty) :test #'ty=)))
-                :collect (make-substitution :from v :to ty))))))
+      (let ((outputs (loop :for v :in local :collect (cons v (apply-substitution names (apply-substitution improved v))))))
+        (labels ((private-p (ty) (and hidden (intersection hidden (type-variables ty) :test #'ty=)))
+                 (name-for (witness)
+                   (or (loop :for (v . ty) :in outputs
+                             :when (and (ty= ty witness)
+                                        (or (not (tyvar-allow-result-p v)) (tyvar-allow-result-p witness)))
+                               :return v)
+                       (fresh-type-renamer witness)))
+                 (public (ty)
+                   (cond
+                     ((not (private-p ty)) ty)
+                     ((cdr (assoc ty aliases :test #'ty=)))
+                     ((tyvar-p ty)
+                      ;; Keep one public parameter for this witness in the wanted
+                      ;; predicates and results. It may occur only inside a constructor.
+                      (let ((name (name-for ty)))
+                        (push (cons ty name) aliases)
+                        name))
+                     (t (map-monotype-components #'public ty)))))
+          (loop :for (v . ty) :in outputs :for out := (public ty)
+                :unless (or (ty= v out) (private-p out))
+                  :collect (make-substitution :from v :to out)))))))
 
 (defun improve-instance-parameters (env parameters givens watermark)
   "Instantiate context-only variables of a selected dictionary without changing its head."
@@ -3361,14 +3374,18 @@ without reaching a fixed point within +FUNDEP-MAX-DEPTH+ rounds."
                   (instance-improvementp preds))
         (return-from solve-fundeps (values preds subs)))
 
-      (setf preds (with-superclasses preds subs given-expansions))
-
       ;; This block is meant to simplify PREDS if instances exist in the
       ;; environment which constrain them by functional dependencies or by
       ;; repeated variables in an instance head.
       ;; Each generated goal carries its instance path and the superclass
       ;; fields to compare at the next round of improvement.
       (let ((origins (make-hash-table :test #'eq)))
+        (cond
+          (available
+           (dolist (pred preds)
+             (let ((fields (rest (with-superclasses (list pred) subs given-expansions))))
+               (when fields (setf (gethash pred origins) (cons nil fields))))))
+          (t (setf preds (with-superclasses preds subs given-expansions))))
         (labels ((check-scoped-outputs (subs left right)
                    (loop :for l :in left :for r :in right
                          :do (multiple-value-bind (next ok) (try-unify subs l r)
@@ -3394,6 +3411,8 @@ without reaching a fixed point within +FUNDEP-MAX-DEPTH+ rounds."
                 :with preds-generated := nil
                 :with passive-fields := nil
                 :with revisit-fields-p := nil
+                :with retired-goals := nil
+                :with last-given-subs := subs
                 ;; The caller's predicates under SUBS at the start of each of
                 ;; the last two quarters of the rounds, most recent first.
                 :with snapshots := nil
@@ -3414,6 +3433,13 @@ without reaching a fixed point within +FUNDEP-MAX-DEPTH+ rounds."
                      (when (and passive-fields (not revisit-fields-p))
                        (setf new-subs (relate facts new-subs passive-fields)))
                      (when available
+                       ;; A reduced goal is no longer an instance request. Its FD may still
+                       ;; match a supplied dictionary after a sibling determines its key.
+                       (when (and retired-goals (not (eq last-given-subs subs)))
+                         (setf retired-goals (remove-duplicates (apply-substitution subs retired-goals)
+                                                                :test #'type-predicate= :from-end t)
+                               facts (append facts retired-goals)))
+                       (setf last-given-subs subs)
                        (setf new-subs (improve-predicate-fundeps env facts new-subs :against available
                                                                 :equations given-equations :unify-outputs #'match-outputs))))
                    (setf preds (substitute-preds preds new-subs))
@@ -3464,22 +3490,26 @@ without reaching a fixed point within +FUNDEP-MAX-DEPTH+ rounds."
                          ;; fix a determinant later. These facts are not dictionary requests.
                          :when fields
                            :do (setf (gethash pred origins) (list history))
-                               (unless supplied
-                                 (dolist (field fields)
-                                   (when (ty-class-fundeps (class-for (ty-predicate-class field)))
-                                     (let ((p (apply-substitution subs field)))
-                                       (unless (member p passive-fields :test #'type-predicate=)
-                                         (push p passive-fields)
-                                         (push p table-fields)))))
-                                 ;; Only a stuck dictionary needs independent searches for its fields.
-                                 (unless (and instance (not blocked-p))
-                                   (dolist (field fields)
-                                     (setf (gethash field origins) (list history))
-                                     (push field preds))
-                                   (setf preds-generated t)))
+                               (cond
+                                 ((and instance (not blocked-p))
+                                  (dolist (field fields)
+                                    (when (ty-class-fundeps (class-for (ty-predicate-class field)))
+                                      (let ((p (apply-substitution subs field)))
+                                        (unless (member p passive-fields :test #'type-predicate=)
+                                          (push p passive-fields)
+                                          (push p table-fields))))))
+                                 ((not supplied)
+                                  (dolist (field fields)
+                                    (setf (gethash field origins) (list history))
+                                    (push field preds))
+                                  (setf preds-generated t)))
 
                          :when (and instance (not blocked-p))
                            :do (let ((next-history (acons instance applied-pred history)))
+                                 (when (and available (ty-class-fundeps class)
+                                            (find class-name available :key #'ty-predicate-class)
+                                            (not (static-predicate-p applied-pred)))
+                                   (pushnew applied-pred retired-goals :test #'type-predicate=))
                                  (dolist (parameter (instantiate-instance-context instance applied-pred))
                                    (let ((child (make-ty-predicate :class (ty-predicate-class parameter)
                                                                    :types (ty-predicate-types parameter)
