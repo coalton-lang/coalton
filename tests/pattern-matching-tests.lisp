@@ -952,6 +952,71 @@
             (expected (codegen-test-eval (second case))))
         (is (tc:ty-scheme= expected got) "Reflected ~A as ~A, expected ~A" (first case) got expected)))))
 
+(deftest reflected-keyword-default-keeps-its-parameter-constraint ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-class (Dec :k :v (:k -> :v)) (read-v (:k -> :v)) (agrees (:k * :v -> Boolean)))
+      (define-class (Dec :k :v => Hidden :k))
+      (define-type (Tag :i) (declare I (Tag Integer)))
+      (declare describe-key (Hidden :k => :k -> coalton/types:TypeScheme))
+      (define (describe-key _k) (type-of (fn ((I) &key (x (read-v _k))) (agrees _k x))))
+      (declare describe-body (Hidden :k => :k -> coalton/types:TypeScheme))
+      (define (describe-body _k) (type-of (fn (t &key (x (read-v _k))) (match t ((I) (agrees _k x))))))")
+    (codegen-test-compile
+     "(define-instance (Dec Boolean String)
+        (define (read-v _) (error \"evaluated default\")) (define (agrees _ _) False))
+      (define-instance (Hidden Boolean))")
+    (let* ((expected (codegen-test-eval "(describe-body True)"))
+           (got (codegen-test-eval "(describe-key True)"))
+           (qual (tc:fresh-inst expected))
+           (keyword (first (tc:function-ty-keyword-input-types (tc:qualified-ty-type qual))))
+           (pred (first (tc:qualified-ty-predicates qual))))
+      (is (eq (intern "DEC") (tc:ty-predicate-class pred)))
+      (is (tc:ty= (tc:keyword-ty-entry-type keyword) (second (tc:ty-predicate-types pred))))
+      (is (tc:ty-scheme= expected got) "Reflected keyword default as ~A, expected ~A" got expected))))
+
+(deftest reflected-accessors-use-the-common-output-constructor ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-struct (Box :a) (amount Integer) (payload :a))
+      (define-type (Wrap :k) (Wrap :k))
+      (define-type (Tag :i :k) (declare AtWrap (Tag (Wrap :k) :k)))
+      (define-class (Pick :k :v (:k -> :v)))
+      (define-class (Fetch :k :v (:k -> :v)) (fetch (:k -> :v)))
+      (define-instance (Pick :k :v => Fetch (Wrap :k) :v) (define (fetch _) (error \"unevaluated\")))")
+    (let ((expected (tc:parse-ty-scheme
+                     (parse-form "(Fetch (Wrap (Wrap :k)) (Box :a) => :k -> Tuple Integer :a)"
+                                 #'parser:parse-qualified-type)
+                     entry:*global-environment*)))
+      (codegen-test-compile
+       "(define-instance (Pick (Wrap :k) (Box Boolean)))
+        (declare describe (Pick :i (Box :a) => Tag :i :k * :a -> coalton/types:TypeScheme))
+        (define (describe _tag _a)
+          (match _tag ((AtWrap) (type-of (fn (x) (let b = (fetch (Wrap (Wrap x))))
+                                                 (Tuple (.amount b) (.payload b)))))))")
+      (let ((got (codegen-test-eval "(describe (the (Tag (Wrap Integer) Integer) AtWrap) False)")))
+        (is (tc:ty-scheme= expected got) "Reflected the two fields as ~A, expected ~A" got expected)))))
+
+(deftest missing-pattern-prerequisite-reports-the-constrained-use ()
+  (with-codegen-test-environment
+    (codegen-test-inspect
+     "(define-class (Convert :a :b (:a -> :b)) (convert-value (:a -> :b)))
+      (define-class (Conv :a :e :b (:a -> :b)) (conv (:a * :e -> :b)))
+      (define-instance (Convert :a :b => Conv :a :e :b) (define (conv a _) (convert-value a)))
+      (define-type Box (declare MkBox (:e -> Box)))")
+    (handler-case
+        (progn
+          (codegen-test-inspect
+           "(declare f (Box -> Integer))
+            (define (f bx) (match bx ((MkBox e) (conv (the Integer 1) e))))")
+          (is nil "Accepted an unavailable Convert dictionary"))
+      (tc:tc-error (c)
+        (let* ((note (first (source:notes c))) (location (source:location note)))
+          (is (string= "Unknown instance" (source:message c)))
+          (is (search "Convert Integer Integer" (source:message note)))
+          (is (search "conv" (source:extract-source-text (source:location-source location)
+                                                         (source:location-span location)))))))))
+
 (deftest reflection-names-proved-private-fields ()
   (with-codegen-test-environment
     (codegen-test-compile

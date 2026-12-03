@@ -3321,6 +3321,47 @@ A private instance parameter may name a dictionary's hidden field; a reflected t
                         (handler-case (list (cons given (predicate-match pattern given)))
                           (predicate-unification-error () nil)))))))
 
+(defun shared-fallback-bindings (goal improved trial suppliers equations)
+  "Keep the part of TRIAL's refinement shared by the supplied alternatives, without choosing one."
+  (let ((vars (type-variables goal)) (holes nil))
+    (labels ((local (ty) (if equations (apply-substitution equations ty) ty))
+             (images (ty)
+               (let ((ty (local ty)))
+                 (loop :for (nil . match) :in suppliers :collect (apply-substitution match ty))))
+             (hole (ty others)
+               ;; Equal disagreements share a name, including an existing wanted
+               ;; variable if it already denotes this tuple of alternatives.
+               (let ((cases (cons ty others)))
+                 (or (cdr (assoc cases holes :test (lambda (xs ys) (every #'ty= xs ys))))
+                     (let ((name (or (find-if (lambda (v)
+                                                (and (not (tyvar-allow-result-p v))
+                                                     (ty= ty (apply-substitution trial v))
+                                                     (every #'ty= others (images v))))
+                                              vars)
+                                     (make-variable :kind (kind-of ty)))))
+                       (when (every (lambda (other) (match-list-p (list other) (list name))) cases)
+                         (push (cons cases name) holes)
+                         name)))))
+             (shared (ty others)
+               (cond
+                 ((and (tapp-p ty) (every #'tapp-p others))
+                  (let ((head (shared (tapp-from ty) (mapcar #'tapp-from others))))
+                    (when head
+                      (let* ((arg (tapp-to ty)) (args (mapcar #'tapp-to others))
+                             (common (or (shared arg args) (hole arg args))))
+                        (cond
+                          ((and (eq head (tapp-from ty)) (eq common arg)) ty)
+                          (common (make-tapp :from head :to common)))))))
+                 ((every #'ty= others (images ty)) ty))))
+      (let* ((pattern (local improved))
+             (whole-p (every (lambda (entry)
+                               (handler-case (progn (predicate-match pattern (car entry)) t)
+                                 (predicate-unification-error () nil)))
+                             suppliers)))
+        (loop :for v :in vars :for ty := (apply-substitution trial v)
+              :for common := (unless (ty= v ty) (if whole-p ty (shared ty (images v))))
+              :when common :collect (make-substitution :from v :to common))))))
+
 (defun common-fallback-improvement (env goal suppliers available equations untouchables history)
   "Try the static alternative in isolation. Keep only a refinement of GOAL valid for every possible supplier."
   (let* ((hook *instance-selection-hook*) (selections nil)
@@ -3329,28 +3370,14 @@ A private instance parameter may name a dictionary's hidden field; a reflected t
                     (nth-value 1 (solve-fundeps env (list goal) nil :available available
                                                :given-equations equations :untouchables untouchables
                                                :fallback-trial (cons goal history)))
-                  ;; A contradictory or nonterminating fallback does not rule out a supplied dictionary.
-                  (context-fundep-conflict () nil)
-                  (fundep-nontermination () nil)))
+                  ;; Failure of this unselected path does not rule out a supplied dictionary.
+                  ((or ambiguous-instance-error context-fundep-conflict fundep-nontermination) () nil)))
          (improved (and trial (apply-substitution trial goal))))
     (when (and improved (not (predicate-subsumes-p improved goal)))
-      (flet ((local (ty) (if equations (apply-substitution equations ty) ty)))
-        (let* ((pattern (local improved))
-               (all (every (lambda (entry)
-                             (handler-case (progn (predicate-match pattern (car entry)) t)
-                               (predicate-unification-error () nil)))
-                           suppliers))
-               (common
-                 (loop :for v :in (type-variables goal) :for ty := (apply-substitution trial v)
-                       :when (and (not (ty= v ty))
-                                  (or all (every (lambda (entry)
-                                                   (ty= (apply-substitution (cdr entry) (local v))
-                                                        (apply-substitution (cdr entry) (local ty))))
-                                                 suppliers)))
-                         :collect (make-substitution :from v :to ty))))
-          (when common
-            (dolist (selection (nreverse selections)) (funcall hook (car selection) (cdr selection))))
-          common)))))
+      (let ((common (shared-fallback-bindings goal improved trial suppliers equations)))
+        (when common
+          (dolist (selection (nreverse selections)) (funcall hook (car selection) (cdr selection))))
+        common))))
 
 (defun solve-fundeps (env preds subs &key given-expansions available given-equations untouchables fallback-trial)
   "First, this function creates and applies substitutions to preds based

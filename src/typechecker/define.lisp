@@ -2313,7 +2313,12 @@ Returns (VALUES PREDS ACCESSORS SUBS)."
                      (t
                       (multiple-value-bind (context foundp) (tc:by-inst global pred)
                         (if foundp
-                            (mapcan (lambda (p) (discharge p (cons pred path))) context)
+                            (loop :for p :in context
+                                  :for wanted := (if (source:location p) p
+                                                     (tc:make-ty-predicate :class (tc:ty-predicate-class p)
+                                                                           :types (tc:ty-predicate-types p)
+                                                                           :location (source:location pred)))
+                                  :append (discharge wanted (cons pred path)))
                             (list pred)))))))
           (values (mapcan (lambda (p) (discharge p nil)) (tc:apply-substitution subs preds))
                   (tc:apply-substitution subs accessors)
@@ -3764,11 +3769,6 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
                 (let* ((body-ty (tc:apply-substitution local-subs body-ty))
                        (typed-body (merge-keyword-prefix-nodes-into-body (nreverse keyword-prefix-nodes)
                                                                         body-node))
-                       (preds (outward-pattern-predicates
-                               (in-body preds)
-                               outer-givens *enclosing-predicates* local-subs (tc-env-env env)
-                               (and abstraction-gadt-p watermark) body-ty accessors))
-                       (accessors (in-body accessors))
                        (keywords
                          (loop :for entry :in (nreverse keyword-entry-types)
                                :collect (or (and abstraction-gadt-p
@@ -3781,6 +3781,10 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
                             :output-types (if (and abstraction-gadt-p expected-function-type)
                                               (tc:function-ty-output-types expected-function-type)
                                               (inferred-node-output-types body-ty typed-body))))
+                       (preds (outward-pattern-predicates
+                               (in-body preds) outer-givens *enclosing-predicates* local-subs (tc-env-env env)
+                               (and abstraction-gadt-p watermark) ty accessors))
+                       (accessors (in-body accessors))
                        (outward-subs
                          (if abstraction-gadt-p
                              (merge-branch-equations

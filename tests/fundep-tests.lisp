@@ -792,6 +792,55 @@ must be distinguished even though the predicate-only variables are ambiguous."
       (is (tc:ty= b (tc:apply-substitution subs b)))
       (is (tc:ty= fixed (tc:apply-substitution subs fixed))))))
 
+(deftest a-possible-supplier-is-not-an-ambiguous-instance ()
+  (with-codegen-test-environment
+    (codegen-test-inspect
+     "(define-class (Choose :a :b))
+      (define-class (Fetch :k :v (:k -> :v)))
+      (define-instance (Choose Integer Integer => Fetch :k String))")
+    (codegen-test-inspect
+     "(overlap) (define-instance (Choose :a Integer))
+      (overlap) (define-instance (Choose Integer :b))")
+    (let* ((env entry:*global-environment*)
+           (key (tc:make-variable)) (v (tc:make-variable))
+           (goal (tc:make-ty-predicate :class (intern "FETCH") :types (list key v)))
+           (given (tc:make-ty-predicate :class (intern "FETCH") :types (list tc:*integer-type* tc:*string-type*)))
+           (selections nil)
+           (tc:*instance-selection-hook* (lambda (p i) (push (cons p i) selections)))
+           (subs (nth-value 1 (tc:solve-fundeps env (list goal) nil :available (list given)))))
+      (is (tc:ty= key (tc:apply-substitution subs key)))
+      (is (tc:ty= v (tc:apply-substitution subs v)))
+      (is (null selections))
+      (signals tc:ambiguous-instance-error
+        (tc:solve-fundeps env (list (tc:make-ty-predicate :class (intern "FETCH")
+                                                          :types (list tc:*boolean-type* v)))
+                          nil :available (list given))))))
+
+(deftest possible-suppliers-preserve-a-common-type-constructor ()
+  (with-codegen-test-environment
+    (codegen-test-inspect
+     "(define-struct (ProbeBox :a) (amount Integer))
+      (define-class (Fetch :k :v :a (:k -> :v :a)))
+      (define-instance (Fetch :k (ProbeBox Boolean) Boolean))")
+    (let* ((env entry:*global-environment*)
+           (box (tc:type-entry-type (tc:lookup-type env (intern "PROBEBOX"))))
+           (fixed (tc:make-variable)) (watermark tc:*next-variable-id*)
+           (key (tc:make-variable)) (v (tc:make-variable)) (a (tc:make-variable))
+           (goal (tc:make-ty-predicate :class (intern "FETCH") :types (list key v a)))
+           (given (tc:make-ty-predicate :class (intern "FETCH")
+                                        :types (list tc:*integer-type* (tc:apply-type-argument box fixed) fixed)))
+           (other (tc:make-ty-predicate :class (intern "FETCH")
+                                        :types (list tc:*char-type* tc:*string-type* tc:*boolean-type*)))
+           (subs (tc:scoped-fundep-substitutions env (list goal) (list given) nil watermark))
+           (result (tc:apply-substitution subs v)))
+      (is (tc:ty= key (tc:apply-substitution subs key)))
+      (is (tc:ty= fixed (tc:apply-substitution subs fixed)))
+      (is (tc:ty= a (tc:apply-substitution subs a)))
+      (is (tc:ty= (tc:apply-type-argument box a) result) "Lost the shared box or its argument: ~A" result)
+      (dolist (givens (list (list given other) (list other given)))
+        (let ((subs (tc:scoped-fundep-substitutions env (list goal) givens nil watermark)))
+          (is (tc:ty= v (tc:apply-substitution subs v)) "Not every supplier returns a box"))))))
+
 (deftest inherited-improvement-follows-a-selected-dictionary-once ()
   (with-codegen-test-environment
     (codegen-test-inspect
