@@ -47,7 +47,7 @@
 
 \title{The type system of Coalton}
 \author{}
-\date{Source revision \texttt{3a27a8fffb4b}, based on \texttt{fd01c1db}}
+\date{Source revision \texttt{2c7cecee531e}, based on \texttt{fd01c1db}}
 \begin{document}
 \maketitle
 
@@ -493,13 +493,19 @@ selected instance's stored interface. The rules behind \src{entail} and
 \]
 The head match gives $M$. A variable shared by two inputs but absent
 from $h$ is fresh \emph{once per call}, not once per input.
-\src{by-inst} takes $\theta=M$; \src{resolve-static-dict} also solves
-FDs on $M\bar q$, obtaining $F$, and uses $\theta=F\circ M$.
+\src{by-inst} returns $M\bar q$. Both entailment and static dictionary
+construction improve those parameters with the same scoped FD solver.
+It may use a supplied superclass field, including its private witness, to
+determine an instance-local variable. With improvement $F$ the recursive
+requests use $\theta=F\circ M$; $F$ cannot specialize the matched head.
 The typing argument requires $\theta h=p$; an undetermined prerequisite
 variable is not a free choice of dictionary. When $n=0$, $i(\bar d)$
 denotes the dictionary value $i$, not a nullary call. Translation tries
 supplied dictionaries and their fields before static instances or
-registered synthesis. For example, when no ordinary instance is selected
+registered synthesis. Even for a globally known dictionary, a superclass
+field whose type mentions a witness absent from the head remains a
+projection of that dictionary, not a new static instance request.
+For example, when no ordinary instance is selected
 it can synthesize a prerequisite-free $\mathsf{RuntimeRepr}$ dictionary
 for a function type.
 
@@ -744,7 +750,11 @@ given expansions when supplied). \src{solve-fundeps} iterates:
 \begin{enumerate}
 \item Compare predicates of the same class: for each FD with already
       \emph{equal} determinant vectors, unify its dependent vectors,
-      signalling a conflict on failure.
+      signalling a conflict on failure. In scoped improvement, a comparison
+      that would require changing a protected input stays a constraint;
+      incompatible concrete outputs still conflict. Also compare wanted
+      outputs with supplied dictionary fields at equal determinants,
+      without changing those fields or making a nonmatching key agree.
 \item A stable instance match can expose its compiled inputs
       $Q_i$, freshly instantiated for further improvement. Freshen the
       head \emph{with} the context so hidden context variables are shared
@@ -753,9 +763,11 @@ given expansions when supplied). \src{solve-fundeps} iterates:
       that history and uses the same repeated-key, growth and progress
       tests as evidence search.
       Here $h_0$ and $X$ are the maximum height and free variables of the
-      \emph{original input predicates} under the round's substitution,
+      \emph{original input predicates} under the round's substitution
+      and, in scoped solving, the available dictionary fields,
       not of all generated prerequisites. A blocked instance is not unfolded.
-\item Without an unblocked match, first try instance-head improvement.
+\item A supplied field at the requested predicate needs no instance.
+      Otherwise, without an unblocked match, first try instance-head improvement.
       Even without an FD, a unique unmarked \emph{unifying} instance can
       constrain repeated variables \emph{inside one structural argument}.
       Freshen its argument patterns separately; its linearization
@@ -1476,9 +1488,10 @@ $F\,q\,x$ and $S\,k\,y$ expose superclass fields $A\,q\,x\,h_1$ and
 $A\,k\,h_2\,y$. Inside the success arm of $\mathsf{Same}\,q\,k$
 the determinants coincide. On an indexed match or positional parameter
 edge, \src{refine-given-superclasses} uses the supplied predicates'
-stored superclass fields at the local types. When hidden field evidence
-is present it materializes missing projections and marks the available
-dictionaries for use on this edge. From these predicates and their actual
+stored superclass fields at the local types. When a supplied class or
+any superclass declares an FD, or a dictionary has hidden field evidence,
+it materializes missing projections and marks the available dictionaries
+for use on this edge. From these predicates and their actual
 fields, \src{pattern-given-equations} computes $E_G$ by pairwise FD
 improvement to a fixed point. Equal determinants justify equality of each
 declared output, including two distinct names fixed by the caller.
@@ -1495,10 +1508,12 @@ request $A\,k\,x\,y$ under $E_G$. Binding inference need not have kept
 that literal spelling at any field. The checker and translator compare
 both sides under the equations of their respective givens; the translator
 prefers an exact path, otherwise projects a field of equal type from the
-original dictionary. Nested patterns retain both the refined and incoming
-views, in that order. A repeated view of the same dictionary, including
-its superclass evidence, is kept only at its first position; two different
-dictionaries with the same predicate remain distinct.
+original dictionary. Each nested pattern refines only the current view of
+each dictionary and retains the earlier views behind it. Thus successive
+matches accumulate views for the actual prefixes, not all subsets of the
+matched indices. A repeated view (same variable, class, arguments and
+superclass fields) stays at its first position; the proof marker itself is
+not a different view. Different dictionary variables remain distinct.
 Under the hypotheses of Lemma~\ref{lem:fd} each
 FD comparison preserves every ground solution, hence representative
 choice does not affect ground equality. This does not assert uniqueness
@@ -1516,8 +1531,8 @@ prefix. Thus it need not run an effectful comparison on a path where its
 required key equality has not been established.
 
 When the result itself is being chosen, a predicate with fresh variables
-may depend on a not-yet-known result. At an explicit binding or an expected
-$\forall$ the checker can retain $(p,G_p,E_p,H)$ as an \emph{obligation},
+may depend on a not-yet-known result. At an explicit binding, an expected
+$\forall$ or a reflected operand the checker can retain $(p,G_p,E_p,H)$ as an \emph{obligation},
 not as an equation or a dictionary. It does so for nonhidden predicates
 under its retention policy when their fresh variables occur in the result,
 or when a supplied predicate can be matched by binding only fresh result
@@ -1660,8 +1675,14 @@ dependent types. The determinant need not contain a type variable: a
 given $K\,\Int\,\mathsf{String}$ with $\mathrm{FD}(K):1\to2$ fixes
 the fresh output of $K\,\Int\,b$ to $\mathsf{String}$. This step does
 not specialize enclosing variables or introduce an unnamed superclass
-witness into the scheme. Improvement alternates with field resolution;
-inside an indexed arm it uses the local types before projecting the result.
+witness into the scheme. Global instances and lexical FDs act on the same
+pending prerequisites: an intermediate variable can name a private field
+or acquire a constructor that permits the next instance match. Only the
+improvements visible at the boundary are exported. This alternates with
+field resolution before each indexed arm projects its result. If several
+result spellings are common to the arms, reflection prefers one that proves
+the affected overloaded uses in their own arms; it does not default an
+otherwise unconstrained numeric result.
 After improvement, ordinary predicates are tested against the lexical
 givens; deferred predicates use the givens from their own arms.
 A skolem opened before reflection may occur free in the scheme.
@@ -1710,7 +1731,7 @@ below fixes the signature throughout a run.
 \src{reflect-expression-type-scheme}, \src{solve-reflected-constraints},
 \src{specialize-lisp-capture},
 \src{infer-expression-type} methods for the named nodes;
-\src{environment.lisp}: \src{match-given-fundeps};
+\src{environment.lisp}: \src{scoped-fundep-substitutions}, \src{improve-instance-parameters};
 \src{specialize.lisp}: \src{process-specialize}; \src{lisp-type.lisp}:
 \src{lisp-type}; \src{define-type.lisp}: \src{validate-gadt-redefinitions};
 \src{src/codegen/effects.lisp}: \src{simplify-for-effect}, \src{clonable-body-p}.
