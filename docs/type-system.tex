@@ -47,7 +47,7 @@
 
 \title{The type system of Coalton}
 \author{}
-\date{Source revision \texttt{898fd5bfb40b}, based on \texttt{fd01c1db}}
+\date{Source revision \texttt{bc13d4f80151}, based on \texttt{fd01c1db}}
 \begin{document}
 \maketitle
 
@@ -772,11 +772,9 @@ given expansions when supplied). \src{solve-fundeps} iterates:
       type facts: a sibling prerequisite can fix their determinants
       in a later round. Apply the accumulated substitution and coalesce
       equal facts; they are neither supplied dictionaries nor residual
-      requests. The reduced goal's own FDs may likewise be compared with
-      supplied dictionaries after a substitution changes. This does not
-      send the goal through instance selection or the global FD table again.
-      If selection is stuck, promote the fields to goals on the same
-      instance path instead of also keeping passive copies. Having the
+      requests. If selection is stuck and no supplied dictionary could match,
+      promote the fields to goals on the same instance path instead of also
+      keeping passive copies. Having the
       fields does not prove the subclass. On a repeated selection the solver
       substitutes into that history and uses the same repeated-key, growth and progress
       tests as evidence search.
@@ -785,7 +783,17 @@ given expansions when supplied). \src{solve-fundeps} iterates:
       and, in scoped solving, the available dictionary fields,
       not of all generated prerequisites. A blocked instance is not unfolded.
 \item A supplied field at the requested predicate needs no instance.
-      Otherwise, without an unblocked match, first try instance-head improvement.
+      If a supplied field could match once an unknown argument of the goal
+      is determined, keep the goal pending. Do not choose the argument
+      to force that match or add the static alternative's prerequisites
+      to the worklist. Another goal can settle the argument even in a later
+      round of instance reductions. If no other work improves the types,
+      try the static alternative in isolation, preserving its recursion
+      path and without opening nested trials. A refinement can leave the
+      trial only if it holds for every possible supplier as well; the
+      trial does not supply evidence. A failed trial leaves the goal pending.
+      For goals with neither a possible supplier nor an unblocked instance
+      match, first try instance-head improvement.
       Even without an FD, a unique unmarked \emph{unifying} instance can
       constrain repeated variables \emph{inside one structural argument}.
       Freshen its argument patterns separately; its linearization
@@ -1511,7 +1519,11 @@ any superclass declares an FD, or a dictionary has hidden field evidence,
 it materializes missing projections and marks the available dictionaries
 for use on this edge. From these predicates and their actual
 fields, \src{pattern-given-equations} computes $E_G$ by pairwise FD
-improvement to a fixed point. Equal determinants justify equality of each
+improvement to a fixed point. Identical predicate views reached through
+a superclass diamond contribute once; views with different stored
+fields remain distinct. Materialization reuses a traversal that introduced
+no private witness, not a fresh opening belonging to another dictionary.
+Equal determinants justify equality of each
 declared output, including two distinct names fixed by the caller.
 These are equations for \emph{comparing evidence}, not assignments in the
 type inference substitution. If the output equations conflict, no FD
@@ -1726,6 +1738,13 @@ selection. This procedure does not default an
 otherwise unconstrained numeric result.
 After improvement, ordinary predicates are tested against the lexical
 givens; deferred predicates use the givens from their own arms.
+When an output is discarded, a private witness may discharge its uses
+without entering the reflected scheme. Hold the outward types and
+outstanding result obligations fixed. Under a trial substitution for the
+remaining fresh variables, eliminate a component only when every predicate
+linked by a private choice is proved. Otherwise retain its original
+predicates together. The same check at an indexed arm uses the local
+indices before they go out of scope.
 A skolem opened before reflection may occur free in the scheme.
 One opened inside the operand still cannot escape its pattern scope.
 The typed operand remains available for pattern checking: a later use of an
