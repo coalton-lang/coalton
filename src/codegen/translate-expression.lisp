@@ -435,10 +435,15 @@ needs to synthesize those trailing parameters explicitly."
                           subs (tc:unify-pattern-result subs input
                                                        (tc:qualified-ty-type (tc:pattern-type pat)) ':all)))
         (when (or subs (and indexed (find-if #'tc:ty-predicate-superclass-evidence ctx :key #'car)))
-          (setf ctx (append (mapcar #'cons
-                                    (tc:refine-given-superclasses env (tc:apply-substitution subs (mapcar #'car ctx)))
-                                    (mapcar #'cdr ctx))
-                            ctx))))))
+          (let ((seen (make-hash-table :test #'equalp))
+                (views (mapcar #'cons
+                               (tc:refine-given-superclasses env (tc:apply-substitution subs (mapcar #'car ctx)))
+                               (mapcar #'cdr ctx))))
+            ;; Lookup takes the first applicable dictionary. Keep that order
+            ;; and compare whole views, including their superclass evidence.
+            (setf ctx (loop :for view :in (nconc views ctx)
+                            :unless (gethash view seen)
+                              :collect view :and :do (setf (gethash view seen) t))))))))
   ctx)
 
 (defun positional-pattern-bindings (params inputs)

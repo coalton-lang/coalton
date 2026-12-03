@@ -29,6 +29,35 @@
 (defun codegen-test-eval (text)
   (eval (list 'coalton:coalton (read-from-string text))))
 
+(deftest nested-patterns-share-dictionary-views ()
+  (with-codegen-test-environment
+    (codegen-test-inspect "(define-type (Tag :a) (declare IntTag (Tag Integer)))")
+    (let* ((env entry:*global-environment*)
+           (tag (tc:type-entry-type (tc:lookup-type env (intern "TAG"))))
+           (a (tc:make-variable))
+           (pat (tc:make-pattern-constructor
+                 :name (intern "INTTAG") :patterns nil
+                 :type (tc:qualify nil (tc:apply-type-argument tag tc:*integer-type*))))
+           (generic (tc:make-ty-predicate :class 'coalton/classes:Eq :types (list a)))
+           (concrete (tc:make-ty-predicate :class 'coalton/classes:Eq :types (list tc:*integer-type*))))
+      (flet ((refine (ctx index)
+               (coalton-impl/codegen/translate-expression::pattern-predicate-context
+                (list pat) (list (tc:apply-type-argument tag index)) ctx env))
+             (dictionary (pred ctx)
+               (ast:node-variable-value (coalton-impl/codegen/resolve-instance:resolve-dict pred ctx env))))
+        (let ((ctx (list (cons generic 'outer))))
+          (dotimes (depth 12)
+            (setf ctx (refine ctx (tc:make-variable))))
+          (is (= 1 (length ctx)) "Twelve unrelated refinements produced ~D dictionary views" (length ctx)))
+        ;; The second dictionary acquires a concrete view but must not take
+        ;; precedence over the first. Its original spelling is still usable.
+        (let* ((ctx (list (cons concrete 'first-dict) (cons generic 'second-dict)))
+               (refined (refine (refine ctx a) a)))
+          (is (= 3 (length refined)))
+          (is (eq 'first-dict (dictionary concrete refined)))
+          (is (eq 'second-dict (dictionary generic refined)))
+          (is (tc:type-predicate= concrete (car (rassoc 'second-dict refined)))))))))
+
 #+sbcl
 (deftest codegen-noinline-prevents-host-constant-folding ()
   ;; Opening the inline definition here would make SBCL warn about division
