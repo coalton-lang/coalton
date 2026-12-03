@@ -1256,18 +1256,27 @@ the operator of the expression, used in error messages."
     (let* ((global (tc-env-env env))
            (proofs (make-branch-predicate-scope :givens *enclosing-predicates*))
            (*branch-predicate-scopes* (list proofs))
+           ;; A scheme may describe an already-open skolem. Only openings
+           ;; inside the operand must be discharged before capturing it.
+           (*enclosing-pattern-existentials* nil)
            (*retain-unproved-branch-result-predicates* nil)
            (*branch-result-scope* (make-branch-result-scope))
            (*return-result-contexts* nil))
       (multiple-value-bind (ty preds accessors operand subs)
           (infer-expression-type node (tc:make-variable :kind tc:+kstar+ :allow-result-p t) subs env)
-        (labels ((wanted (&key defer-hidden)
+        (labels ((wanted (&key final)
                    (let ((ordinary (tc:apply-substitution subs preds))
-                         (deferred (resolve-branch-result-predicates proofs subs global :defer-hidden defer-hidden)))
+                         (deferred (resolve-branch-result-predicates proofs subs global :defer-hidden (not final))))
+                     ;; Keep ordinary predicates during FD improvement. Once
+                     ;; types are fixed, omit those proved at the reflection site.
+                     (when (and final ordinary *enclosing-predicates*)
+                       (let ((givens (tc:refine-given-superclasses
+                                      global (tc:apply-substitution subs *enclosing-predicates*))))
+                         (setf ordinary (remove-if (lambda (p) (tc:entail global givens p)) ordinary))))
                      (if deferred (append ordinary deferred) ordinary)))
                  (solve-fields ()
                    (loop
-                     (setf subs (nth-value 1 (tc:solve-fundeps global (wanted :defer-hidden t) subs)))
+                     (setf subs (nth-value 1 (tc:solve-fundeps global (wanted) subs)))
                      (unless accessors (return))
                      (multiple-value-bind (remaining field-subs)
                          (solve-accessors (tc:apply-substitution subs accessors) global)
@@ -1284,7 +1293,7 @@ the operator of the expression, used in error messages."
             (tc:tc-error "Ambiguous accessor"
                          (source:note (first accessors) "accessor is ambiguous")))
           (let* ((residual (remove-if (lambda (p) (null (tc:solve-fundeps global (list p) subs)))
-                                      (tc:reduce-context global (wanted) subs)))
+                                      (tc:reduce-context global (wanted :final t) subs)))
                  (qual-ty (tc:qualify residual (tc:apply-substitution subs ty))))
             (values (tc:remove-source-info (tc:quantify (tc:type-variables qual-ty) qual-ty))
                     (finalize-branch-result-node operand proofs subs)

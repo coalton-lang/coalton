@@ -19,6 +19,7 @@ weight: 300
 - It infers the principal type scheme of `⟨expr⟩` at compile time—performing unification, functional-dependency improvement, struct accessor resolution, and context reduction—and evaluates at runtime to a `coalton/types:TypeScheme` object representing that scheme.
 - `⟨expr⟩` is **not** evaluated at runtime, so `(type-of ⟨expr⟩)` never performs side effects and is treated as a non-expansive value by the typechecker.
 - `⟨expr⟩` may be polymorphic or have unresolved typeclass constraints. Its result type is inferred using the evidence in scope, including GADT pattern equalities. Any constraints still needed by the operand appear in the returned `TypeScheme`, not as requirements on the function returning it.
+- A constraint that follows from the dictionaries in scope is omitted. A constraint on a hidden type opened **before** `type-of` can remain in the scheme: it describes that type without making it universally quantified. A hidden type opened **inside** the operand cannot escape its pattern through an unresolved constraint.
 - Patterns in `⟨expr⟩` are checked against their final input types, including refinements from the enclosing expression. Not evaluating an operand does not make an incompatible constructor or a non-exhaustive binding pattern valid.
 - The returned `TypeScheme` can be printed with `show`, converted to a `String` with `show-as-string`, or inspected directly at the Common Lisp REPL.
 

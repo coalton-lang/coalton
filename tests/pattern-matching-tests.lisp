@@ -469,6 +469,86 @@
       (tc:tc-error (c)
         (is (string= "Untouchable existential type escapes GADT pattern scope" (source:message c)))))))
 
+(deftest reflection-distinguishes-outer-and-inner-existentials ()
+  (dolist (given '("" "Into :h String => "))
+    (with-codegen-test-environment
+      (codegen-test-compile
+       (format nil
+               "(define-type (Tag :i) (declare TInt (Tag Integer)) (declare TStr (Tag String)))
+                (define-type Packed
+                  (declare WithCallback
+                    (((forall (:i) (~ATag :i * :h -> coalton/types:TypeScheme))
+                      -> coalton/types:TypeScheme) -> Packed)))
+                (declare reflect-packed (Packed -> coalton/types:TypeScheme))
+                (define (reflect-packed p)
+                  (match p ((WithCallback k)
+                    (k (fn (_tag _x)
+                         (type-of (match _tag ((TInt) (into _x)) ((TStr) (into _x)))))))))"
+               given))
+      (let* ((scheme (codegen-test-eval "(reflect-packed (WithCallback (fn (f) (f TInt \"x\"))))"))
+             (qualified (tc:ty-scheme-type scheme))
+             (preds (tc:qualified-ty-predicates qualified)))
+        (is (= 1 (length (tc:ty-scheme-kinds scheme))))
+        (is (equal '(coalton/classes:Into) (mapcar #'tc:ty-predicate-class preds)))
+        (destructuring-bind (input output) (tc:ty-predicate-types (first preds))
+          (is (and (tc:tyvar-p input) (tc:tyvar-existential-p input)))
+          (is (and (tc:tgen-p output) (tc:ty= output (tc:qualified-ty-type qualified))))))
+      (handler-case
+          (progn
+            (codegen-test-inspect
+             "(define-type Hidden (declare Hide (:h -> Hidden)))
+              (declare reflect-inner (Packed * Hidden -> coalton/types:TypeScheme))
+              (define (reflect-inner p _box)
+                (match p ((WithCallback k)
+                  (k (fn (_tag _outer) (type-of (match _box ((Hide fresh) (into fresh)))))))))")
+            (is nil "A predicate on a new opening escaped the reflected operand."))
+        (tc:tc-error (c)
+          (is (string= "Untouchable existential type escapes GADT pattern scope" (source:message c))))))))
+
+(deftest reflection-discharges-ordinary-and-deferred-predicates-alike ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-type (Tag :a) (declare L (Tag Integer)))
+      (define-class (Mark :a) (marked (:a -> Boolean)))
+      (define-class (Mark :a => View :a))
+      (define-instance (Mark :a => Mark (Optional :a))
+        (define (marked opt) (match opt ((Some x) (marked x)) ((None) False))))
+      (declare reflect-outside (View :a => Tag :a * :a -> coalton/types:TypeScheme))
+      (define (reflect-outside _tag _x) (type-of (match _tag ((L) (marked _x)))))
+      (declare reflect-inside (View :a => Tag :a * :a -> List coalton/types:TypeScheme))
+      (define (reflect-inside tag _x)
+        (match tag ((L) [(type-of (marked _x)) (type-of (marked (Some _x)))])))
+      (declare reflect-unrelated (Mark :b => Tag :a * :a * :b -> coalton/types:TypeScheme))
+      (define (reflect-unrelated tag _x _other)
+        (match tag ((L) (type-of (marked _x)))))")
+    ;; No global Mark Integer instance was available when the schemes were captured.
+    (codegen-test-compile
+     "(define-instance (Mark Integer) (define (marked _) (error \"evaluated a reflected operand\")))
+      (define-instance (View Integer))
+      (define-instance (Mark String) (define (marked _) False))")
+    (dolist (scheme (cons (codegen-test-eval "(reflect-outside L 1)")
+                          (codegen-test-eval "(reflect-inside L 1)")))
+      (is (tc:ty-scheme= (tc:to-scheme tc:*boolean-type*) scheme) "Unexpected reflected scheme: ~A" scheme))
+    (let ((expected (tc:qualify (list (tc:make-ty-predicate :class (intern "MARK") :types (list tc:*integer-type*)))
+                                tc:*boolean-type*)))
+      (is (tc:ty-scheme= (tc:to-scheme expected) (codegen-test-eval "(reflect-unrelated L 1 \"x\")"))))))
+
+(deftest reflection-improves-types-before-discharging-givens ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-class (Keyed :k :v (:k -> :v))
+        (key-agrees (:k * :v -> Boolean))
+        (key-value (:k -> :v)))
+      (declare describe-key (Keyed :k String => :k -> coalton/types:TypeScheme))
+      (define (describe-key _k) (type-of (Tuple (key-agrees _k \"\") (key-value _k))))")
+    (codegen-test-compile
+     "(define-instance (Keyed Integer String)
+        (define (key-agrees _ _) False)
+        (define (key-value _) \"\"))")
+    (let ((expected (tc:parse-ty-scheme (parse-form "(Tuple Boolean String)" #'parser:parse-qualified-type)
+                                        entry:*global-environment*)))
+      (is (tc:ty-scheme= expected (codegen-test-eval "(describe-key (the Integer 1))"))))))
+
 (deftest gadt-binder-evidence-cannot-escape ()
   (dolist (body '("(let (Pack x) = p) x"
                   "(coalton/monad/identity:run-identity (do ((Pack x) <- (pure p)) (pure x)))"
