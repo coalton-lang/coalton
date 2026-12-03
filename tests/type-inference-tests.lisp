@@ -749,6 +749,30 @@
     (is (equal "direct" (codegen-test-eval "(noinline (direct (the (Link Integer Integer) Refl) \"direct\"))")))
     (is (equal "inherited" (codegen-test-eval "(noinline (inherited (the (Link Integer Integer) Refl) \"inherited\"))")))))
 
+(deftest gadt-equality-determines-instance-parameters ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-class (Step :k :m (:k -> :m)) (step (:k -> :m)))
+      (define-class (Finish :m :r (:m -> :r)) (finish (:m -> :r)))
+      (define-class (Both :k :r) (run-both (:k -> :r)))
+      (define-instance ((Step :k :m) (Finish :m :r) => Both :k :r)
+        (define (run-both k) (finish (step k))))
+      (define-instance (Finish Integer String)
+        (define (finish n) (if (== n 42) \"right\" \"wrong\")))
+      (define-type (Link :a :b) (declare Refl (Link :i :i)) (declare Unknown (Link :a :b)))")
+    (codegen-test-compile
+     "(declare follow ((Step :a :x) (Step :b Integer) => Link :a :b * :a -> String))
+      (define (follow s a) (match s ((Refl) (run-both a)) ((Unknown) \"unrelated\")))
+      (declare reflect ((Step :b Integer) (Step :a :x) => Link :a :b * :a -> coalton/types:TypeScheme))
+      (define (reflect s _a) (match s ((Refl) (type-of (run-both _a))) ((Unknown) (type-of \"unrelated\"))))")
+    (signals tc:tc-error
+      (codegen-test-inspect
+       "(declare leak ((Step :a :x) (Step :b Integer) => Link :a :b * :a -> String))
+        (define (leak s a) (match s ((Refl) \"matched\") ((Unknown) (run-both a))))"))
+    (codegen-test-compile "(define-instance (Step Integer Integer) (define (step n) (1+ n)))")
+    (is (equal "right" (codegen-test-eval "(noinline (follow Refl (the Integer 41)))")))
+    (is (tc:ty-scheme= (tc:to-scheme tc:*string-type*) (codegen-test-eval "(reflect Refl (the Integer 41))")))))
+
 (deftest test-gadt-result-proofs-specialize-the-elaborated-arm ()
   (with-codegen-test-environment
     (codegen-test-compile

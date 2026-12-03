@@ -1287,7 +1287,7 @@ the operator of the expression, used in error messages."
                      ;; Keep ordinary predicates during FD improvement. Once
                      ;; types are fixed, omit those proved at the reflection site.
                      (when (and final ordinary *enclosing-predicates*)
-                       (let ((givens (tc:refine-given-superclasses
+                       (let ((givens (tc:instantiate-context-superclasses
                                       global (tc:apply-substitution subs *enclosing-predicates*))))
                          (setf ordinary (remove-if (lambda (p) (tc:entail global givens p)) ordinary))))
                      (if deferred (append ordinary deferred) ordinary)))
@@ -2385,15 +2385,19 @@ Returns (VALUES PREDS ACCESSORS SUBS)."
               (return-from rebase-branch-result-evidence
                 (tc:compose-substitution-lists subs evidence)))))))))
 
-(defun unproved-branch-predicate (obligation subs env &key defer-hidden)
+(defun branch-obligation-context (obligation subs env)
   (let ((local (rebase-branch-result-evidence (branch-predicate-obligation-evidence obligation) subs)))
     (flet ((refine (thing) (tc:apply-substitution local (tc:apply-substitution subs thing))))
-      (let ((pred (refine (branch-predicate-obligation-predicate obligation)))
-            (givens (tc:refine-given-superclasses env (refine (branch-predicate-obligation-givens obligation))))
-            (hidden (branch-predicate-obligation-hidden obligation)))
-        (unless (or (and defer-hidden hidden (intersection (tc:type-variables pred) hidden :test #'tc:ty=))
-                    (tc:entail env givens pred))
-          pred)))))
+      (values (refine (branch-predicate-obligation-predicate obligation))
+              (tc:refine-given-superclasses env (refine (branch-predicate-obligation-givens obligation)))
+              local))))
+
+(defun unproved-branch-predicate (obligation subs env &key defer-hidden)
+  (multiple-value-bind (pred givens) (branch-obligation-context obligation subs env)
+    (let ((hidden (branch-predicate-obligation-hidden obligation)))
+      (unless (or (and defer-hidden hidden (intersection (tc:type-variables pred) hidden :test #'tc:ty=))
+                  (tc:entail env givens pred))
+        pred))))
 
 (defun resolve-branch-result-predicates (scope subs env &key defer-hidden)
   "Return unproved predicates and their obligations. During improvement, leave
@@ -2592,27 +2596,7 @@ several ways, keep the choice monomorphic until its uses are known."
              (let* ((aliases (loop :for eqn :in evidence
                                    :when (tc:ty= ty (tc:apply-substitution body-subs (tc:substitution-to eqn)))
                                      :collect (tc:substitution-from eqn)))
-                    (expanded
-                      (typecase ty
-                        (tc:tapp
-                         (tc:make-tapp :from (project (tc:tapp-from ty))
-                                       :to (project (tc:tapp-to ty)) :alias (tc:ty-alias ty)))
-                        (tc:function-ty
-                         (tc:make-function-ty
-                          :alias (tc:ty-alias ty)
-                          :positional-input-types (mapcar #'project (tc:function-ty-positional-input-types ty))
-                          :keyword-input-types
-                          (loop :for entry :in (tc:function-ty-keyword-input-types ty)
-                                :collect (tc:make-keyword-ty-entry
-                                          :keyword (tc:keyword-ty-entry-keyword entry)
-                                          :type (project (tc:keyword-ty-entry-type entry))))
-                          :keyword-open-p (tc:function-ty-keyword-open-p ty)
-                          :origin (tc:function-ty-origin ty)
-                          :output-types (mapcar #'project (tc:function-ty-output-types ty))))
-                        (tc:result-ty
-                         (tc:make-result-ty :alias (tc:ty-alias ty)
-                                            :output-types (mapcar #'project (tc:result-ty-output-types ty))))
-                        (t ty))))
+                    (expanded (tc:map-monotype-components #'project ty)))
                (unless aliases (return-from project expanded))
                ;; List h can leave the arm as a when a = List h, but h
                ;; itself must never enter the outward type.
@@ -2649,28 +2633,101 @@ several ways, keep the choice monomorphic until its uses are known."
                      (and ok (notany (lambda (o) (unproved-branch-predicate o trial env)) obligations))))
                  candidates)))))
 
+(defun result-spelling-hint (groups goal head evidence)
+  "Match HEAD to the arm's GOAL to suggest existing outward spellings, not an instance selection."
+  (let ((hint (handler-case (tc:predicate-mgu goal (tc:fresh-pred head))
+                (tc:predicate-unification-error () nil)))
+        (trial nil))
+    (when hint
+      (dolist (group groups trial)
+        (let* ((var (car group))
+               (target (tc:apply-substitution hint (tc:apply-substitution evidence var)))
+               (options (remove-if-not (lambda (ty) (tc:ty= target (tc:apply-substitution evidence ty))) (cdr group))))
+          (unless (and options (not (rest options))) (return nil))
+          (let ((s (tc:try-unify nil var (first options))))
+            ;; A hint may choose only a result variable, never a caller's type.
+            (unless (and s (not (rest s)) (tc:ty= var (tc:substitution-from (first s)))) (return nil))
+            (setf trial (tc:compose-substitution-lists s trial))))))))
+
+(defun joint-result-spellings (groups obligations subs env)
+  "Return a joint spelling suggested by evidence heads and proved in every affected arm."
+  (let ((tc:*instance-selection-hook* nil))
+    (dolist (o obligations)
+      (let* ((p (tc:apply-substitution subs (branch-predicate-obligation-predicate o)))
+             (vars (tc:type-variables p))
+             (shared (remove-if-not (lambda (g) (member (car g) vars :test #'tc:ty=)) groups)))
+        (when (and (rest shared) (every (lambda (g) (cdr g)) shared))
+          (multiple-value-bind (goal givens evidence) (branch-obligation-context o subs env)
+            (let* ((involved (mapcar #'car shared))
+                   (related (remove-if-not (lambda (other)
+                                             (intersection involved (tc:type-variables (tc:apply-substitution
+                                                                                       subs (branch-predicate-obligation-predicate other)))
+                                                           :test #'tc:ty=))
+                                           obligations))
+                   (head-class (tc:ty-predicate-class goal))
+                   (heads (append (loop :for g :in givens :append (tc:superclass-closure env g))
+                                  (mapcar #'tc:ty-class-instance-predicate
+                                          (tc:lookup-class-instances env head-class :no-error t))))
+                   (proposal nil))
+              (dolist (head heads)
+                (when (eq head-class (tc:ty-predicate-class head))
+                  (let* ((hint (result-spelling-hint shared goal head evidence))
+                         (trial (and hint (tc:compose-substitution-lists hint subs))))
+                    (when (and trial (notany (lambda (other) (unproved-branch-predicate other trial env)) related))
+                      (cond ((null proposal) (setf proposal hint))
+                            ((not (every #'tc:ty= (tc:apply-substitution proposal involved)
+                                         (tc:apply-substitution hint involved)))
+                             (setf proposal nil) (return)))))))
+              (when proposal (return proposal)))))))))
+
+(defun propagate-result-choices (choices subs obligations env)
+  "Solve forced components and shared obligations before choosing individual result spellings."
+  (loop
+    (let ((groups (make-hash-table :test #'eql)) (order nil) (changed nil))
+      (dolist (choice choices)
+        (let ((var (tc:apply-substitution subs (branch-result-choice-type choice))))
+          (when (and (tc:tyvar-p var) (not (tc:tyvar-rigid-p var)))
+            (let* ((options (tc:apply-substitution subs (branch-result-choice-candidates choice)))
+                   (group (gethash (tc:tyvar-id var) groups)))
+              (cond (group (setf (cdr group) (intersection (cdr group) options :test #'tc:ty=)))
+                    (t (setf group (cons var (remove-duplicates options :test #'tc:ty=))
+                             (gethash (tc:tyvar-id var) groups) group)
+                       (push group order)))))))
+      (setf order (nreverse order))
+      (dolist (group order)
+        (when (and (cdr group) (null (cddr group)))
+          (let ((var (tc:apply-substitution subs (car group))) (only (tc:apply-substitution subs (cadr group))))
+            (when (and (tc:tyvar-p var) (not (tc:ty= var only)))
+              (multiple-value-bind (next ok) (tc:try-unify subs var only)
+                (when ok (setf subs next changed t)))))))
+      (unless changed
+        (let ((joint (joint-result-spellings order obligations subs env)))
+          (unless joint (return subs))
+          (setf subs (tc:compose-substitution-lists joint subs)))))))
+
 (defun solve-branch-result-choices (scope subs &optional proofs env)
-  (labels ((result (choice)
-             (tc:apply-substitution subs (branch-result-choice-type choice)))
-           (candidates (choice)
-             (tc:apply-substitution subs (branch-result-choice-candidates choice))))
-    (loop :for (choice . later) :on (reverse (branch-result-scope-choices scope))
-          :for wanted := (result choice)
-          :for options := (candidates choice)
-          :unless (member wanted options :test #'tc:ty=)
-            :do (let* ((others (remove-if-not (lambda (other) (tc:ty= wanted (result other))) later))
-                       ;; Prefer a common spelling across all branches to
-                       ;; specializing an input to make the first arm fit.
-                       (common (remove-if-not (lambda (ty)
-                                                (every (lambda (other) (member ty (candidates other) :test #'tc:ty=))
-                                                       others))
-                                              options))
-                       (chosen (or (proved-result-spelling wanted common subs proofs env)
-                                   (find-if (lambda (ty) (nth-value 1 (tc:try-unify subs wanted ty))) common)
-                                   (find-if (lambda (ty) (nth-value 1 (tc:try-unify subs wanted ty))) options)
-                                   (first options))))
-                  (setf subs (unify-branch-result subs wanted chosen (branch-result-choice-node choice)))))
-    subs))
+  (let ((choices (reverse (branch-result-scope-choices scope))))
+    (when (and proofs (branch-predicate-scope-obligations proofs))
+      (setf subs (propagate-result-choices choices subs (branch-predicate-scope-obligations proofs) env)))
+    (flet ((result (choice) (tc:apply-substitution subs (branch-result-choice-type choice)))
+           (candidates (choice) (tc:apply-substitution subs (branch-result-choice-candidates choice))))
+      (loop :for (choice . later) :on choices
+            :for wanted := (result choice)
+            :for options := (candidates choice)
+            :unless (member wanted options :test #'tc:ty=)
+              :do (let* ((others (remove-if-not (lambda (other) (tc:ty= wanted (result other))) later))
+                         ;; Prefer a common spelling across all branches to
+                         ;; specializing an input to make the first arm fit.
+                         (common (remove-if-not (lambda (ty)
+                                                  (every (lambda (other) (member ty (candidates other) :test #'tc:ty=))
+                                                         others))
+                                                options))
+                         (chosen (or (proved-result-spelling wanted common subs proofs env)
+                                     (find-if (lambda (ty) (nth-value 1 (tc:try-unify subs wanted ty))) common)
+                                     (find-if (lambda (ty) (nth-value 1 (tc:try-unify subs wanted ty))) options)
+                                     (first options))))
+                    (setf subs (unify-branch-result subs wanted chosen (branch-result-choice-node choice)))))))
+  subs)
 
 (defun branch-result-environment-variables (env-vars subs)
   ;; A lexical let may generalize independent components (e.g. the element

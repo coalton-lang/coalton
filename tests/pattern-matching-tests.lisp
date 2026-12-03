@@ -674,6 +674,79 @@
         (is (tc:ty-scheme= (tc:to-scheme (second case)) got)
             "Reflected ~A as ~A, expected ~A" (first case) got (second case))))))
 
+(deftest new-instance-prerequisites-expose-superclass-fundeps ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-type (Wrap :a) (Wrap :a))
+      (define-class (Base :k :v (:k -> :v)))
+      (define-class (Base :k :v => Middle :k :v))
+      (define-class (Middle :k :v => Child :k :v))
+      (define-class (Via :w :v (:w -> :v)) (get-via (:w -> :v)))
+      (define-instance (Child :k :v => Via (Wrap :k) :v)
+        (define (get-via _) (error \"evaluated operand\")))
+      (declare describe-child (Child :k String => :k -> coalton/types:TypeScheme))
+      (define (describe-child _k) (type-of (get-via (Wrap _k))))
+      (declare describe-base (Base :k String => :k -> coalton/types:TypeScheme))
+      (define (describe-base _k) (type-of (Tuple _k (get-via (Wrap _k)))))")
+    (codegen-test-compile
+     "(define-instance (Base Integer String))
+      (define-instance (Middle Integer String))
+      (define-instance (Child Integer String))")
+    (let ((got (codegen-test-eval "(describe-child (the Integer 1))")))
+      (is (tc:ty-scheme= (tc:to-scheme tc:*string-type*) got) "Reflected inherited output as ~A, expected String" got))
+    ;; Base fixes the output but cannot supply the subclass dictionary.
+    (let ((got (codegen-test-eval "(describe-base (the Integer 1))"))
+          (expected (tc:parse-ty-scheme (parse-form "(Via (Wrap :k) String => Tuple :k String)" #'parser:parse-qualified-type)
+                                        entry:*global-environment*)))
+      (is (tc:ty-scheme= expected got) "Reflected superclass alone as ~A, expected ~A" got expected))))
+
+(deftest reflected-result-choices-share-obligations ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-type (Tag :a) (declare TInt (Tag Integer)) (declare TStr (Tag String)) (declare TBool (Tag Boolean)))
+      (define-class (MakePair :a :b) (mk-pair (Tuple (Optional :a) :b)))
+      (define-instance (MakePair Integer Integer) (define mk-pair (Tuple (Some 1) 2)))
+      (define-class (Two :a :b) (two (Tuple (Optional :a) (Optional :b))))
+      (define-instance (Two String Integer) (define two (Tuple None None)))")
+    (dolist (case '(("(Tuple (Optional :a) :a)" "((TInt) mk-pair)" "((TStr) (Tuple (Some \"x\") \"y\"))" "((TBool) (Tuple None True))")
+                    ("(Tuple (Optional String) (Optional :a))" "((TInt) two)" "((TStr) (Tuple (Some \"x\") None))" "((TBool) (Tuple None (Some True)))")))
+      (let ((expected (tc:parse-ty-scheme (parse-form (first case) #'parser:parse-qualified-type) entry:*global-environment*)))
+        (alexandria:map-permutations
+         (lambda (order)
+           (let ((name (symbol-name (gensym "PROBE"))))
+             (codegen-test-compile
+              (format nil "(declare ~A (Tag :a -> coalton/types:TypeScheme))
+                           (define (~A _tag) (type-of (match _tag ~{~A~^ ~})))" name name order))
+             (let ((got (codegen-test-eval (format nil "(~A TInt)" name))))
+               (is (tc:ty-scheme= expected got) "Reflected ~{~A~^ ~} as ~A, expected ~A" order got expected))))
+         (rest case))))))
+
+(deftest reflection-names-proved-private-fields ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-type (Wrap :a) (Wrap :a))
+      (define-class (Parent :k :v (:k -> :v)) (get-it (:k -> :v)))
+      (define-class (Parent :k (List :h) => HiddenList :k))
+      (define-class (Parent :k :p => Visible :k :p))
+      (define-class (Lifted :k :p (:k -> :p)) (lift-it (:k -> :p)))
+      (define-instance (Parent :k :p => Lifted (Wrap :k) (Optional :p))
+        (define (lift-it (Wrap k)) (Some (get-it k))))
+      (define-type (Same :a :b) (declare Refl (Same :i :i)))")
+    (dolist (case '(("names-first" "(Visible :b :r) (HiddenList :a)")
+                    ("hidden-first" "(HiddenList :a) (Visible :b :r)")))
+      (codegen-test-compile
+       (format nil "(declare ~A (~A => Same :a :b * :a * :r -> coalton/types:TypeScheme))
+                    (define (~A p _k _r) (match p ((Refl) (type-of (Tuple (lift-it (Wrap _k)) _r)))))"
+               (first case) (second case) (first case))))
+    (codegen-test-compile
+     "(define-instance (Parent Integer (List String)) (define (get-it _) []))
+      (define-instance (HiddenList Integer)) (define-instance (Visible Integer (List String)))")
+    (let ((expected (tc:parse-ty-scheme (parse-form "(Tuple (Optional :r) :r)" #'parser:parse-qualified-type)
+                                        entry:*global-environment*)))
+      (dolist (name '("names-first" "hidden-first"))
+        (let ((got (codegen-test-eval (format nil "(~A Refl (the Integer 1) (the (List String) Nil))" name))))
+          (is (tc:ty-scheme= expected got) "Reflected ~A as ~A, expected ~A" name got expected))))))
+
 (deftest gadt-binder-evidence-cannot-escape ()
   (dolist (body '("(let (Pack x) = p) x"
                   "(coalton/monad/identity:run-identity (do ((Pack x) <- (pure p)) (pure x)))"

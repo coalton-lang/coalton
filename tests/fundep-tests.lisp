@@ -704,6 +704,60 @@ must be distinguished even though the predicate-only variables are ambiguous."
       (declare f (:a -> Boolean))
       (define (f x) (ignored (m x)))")))
 
+(deftest conflicting-private-prerequisites-are-not-evidence ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-class (Pick :a :b (:a -> :b)))
+      (define-instance (Pick Integer String))
+      (define-class (ResultType :r))
+      (define-instance (ResultType String))
+      (define-class (Wrap :a))
+      (define-instance ((Pick :a String) (Pick Integer Boolean) (Pick :a :r) (ResultType :r) => Wrap :a))
+      (define-class (Wrap :a => MustWrap :a))
+      (declare wrap-it (Wrap :a => :a -> Void))
+      (define (wrap-it _) (values))")
+    (is (not (tc:entail entry:*global-environment* nil
+                        (tc:make-ty-predicate :class (intern "WRAP") :types (list tc:*integer-type*)))))
+    (dolist (case '(("(define (bad-default) (wrap-it 1))" "Ambiguous predicate")
+                    ("(define-instance (MustWrap Integer))" "Instance missing context")))
+      (handler-case (progn (codegen-test-inspect (first case)) (is nil "Accepted ~A" (first case)))
+        (tc:tc-error (c) (is (string= (second case) (source:message c))))))))
+
+(deftest materializing-fields-preserves-pattern-evidence ()
+  (with-codegen-test-environment
+    (codegen-test-inspect "(define-class (Fields :k :v :h (:k -> :v :h)))
+                           (define-class (Fields :k :v :h => View :k :v))")
+    (let ((env entry:*global-environment*) (v (tc:make-skolem)))
+      (dolist (make (list #'tc:make-ty-predicate #'tc:make-pattern-given))
+        (let* ((views (loop :for output :in (list v tc:*integer-type*)
+                            :collect (funcall make :class (intern "VIEW") :types (list tc:*string-type* output))))
+               (fields (tc:instantiate-context-superclasses env views))
+               (eqs (tc:pattern-given-equations env fields)))
+          (is (eql (tc:pattern-given-p (first views))
+                   (tc:ty= (tc:apply-substitution eqs v) tc:*integer-type*))))))))
+
+(deftest inherited-improvement-follows-a-selected-dictionary-once ()
+  (with-codegen-test-environment
+    (codegen-test-inspect
+     "(define-type (Box :a) (Box :a))
+      (define-class (Base :k :v (:k -> :v)))
+      (define-class (Base :k :v => Child :k :v))
+      (define-instance (Child :k :v => Base (Box :k) :v))
+      (define-instance (Child :k :v => Child (Box :k) :v))
+      (define-instance (Base Boolean String)) (define-instance (Child Boolean String))")
+    (let* ((env entry:*global-environment*)
+           (box (tc:type-entry-type (tc:lookup-type env (intern "BOX"))))
+           (depth 7)
+           (key (loop :repeat depth :with k := tc:*boolean-type*
+                      :do (setf k (tc:apply-type-argument box k)) :finally (return k)))
+           (output (tc:make-variable))
+           (goal (tc:make-ty-predicate :class (intern "CHILD") :types (list key output)))
+           (selections 0)
+           (tc:*instance-selection-hook* (lambda (p i) (declare (ignore p i)) (incf selections)))
+           (subs (nth-value 1 (tc:solve-fundeps env (list goal) nil))))
+      (is (tc:ty= tc:*string-type* (tc:apply-substitution subs output)))
+      (is (<= selections (* 4 (1+ depth))) "Selected ~D dictionaries for ~D nested boxes" selections depth))))
+
 (deftest fundep-entail-hidden-superclass-order ()
   (let ((classes
           "(define-class (Handles :rt :d (:rt -> :d))

@@ -82,7 +82,10 @@ Returns (PREDS FOUNDP INSTANCE)"
                             (not (instance-recursion-blocked-p
                                   env inst pred stack fixed-vars max-given-height height-cache))
                             (let* ((next-stack (acons inst pred stack))
-                                   (parameters (improve-instance-parameters env inst-preds preds watermark))
+                                   (parameters
+                                     (handler-case (improve-instance-parameters env inst-preds preds watermark)
+                                       ;; No assignment satisfies this candidate's prerequisites.
+                                       (context-fundep-conflict () (return-from entail-pred nil))))
                                    (obligations
                                      (if (and check-superclasses-p (not (symbolp inst)))
                                          (append parameters (instance-superclass-obligations env pred parameters))

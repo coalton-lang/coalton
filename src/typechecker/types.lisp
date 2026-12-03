@@ -66,6 +66,7 @@
    #:type-constructors                  ; FUNCTION
    #:ty=                                ; FUNCTION
    #:union-tys                          ; FUNCTION
+   #:map-monotype-components            ; FUNCTION
    #:*boolean-type*                     ; VARIABLE
    #:*unit-type*                        ; VARIABLE
    #:*char-type*                        ; VARIABLE
@@ -225,6 +226,25 @@
 
 (defmethod make-load-form ((self tgen) &optional env)
   (make-load-form-saving-slots self :environment env))
+
+(defun map-monotype-components (function ty)
+  "Map the immediate components of a monotype, leaving leaves and quantified scopes intact."
+  (declare (type function function) (type ty ty) (values ty &optional))
+  (typecase ty
+    (tapp
+     (make-tapp :alias (ty-alias ty) :from (funcall function (tapp-from ty)) :to (funcall function (tapp-to ty))))
+    (function-ty
+     (make-function-ty :alias (ty-alias ty)
+                       :positional-input-types (mapcar function (function-ty-positional-input-types ty))
+                       :keyword-input-types
+                       (loop :for entry :in (function-ty-keyword-input-types ty)
+                             :collect (make-keyword-ty-entry :keyword (keyword-ty-entry-keyword entry)
+                                                             :type (funcall function (keyword-ty-entry-type entry))))
+                       :keyword-open-p (function-ty-keyword-open-p ty) :origin (function-ty-origin ty)
+                       :output-types (mapcar function (function-ty-output-types ty))))
+    (result-ty
+     (make-result-ty :alias (ty-alias ty) :output-types (mapcar function (result-ty-output-types ty))))
+    (t ty)))
 
 ;;;
 ;;; Type Variables
