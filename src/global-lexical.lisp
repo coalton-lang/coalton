@@ -23,32 +23,33 @@
 
 ;;;; Top level bindings:
 ;;;;
-;;;; We represent top level bindings as conses as they are usually
-;;;; only two words on most Lisp implementations. The NAME is supplied
-;;;; purely for debugging purposes, which is convenient because we get
-;;;; an extra word for it in a CONS cell anyway.
+;;;; Each global lexical variable has one binding object per environment.
+;;;; DEFINE-GLOBAL-LEXICAL uses LOAD-TIME-VALUE to look it up once rather than
+;;;; search the hash table on every read. Initialization and redefinition write
+;;;; to the same object's VALUE slot, so compiled readers see the new value.
+;;;;
+;;;; The mutable slot matters for forward references. For example, a derived
+;;;; Eq method can be compiled while its dictionary binding still holds the
+;;;; unbound marker. With the old nested conses, SBCL 2.6.0 inferred that the
+;;;; read could return only that marker and compiled a type error into the
+;;;; method. The slot holds values of any type; the generated THE assertion
+;;;; checks the value read when the method runs, not the initial marker.
 
-(declaim (ftype (function (symbol global-environment) cons) get-top-level-binding))
+(defstruct (top-level-binding (:constructor make-top-level-binding (name)))
+  (name nil :type symbol :read-only t)
+  (value ':|@@unbound@@|))
+
+#+sbcl
+(declaim (sb-ext:freeze-type top-level-binding))
+
+(declaim (ftype (function (symbol global-environment) top-level-binding) get-top-level-binding))
 
 ;;; Get the top level binding for NAME in ENVIRONMENT.
 (defun get-top-level-binding (name environment)
   (let ((bindings (global-environment-bindings environment)))
     (or (gethash name bindings)
         (setf (gethash name bindings)
-              ;; Wrap the mutable value cell one cons deeper so SBCL's
-              ;; depth-1 CTYPE-OF on LOAD-TIME-VALUE constants in EVAL
-              ;; sees CONS rather than (EQL :|@@unbound@@|).
-              (cons (cons ':|@@unbound@@| nil) name)))))
-
-(declaim (inline top-level-binding-value
-                 top-level-binding-name
-                 (setf top-level-binding-value)))
-
-(defun top-level-binding-value (binding) (caar binding))
-(defun top-level-binding-name (binding) (cdr binding))
-
-(defun (setf top-level-binding-value) (new-value binding)
-  (setf (caar binding) new-value))
+              (make-top-level-binding name)))))
 
 (defun ensure-top-level-constant (name environment thunk)
   "Return the value of NAME in ENVIRONMENT, initializing it with THUNK if unbound."
