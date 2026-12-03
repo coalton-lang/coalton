@@ -3487,6 +3487,18 @@ without reaching a fixed point within +FUNDEP-MAX-DEPTH+ rounds."
                  (relate (facts subs &optional against)
                    (improve-predicate-fundeps env facts subs :against against :equations given-equations
                                               :unify-outputs (if untouchables #'check-scoped-outputs #'unify-list)))
+                 (improve-field (field subs)
+                   ;; A saved field is a type fact, not a second instance request.
+                   ;; Its table entry cannot override a possible lexical supplier.
+                   (let ((goal (apply-substitution subs field)))
+                     (when (some (lambda (p) (given-predicate= goal p given-equations)) available)
+                       (return-from improve-field subs))
+                     (let ((suppliers (possible-suppliers goal available given-equations)))
+                       (unless suppliers (return-from improve-field (generate-fundep-subs% env goal subs)))
+                       (let* ((trial (generate-fundep-subs% env goal nil))
+                              (common (and trial (shared-fallback-bindings goal (apply-substitution trial goal)
+                                                                          trial suppliers given-equations))))
+                         (if common (compose-substitution-lists common subs) subs)))))
                  (substitute-preds (preds subs)
                    (loop :for pred :in preds
                          :for applied := (apply-substitution subs pred)
@@ -3610,7 +3622,7 @@ without reaching a fixed point within +FUNDEP-MAX-DEPTH+ rounds."
                                (when (ty-class-fundeps class)
                                  (setf new-subs (generate-fundep-subs% env applied-pred new-subs))))
                    (dolist (field table-fields)
-                     (setf new-subs (generate-fundep-subs% env (apply-substitution new-subs field) new-subs)))
+                     (setf new-subs (improve-field field new-subs)))
                    (when (and pending (not fallback-trial) (not preds-generated) (equalp new-subs subs))
                      (dolist (entry pending)
                        (destructuring-bind (original suppliers history) entry

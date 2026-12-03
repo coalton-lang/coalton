@@ -1260,32 +1260,42 @@ the operator of the expression, used in error messages."
 
 (defun residual-reflected-predicates (ordinary givens fixed subs watermark env)
   "A discarded type may be chosen privately only if all predicates depending on that choice are proved."
-  (let* ((wanted (remove-if (lambda (p) (tc:entail env givens p)) ordinary))
-         (private (and wanted (some #'tc:ty-predicate-superclass-evidence givens)
-                       (tc:scoped-fundep-substitutions env wanted givens subs watermark
-                                                      :private-parameters t :fixed-variables fixed))))
-    (unless private (return-from residual-reflected-predicates wanted))
-    (let ((links (make-hash-table :test #'eql))
-          (keep (make-hash-table :test #'eq))
-          (pending nil))
-      (dolist (s private) (setf (gethash (tc:tyvar-id (tc:substitution-from s)) links) nil))
-      (dolist (p wanted)
-        (dolist (v (tc:type-variables p))
-          (when (nth-value 1 (gethash (tc:tyvar-id v) links))
-            (push p (gethash (tc:tyvar-id v) links))))
-        (unless (tc:entail env givens (tc:apply-substitution private p))
-          (push p pending)))
-      ;; An unproved use of v keeps its determining predicate, transitively.
-      ;; Sharing a fixed lexical input alone does not connect two proofs.
-      (loop :while pending :for p := (pop pending)
-            :unless (gethash p keep)
-              :do (setf (gethash p keep) t)
-                  (dolist (v (tc:type-variables p))
-                    (let ((others (gethash (tc:tyvar-id v) links)))
-                      (when others
-                        (remhash (tc:tyvar-id v) links)
-                        (setf pending (nconc others pending))))))
-      (remove-if-not (lambda (p) (gethash p keep)) wanted))))
+  (flet ((proved-p (p) (tc:entail env givens p))
+         (trial-proof-p (p)
+           (handler-case (tc:entail env givens p)
+             (tc:ambiguous-instance-error () nil))))
+    (unless (some #'tc:ty-predicate-superclass-evidence givens)
+      (return-from residual-reflected-predicates (remove-if #'proved-p ordinary)))
+    ;; Compare actual fields first. Instance search on a still-public spelling
+    ;; can enter an ambiguous fallback for a field that is already supplied.
+    (let* ((wanted (remove-if (lambda (p) (tc:super-entail env givens p)) ordinary))
+           (private (tc:scoped-fundep-substitutions env wanted givens subs watermark
+                                                    :private-parameters t :fixed-variables fixed)))
+      (unless private (return-from residual-reflected-predicates (remove-if #'proved-p wanted)))
+      (let ((links (make-hash-table :test #'eql))
+            (keep (make-hash-table :test #'eq))
+            (pending nil))
+        (dolist (s private) (setf (gethash (tc:tyvar-id (tc:substitution-from s)) links) nil))
+        (dolist (p wanted)
+          (let ((dependent nil))
+            (dolist (v (tc:type-variables p))
+              (when (nth-value 1 (gethash (tc:tyvar-id v) links))
+                (setf dependent t)
+                (push p (gethash (tc:tyvar-id v) links))))
+            (cond
+              ((not dependent) (unless (proved-p p) (setf (gethash p keep) t)))
+              ((not (trial-proof-p (tc:apply-substitution private p))) (push p pending)))))
+        ;; An unproved use keeps the other predicates needed to determine its
+        ;; private types. A proof independent of the private choice is not a link.
+        (loop :while pending :for p := (pop pending)
+              :unless (nth-value 1 (gethash p keep))
+                :do (when (setf (gethash p keep) (not (trial-proof-p p)))
+                      (dolist (v (tc:type-variables p))
+                        (let ((others (gethash (tc:tyvar-id v) links)))
+                          (when others
+                            (remhash (tc:tyvar-id v) links)
+                            (setf pending (nconc others pending)))))))
+        (remove-if-not (lambda (p) (gethash p keep)) wanted)))))
 
 (defun reflect-expression-type-scheme (node subs env)
   (declare (type parser:node node)
@@ -2780,17 +2790,31 @@ several ways, keep the choice monomorphic until its uses are known."
                     (setf subs (unify-branch-result subs wanted chosen (branch-result-choice-node choice)))))))
   subs)
 
-(defun branch-result-environment-variables (env-vars subs)
-  ;; A lexical let may generalize independent components (e.g. the element
-  ;; of None), but not an unsolved choice or the types it depends on.
+(defun predicate-and-evidence-variables (predicates &optional subs)
+  "Free variables of these dictionary heads and their stored fields; do not open new witnesses."
+  (let ((types nil)
+        (seen (when (some #'tc:ty-predicate-superclass-evidence predicates) (make-hash-table :test #'eq))))
+    (labels ((visit (p)
+               (when seen
+                 (when (gethash p seen) (return-from visit))
+                 (setf (gethash p seen) t))
+               (dolist (ty (tc:ty-predicate-types p)) (push ty types))
+               (mapc #'visit (tc:ty-predicate-superclass-evidence p))))
+      (mapc #'visit predicates))
+    (tc:type-variables (tc:apply-substitution subs (nreverse types)))))
+
+(defun branch-result-environment-variables (env-vars subs &optional (scopes *branch-predicate-scopes*))
+  ;; A local binding may generalize independent components, but not a type
+  ;; owned by an enclosing dictionary or an outstanding result choice.
   (let ((choices (and *branch-result-scope* (branch-result-scope-choices *branch-result-scope*)))
         (fixed
-          (tc:type-variables
-           (tc:apply-substitution
-            subs (loop :for scope :in *branch-predicate-scopes*
-                       :append (loop :for obligation :in (branch-predicate-scope-obligations scope)
-                                     :append (cons (branch-predicate-obligation-predicate obligation)
-                                                   (branch-predicate-obligation-givens obligation))))))))
+          (predicate-and-evidence-variables
+           (append *enclosing-predicates*
+                   (loop :for scope :in scopes
+                         :append (loop :for obligation :in (branch-predicate-scope-obligations scope)
+                                       :append (cons (branch-predicate-obligation-predicate obligation)
+                                                     (branch-predicate-obligation-givens obligation)))))
+           subs)))
     (setf env-vars (tc:union-tys env-vars fixed))
     (if choices
         (tc:union-tys env-vars
@@ -6031,7 +6055,8 @@ as a recursive function rather than a recursive value."
 
                ;; Generalization should see outer scoped type variables, but not the
                ;; explicit binders introduced by the declaration currently being checked.
-               (env-tvars (tc-env-bindings-variables env bound-variables))
+               (env-tvars (branch-result-environment-variables (tc-env-bindings-variables env bound-variables)
+                                                              subs (rest *branch-predicate-scopes*)))
                (local-tvars (set-difference (remove-duplicates
                                              (append (tc:type-variables expr-type)
                                                      (tc:type-variables expr-preds))
@@ -6272,7 +6297,7 @@ value-restriction and variance logic used for implicit bindings."
                       (tc-note (first accessors) "accessor is ambiguous")))
 
           (let* ((expr-ty (tc:apply-substitution subs expr-ty))
-                 (env-tvars (tc-env-bindings-variables env bound-variables))
+                 (env-tvars (branch-result-environment-variables (tc-env-bindings-variables env bound-variables) subs))
                  (expr-tvars (remove-duplicates (tc:type-variables expr-ty) :test #'tc:ty=))
                  (local-tvars (set-difference expr-tvars env-tvars :test #'tc:ty=))
                  (weak-tvars

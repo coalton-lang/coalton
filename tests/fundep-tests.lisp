@@ -704,6 +704,31 @@ must be distinguished even though the predicate-only variables are ambiguous."
       (declare f (:a -> Boolean))
       (define (f x) (ignored (m x)))")))
 
+(deftest fundep-entail-matches-determined-outputs-together ()
+  (with-codegen-test-environment
+    (codegen-test-inspect
+     "(define-class (Pick :k :v (:k -> :v)) (pick (:k -> :v)))
+      (define-class (Fields :k :a :b (:k -> :a :b)))")
+    (handler-case
+        (progn
+          (codegen-test-inspect
+           "(declare bad (Pick :k (Tuple Integer String) => :k -> Boolean))
+            (define (bad k) (let (Tuple a b) = (pick k)) (let _z = (if True a b)) False)")
+          (is nil "Accepted incompatible field types"))
+      (tc:tc-error (c)
+        (is (string= "Explicit type is missing inferred predicate" (source:message c)))
+        (is (source:location (first (source:notes c))))))
+    (let ((k (tc:make-variable)) (v (tc:make-variable)))
+      (flet ((pred (a b) (tc:make-ty-predicate :class (intern "FIELDS") :types (list k a b))))
+        (let ((wanted (list (pred v v))))
+          (is (null (tc:fundep-entail entry:*global-environment*
+                                      (list (pred tc:*integer-type* tc:*string-type*)) wanted (list k))))
+          (is (tc:ty= tc:*integer-type*
+                      (tc:apply-substitution
+                       (tc:fundep-entail entry:*global-environment*
+                                         (list (pred tc:*integer-type* tc:*integer-type*)) wanted (list k))
+                       v))))))))
+
 (deftest conflicting-private-prerequisites-are-not-evidence ()
   (with-codegen-test-environment
     (codegen-test-compile

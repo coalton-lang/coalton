@@ -9,6 +9,9 @@
    #:coalton-impl/typechecker/unify
    #:coalton-impl/typechecker/environment)
   (:import-from
+   #:coalton-impl/typechecker/base
+   #:coalton-internal-type-error)
+  (:import-from
    #:coalton-impl/typechecker/substitutions
    #:apply-substitution
    #:substitution-list)
@@ -494,14 +497,7 @@ respective superclass predicate is passed to this function."
             ;; defaulted, or reported as missing from the declaration.
             (when (null expr-pred)
               (return-from fundep-entail% nil))
-            ;; So, we create substitutions based on the
-            ;; newly-determined types.
-            (loop :with expr-pred-tys := (ty-predicate-types expr-pred)
-                  :with new-subs := nil
-                  :for from-ty :in (determined pred-tys)
-                  :for to-ty :in (determined expr-pred-tys)
-                  :do (setf new-subs
-                            (compose-substitution-lists
-                             (match from-ty to-ty)
-                             new-subs))
-                  :finally (return new-subs))))))))
+            ;; One substitution must match every determined output, including
+            ;; repeated variables within an output or shared between outputs.
+            (handler-case (match-list (determined (ty-predicate-types expr-pred)) (determined pred-tys))
+              (coalton-internal-type-error () nil))))))))

@@ -975,6 +975,79 @@
       (is (tc:ty= (tc:keyword-ty-entry-type keyword) (second (tc:ty-predicate-types pred))))
       (is (tc:ty-scheme= expected got) "Reflected keyword default as ~A, expected ~A" got expected))))
 
+(deftest reflected-bindings-do-not-generalize-a-dictionary-output ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-class (Pick :k :v (:k -> :v)) (pick (:k -> :v)))
+      (define-type (Tag :a) (declare I (Tag Integer)))
+      (declare *get* (Unit -> :c)) (define *get* (fn (_) (error \"unset\")))")
+    (let ((rhs "(fn (_) (let ((v (match _tag ((I) (pick (the Integer 1)))))) v))"))
+      (dolist (binding '("(let ((f ~A)) (Tuple (the Integer (f Unit)) (the String (f Unit))))"
+                         "(let ((declare f (Unit -> :c)) (f ~A)) (f Unit))"
+                         "(rec again ((declare f (Unit -> :c)) (f ~A)) (f Unit))"
+                         "(dynamic-bind ((*get* ~A)) (*get* Unit))"))
+        (signals tc:tc-error
+          (codegen-test-inspect
+           (format nil "(declare bad (Pick Integer :v => Tag :a -> coalton/types:TypeScheme))
+                        (define (bad _tag) (type-of ~A))" (format nil binding rhs)))))
+      (codegen-test-compile
+       (format nil "(declare good (Pick Integer :v => Tag :a -> coalton/types:TypeScheme))
+                    (define (good _tag) (type-of (let ((f ~A) (declare g (:c -> :c)) (g (fn (x) x)))
+                      (Tuple (Tuple (f Unit) (f Unit)) (Tuple (g \"s\") (g True))))))" rhs)))
+    (codegen-test-compile "(define-instance (Pick Integer String) (define (pick _) (error \"unevaluated\")))")
+    (let ((got (codegen-test-eval "(good I)"))
+          (expected (tc:parse-ty-scheme (parse-form "(Tuple (Tuple :v :v) (Tuple String Boolean))" #'parser:parse-qualified-type)
+                                        entry:*global-environment*)))
+      (is (tc:ty-scheme= expected got) "Expected one captured result type, got ~A" got))))
+
+(deftest inherited-fd-facts-respect-possible-suppliers ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-type (Wrap :k) (Wrap :k))
+      (define-type (Tag :i :k) (declare AtWrap (Tag (Wrap :k) :k)))
+      (define-class (Pick :k :v (:k -> :v)))
+      (define-class (Pick :k :v => View :k :v (:k -> :v)) (view (:k -> :v)))
+      (define-instance (Pick (Wrap :k) :v => View (Wrap :k) :v) (define (view _) (error \"unevaluated\")))")
+    (let ((expected (tc:parse-ty-scheme
+                     (parse-form "(View (Wrap :x) :r => :x -> Tuple :r :v)" #'parser:parse-qualified-type)
+                     entry:*global-environment*)))
+      (codegen-test-compile
+       "(define-instance (Pick (Wrap :k) String))
+        (declare describe (Pick :i :v => Tag :i :k * :v -> coalton/types:TypeScheme))
+        (define (describe _tag _v)
+          (match _tag ((AtWrap) (type-of (fn (x) (Tuple (view (Wrap x)) _v))))))")
+      (let ((got (codegen-test-eval "(describe (the (Tag (Wrap Integer) Integer) AtWrap) \"outer\")")))
+        (is (tc:ty-scheme= expected got) "A possible supplier has an unknown output; got ~A" got)))
+    (is (tc:ty-scheme= (codegen-test-eval "(type-of (fn (x) (view (Wrap x))))")
+                       (codegen-test-eval "(type-of (fn (_) \"fallback\"))")))))
+
+(deftest discarded-private-outputs-precede-static-evidence ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-class (Fetch :k :v (:k -> :v)) (fetch (:k -> :v)))
+      (define-class (Render :k :v) (render (:k * :v -> String)))
+      (define-class ((Fetch :k :v) (Render :k :v) => Hidden :k))
+      (define-class (Choose :a :b))
+      (define-type (Tag :a) (declare I (Tag Integer)))
+      (define-instance (Choose Integer Integer => Render Integer :v) (define (render _ _) \"fallback\"))")
+    (codegen-test-compile
+     "(overlap) (define-instance (Choose :a Integer))
+      (overlap) (define-instance (Choose Integer :b))
+      (declare outside (Hidden :k => Tag :k * :k -> coalton/types:TypeScheme))
+      (define (outside _tag _k) (match _tag ((I) (type-of (progn (render _k (fetch _k)) Unit)))))
+      (declare inside (Hidden :k => Tag :k * :k -> coalton/types:TypeScheme))
+      (define (inside _tag _k) (type-of (match _tag ((I) (progn (render _k (fetch _k)) Unit)))))")
+    (signals tc:ambiguous-instance-error
+      (tc:entail entry:*global-environment* nil
+                 (tc:make-ty-predicate :class (intern "RENDER") :types (list tc:*integer-type* tc:*string-type*))))
+    (codegen-test-compile
+     "(overlap) (define-instance (Choose Integer Integer))
+      (define-instance (Fetch Integer String) (define (fetch _) (error \"unevaluated\")))
+      (define-instance (Hidden Integer))")
+    (dolist (call '("(outside I (the Integer 1))" "(inside I (the Integer 1))"))
+      (let ((got (codegen-test-eval call)))
+        (is (tc:ty-scheme= (tc:to-scheme tc:*unit-type*) got) "Reflected ~A as ~A" call got)))))
+
 (deftest reflected-accessors-use-the-common-output-constructor ()
   (with-codegen-test-environment
     (codegen-test-compile
