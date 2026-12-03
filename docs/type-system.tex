@@ -47,7 +47,7 @@
 
 \title{The type system of Coalton}
 \author{}
-\date{Source revision \texttt{5d7204d4e10f}, based on \texttt{fd01c1db}}
+\date{Source revision \texttt{898fd5bfb40b}, based on \texttt{fd01c1db}}
 \begin{document}
 \maketitle
 
@@ -765,16 +765,20 @@ given expansions when supplied). \src{solve-fundeps} iterates:
       $Q_i$, freshly instantiated for further improvement. Freshen the
       head \emph{with} the context so hidden context variables are shared
       within that occurrence only. Also compare the inherited superclass
-      fields of each new parameter. If its dictionary is selected, follow
+      fields of each new parameter; with supplied dictionaries, treat the
+      initial goals' fields the same way. If a dictionary is selected, follow
       that dictionary's inputs rather than also building a separate
       instance tree for each field. Retain the FD-bearing fields as
       type facts: a sibling prerequisite can fix their determinants
       in a later round. Apply the accumulated substitution and coalesce
       equal facts; they are neither supplied dictionaries nor residual
-      requests. If selection is stuck, the fields may
-      still improve its type on the same instance path; they do not prove
-      the subclass. On a repeated selection the solver substitutes into
-      that history and uses the same repeated-key, growth and progress
+      requests. The reduced goal's own FDs may likewise be compared with
+      supplied dictionaries after a substitution changes. This does not
+      send the goal through instance selection or the global FD table again.
+      If selection is stuck, promote the fields to goals on the same
+      instance path instead of also keeping passive copies. Having the
+      fields does not prove the subclass. On a repeated selection the solver
+      substitutes into that history and uses the same repeated-key, growth and progress
       tests as evidence search.
       Here $h_0$ and $X$ are the maximum height and free variables of the
       \emph{original input predicates} under the round's substitution
@@ -1694,7 +1698,12 @@ pending prerequisites: an intermediate variable can name a private field
 or acquire a constructor that permits the next instance match. Only the
 improvements visible at the boundary are exported. When an arm's evidence
 gives a name to a type containing a private witness, that name can be
-used inside a compound output. Materializing superclass fields does not
+used inside a compound output. Otherwise, abstract each private witness
+in the solved monotypes with one shared public parameter, reusing a
+local output variable when possible. The wanted predicates and result
+therefore agree about repeated occurrences, including beneath constructors.
+The public parameter does not itself prove the wanted predicate.
+Materializing superclass fields does not
 give an ordinary dictionary the authority of a pattern proof.
 Improvement alternates with field resolution before each indexed arm
 projects its result. With retained obligations, first propagate the result
@@ -1705,7 +1714,11 @@ the affected overloaded uses in their own arms. An obligation spanning
 several still-open components may use a supplied predicate or an instance
 head to propose a tuple of their existing spellings. A supplied predicate,
 including a superclass field, retains the variables of its lexical scope;
-only instance declarations are freshened for a new use.
+only instance declarations are freshened for a new use. While comparing a
+head with the arm's goal, hold the lexical variables fixed even if the
+enclosing definition is still inferring their types. Compare the candidate
+spellings under those same temporary skolems; the proposal uses the original
+outward types, not the skolems.
 A proposal must give each component a unique matching spelling and prove
 the affected obligations; incompatible proposals do not select a winner.
 The trial neither specializes caller types nor replaces ordinary instance
