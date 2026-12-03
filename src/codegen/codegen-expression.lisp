@@ -327,14 +327,13 @@ return (VALUES COMPRESSED-REPR T)."
   (declare (type symbol name)
            (type tc:environment env)
            (values t boolean &optional))
-  (cond
-    ((eq name 'coalton:Nil)
-     (values nil t))
-    (t
-     (alexandria:when-let ((ctor (tc:lookup-constructor env name :no-error t)))
-       (let ((type (tc:lookup-type env (tc:constructor-entry-constructs ctor) :no-error t)))
-         (when (and type (tc:type-entry-enum-repr type))
-           (values (tc:constructor-entry-compressed-repr ctor) t)))))))
+  (when (eq name 'coalton:Nil)
+    (return-from constant-constructor-compressed-repr (values nil t)))
+  (let* ((ctor (tc:lookup-constructor env name :no-error t))
+         (type (and ctor (tc:lookup-type env (tc:constructor-entry-constructs ctor) :no-error t))))
+    (if (and type (tc:type-entry-enum-repr type))
+        (values (tc:constructor-entry-compressed-repr ctor) t)
+        (values nil nil))))
 
 (defgeneric codegen-expression (node env)
   (:method ((node node-literal) env)

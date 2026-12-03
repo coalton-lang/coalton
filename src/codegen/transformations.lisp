@@ -94,55 +94,46 @@ function `renamer`, returning the new node tree."
      node)
     node))
 
+(defun constructor-wrapper-shape-p (node type-name binding-count)
+  "Return true if NODE is an embedded Lisp node with BINDING-COUNT variable
+bindings and a result type of the form (TYPE-NAME element-type). This checks
+only the shape; callers must check the Lisp body to identify the constructor."
+  (declare (type node node)
+           (type symbol type-name)
+           (type unsigned-byte binding-count)
+           (values boolean &optional))
+  (let ((type (node-type node)))
+    (and (node-lisp-p node)
+         (= binding-count (length (node-lisp-vars node)))
+         (tc:tapp-p type)
+         (tc:tycon-p (tc:tapp-from type))
+         (eq type-name (tc:tycon-name (tc:tapp-from type))))))
+
 (defun inlined-some-operand (node)
-  "If NODE is an inlined `coalton:Some` wrapper, return its argument variable node."
+  "Recognize an inlined `coalton:Some` whose entire Lisp body is (rt:cl-some arg).
+Return the Coalton local variable node bound to ARG, or NIL if NODE does not match."
   (declare (type node node)
            (values (or null node-local-variable) &optional))
-  (when (and (node-lisp-p node)
-             (= 1 (length (node-lisp-vars node)))
-             (= 1 (length (node-lisp-form node)))
-             (tc:tapp-p (node-type node))
-             (tc:tycon-p (tc:tapp-from (node-type node)))
-             (eq 'coalton:Optional (tc:tycon-name (tc:tapp-from (node-type node)))))
-    (let ((binding (first (node-lisp-vars node)))
-          (form (first (node-lisp-form node))))
-      (when (and (consp form)
-                 (eq 'rt:cl-some (first form))
-                 (consp (cdr form))
-                 (null (cddr form))
-                 (eq (car binding) (second form)))
-        (make-node-local-variable
-         :type (tc:tapp-to (node-type node))
-         :value (cdr binding))))))
+  (unless (constructor-wrapper-shape-p node 'coalton:Optional 1)
+    (return-from inlined-some-operand nil))
+  (destructuring-bind ((arg . var)) (node-lisp-vars node)
+    (when (equal (node-lisp-form node) `((rt:cl-some ,arg)))
+      (make-node-local-variable :type (tc:tapp-to (node-type node)) :value var))))
 
 (defun inlined-cons-operands (node)
-  "If NODE is an inlined `coalton:Cons` wrapper, return its two argument variable nodes."
+  "Recognize an inlined `coalton:Cons` whose entire Lisp body is (cl:cons head tail).
+Return the list of Coalton local variable nodes for HEAD and TAIL, in that order,
+and T as a second value. Return (VALUES NIL NIL) if NODE does not match."
   (declare (type node node)
            (values list boolean &optional))
-  (when (and (node-lisp-p node)
-             (= 2 (length (node-lisp-vars node)))
-             (= 1 (length (node-lisp-form node)))
-             (tc:tapp-p (node-type node))
-             (tc:tycon-p (tc:tapp-from (node-type node)))
-             (eq 'coalton:List (tc:tycon-name (tc:tapp-from (node-type node)))))
-    (let ((car-binding (first (node-lisp-vars node)))
-          (cdr-binding (second (node-lisp-vars node)))
-          (form (first (node-lisp-form node))))
-      (when (and (consp form)
-                 (eq 'cl:cons (first form))
-                 (consp (cdr form))
-                 (consp (cddr form))
-                 (null (cdddr form))
-                 (eq (car car-binding) (second form))
-                 (eq (car cdr-binding) (third form)))
-        (values
-         (list (make-node-local-variable
-                :type (tc:tapp-to (node-type node))
-                :value (cdr car-binding))
-               (make-node-local-variable
-                :type (node-type node)
-                :value (cdr cdr-binding)))
-         t)))))
+  (unless (constructor-wrapper-shape-p node 'coalton:List 2)
+    (return-from inlined-cons-operands (values nil nil)))
+  (destructuring-bind ((head . head-var) (tail . tail-var)) (node-lisp-vars node)
+    (unless (equal (node-lisp-form node) `((cl:cons ,head ,tail)))
+      (return-from inlined-cons-operands (values nil nil)))
+    (values (list (make-node-local-variable :type (tc:tapp-to (node-type node)) :value head-var)
+                  (make-node-local-variable :type (node-type node) :value tail-var))
+            t)))
 
 (defun node-variables (node &key (variable-namespace-only nil))
   "Return a deduplicated list of identifiers representing variables in

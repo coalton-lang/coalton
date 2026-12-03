@@ -67,7 +67,7 @@ local constructors can be scalar-replaced."
   (declare (type simple-string name)
            (values (or null symbol) &optional))
   (alexandria:when-let ((pkg (find-package "COALTON/CELL")))
-    (find-symbol name pkg)))
+    (values (find-symbol name pkg))))
 
 (defun cell-type-element-type (type)
   "If TYPE is `(coalton/cell:Cell :a)`, return `:a`; otherwise return NIL."
@@ -118,6 +118,20 @@ local constructors can be scalar-replaced."
                    (eq (car var-entry) (third form)))
           (cdr var-entry))))))
 
+(defun replaceable-call-p (node callee arity)
+  "Return true if NODE calls CALLEE with ARITY positional arguments, no keyword
+arguments, and no noinline annotation."
+  (declare (type node node)
+           (type symbol callee)
+           (type unsigned-byte arity)
+           (values boolean &optional))
+  (and callee
+       (typep node '(or node-application node-direct-application))
+       (eq callee (node-rator-name node))
+       (null (getf (node-properties node) ':noinline))
+       (null (node-keyword-rands node))
+       (= arity (length (node-rands node)))))
+
 (defun constructed-cell-init (node env)
   "If NODE constructs a fresh `coalton/cell:Cell`, return its initial value
 node and element type."
@@ -125,45 +139,36 @@ node and element type."
            (type tc:environment env)
            (values (or null node) (or null tc:ty) &optional))
   (let ((element-type (cell-type-element-type (node-type node))))
-    (when element-type
-      (cond
-        ;; (bind tmp init (lisp (make-cell-internal :inner tmp)))
-        ((and (node-bind-p node)
-              (eq (node-bind-name node)
-                  (lisp-cell-allocation-var (node-bind-body node))))
-         (values (node-bind-expr node) element-type))
+    (cond
+      ((null element-type)
+       (values nil nil))
 
-        ;; (let ((tmp init)) (lisp (make-cell-internal :inner tmp)))
-        ((and (node-let-p node)
-              (= 1 (length (node-let-bindings node)))
-              (let ((binding (first (node-let-bindings node))))
-                (and (eq (car binding)
-                         (lisp-cell-allocation-var (node-let-subexpr node)))
-                     (node-free-p (cdr binding) (list (car binding))))))
-         (values (cdar (node-let-bindings node)) element-type))
+      ;; Bare (lisp (make-cell-internal :inner var)) after alias elimination
+      ((node-lisp-p node)
+       (alexandria:if-let ((var (lisp-cell-allocation-var node)))
+         (values (make-coalton-variable-node element-type var env) element-type)
+         (values nil nil)))
 
-        ;; Bare (lisp (make-cell-internal :inner var)) after alias elimination
-        ((lisp-cell-allocation-var node)
-         (values (make-coalton-variable-node
-                  element-type
-                  (lisp-cell-allocation-var node)
-                  env)
-                 element-type))
+      ;; (bind tmp init (lisp (make-cell-internal :inner tmp)))
+      ((and (node-bind-p node)
+            (eq (node-bind-name node)
+                (lisp-cell-allocation-var (node-bind-body node))))
+       (values (node-bind-expr node) element-type))
 
-        ;; Direct or indirect call to (coalton/cell:new init)
-        ((and (typep node '(or node-application node-direct-application))
-              (let ((new-sym (cell-symbol "NEW")))
-                (and new-sym
-                     (eq new-sym (node-rator-name node))))
-              (null (getf (node-properties node) :noinline))
-              (null (etypecase node
-                      (node-application (node-application-keyword-rands node))
-                      (node-direct-application (node-direct-application-keyword-rands node))))
-              (= 1 (length (node-rands node))))
-         (values (first (node-rands node)) element-type))
+      ;; (let ((tmp init)) (lisp (make-cell-internal :inner tmp)))
+      ((and (node-let-p node)
+            (= 1 (length (node-let-bindings node)))
+            (let ((binding (first (node-let-bindings node))))
+              (and (eq (car binding)
+                       (lisp-cell-allocation-var (node-let-subexpr node)))
+                   (node-free-p (cdr binding) (list (car binding))))))
+       (values (cdar (node-let-bindings node)) element-type))
 
-        (t
-         (values nil nil))))))
+      ((replaceable-call-p node (cell-symbol "NEW") 1)
+       (values (first (node-rands node)) element-type))
+
+      (t
+       (values nil nil)))))
 
 (defun cell-read-node-p (node name)
   "Return true when NODE reads the cell bound to NAME."
@@ -185,14 +190,7 @@ node and element type."
               (eq (car var-entry) (second form))
               (eq name (cdr var-entry)))))
 
-      ((and read-sym
-            (typep node '(or node-application node-direct-application))
-            (eq read-sym (node-rator-name node))
-            (null (getf (node-properties node) :noinline))
-            (null (etypecase node
-                    (node-application (node-application-keyword-rands node))
-                    (node-direct-application (node-direct-application-keyword-rands node))))
-            (= 1 (length (node-rands node))))
+      ((replaceable-call-p node read-sym 1)
        (let ((arg (first (node-rands node))))
          (and (node-local-variable-p arg)
               (eq name (node-variable-value arg)))))
@@ -230,14 +228,7 @@ node and element type."
                         (eq name cel-var))
                (make-coalton-variable-node (node-type node) data-var env))))))
 
-      ((and write-sym
-            (typep node '(or node-application node-direct-application))
-            (eq write-sym (node-rator-name node))
-            (null (getf (node-properties node) :noinline))
-            (null (etypecase node
-                    (node-application (node-application-keyword-rands node))
-                    (node-direct-application (node-direct-application-keyword-rands node))))
-            (= 2 (length (node-rands node))))
+      ((replaceable-call-p node write-sym 2)
        (let ((cel-arg (first (node-rands node)))
              (data-arg (second (node-rands node))))
          (when (and (node-local-variable-p cel-arg)
@@ -313,14 +304,7 @@ node and element type."
                                            :value old-var))))))))))))
 
       ;; Uninlined (coalton/cell:swap! cel data)
-      ((and swap-sym
-            (typep node '(or node-application node-direct-application))
-            (eq swap-sym (node-rator-name node))
-            (null (getf (node-properties node) :noinline))
-            (null (etypecase node
-                    (node-application (node-application-keyword-rands node))
-                    (node-direct-application (node-direct-application-keyword-rands node))))
-            (= 2 (length (node-rands node))))
+      ((replaceable-call-p node swap-sym 2)
        (let ((cel-arg (first (node-rands node)))
              (data-arg (second (node-rands node))))
          (when (and (node-local-variable-p cel-arg)
@@ -363,14 +347,7 @@ replacement `node-match` AST."
            (type parser:identifier name value-var)
            (values (or null node) &optional))
   (let ((pop-sym (cell-symbol "POP!")))
-    (when (and pop-sym
-               (typep node '(or node-application node-direct-application))
-               (eq pop-sym (node-rator-name node))
-               (null (getf (node-properties node) :noinline))
-               (null (etypecase node
-                       (node-application (node-application-keyword-rands node))
-                       (node-direct-application (node-direct-application-keyword-rands node))))
-               (= 1 (length (node-rands node))))
+    (when (replaceable-call-p node pop-sym 1)
       (let ((cel-arg (first (node-rands node))))
         (when (and (node-local-variable-p cel-arg)
                    (eq name (node-variable-value cel-arg))
@@ -604,50 +581,35 @@ Returns (VALUES CTOR-ENTRY TYPE-ENTRY ARG-NODES)."
                    (or null tc:type-entry)
                    list
                    &optional))
-  (typecase node
-    ((or node-direct-application node-application)
-     (let ((keyword-rands (etypecase node
-                            (node-direct-application
-                             (node-direct-application-keyword-rands node))
-                            (node-application
-                             (node-application-keyword-rands node))))
-           (name (node-rator-name node)))
-       (when (and name (null keyword-rands))
-         (let* ((ctor (tc:lookup-constructor env name :no-error t))
-                (type (and ctor
-                           (tc:lookup-type env
-                                           (tc:constructor-entry-constructs ctor)
-                                           :no-error t)))
-                (rands (node-rands node)))
-           (when (and ctor
-                      type
-                      (eligible-adt-type-p type)
-                      (= (tc:constructor-entry-arity ctor) (length rands)))
-             (values ctor type rands))))))
-    ((or node-local-variable node-global-variable)
-     (let* ((name (node-variable-value node))
-            (ctor (tc:lookup-constructor env name :no-error t))
-            (type (and ctor
-                       (tc:lookup-type env
-                                       (tc:constructor-entry-constructs ctor)
-                                       :no-error t))))
-       (when (and ctor
-                  type
-                  (eligible-adt-type-p type)
-                  (zerop (tc:constructor-entry-arity ctor)))
-         (values ctor type nil))))
-    (node-lisp
-     (alexandria:if-let ((some-arg (inlined-some-operand node)))
-       (values (tc:lookup-constructor env 'coalton:Some)
-               (tc:lookup-type env 'coalton:Optional)
-               (list some-arg))
-       (multiple-value-bind (cons-args cons-p) (inlined-cons-operands node)
-         (when cons-p
-           (values (tc:lookup-constructor env 'coalton:Cons)
-                   (tc:lookup-type env 'coalton:List)
-                   cons-args)))))
-    (t
-     (values nil nil nil))))
+  (flet ((named-constructor (name args)
+           (alexandria:when-let*
+               ((ctor (and name (tc:lookup-constructor env name :no-error t)))
+                (type (and (= (tc:constructor-entry-arity ctor) (length args))
+                           (tc:lookup-type env (tc:constructor-entry-constructs ctor) :no-error t))))
+             (when (eligible-adt-type-p type)
+               (return-from named-constructor (values ctor type args))))
+           (values nil nil nil)))
+    (typecase node
+      ((or node-local-variable node-global-variable)
+       (named-constructor (node-variable-value node) nil))
+      ((or node-direct-application node-application)
+       (if (node-keyword-rands node)
+           (values nil nil nil)
+           (named-constructor (node-rator-name node) (node-rands node))))
+      (node-lisp
+       (alexandria:when-let ((arg (inlined-some-operand node)))
+         (return-from constructed-adt
+           (values (tc:lookup-constructor env 'coalton:Some)
+                   (tc:lookup-type env 'coalton:Optional)
+                   (list arg))))
+       (multiple-value-bind (args cons-p) (inlined-cons-operands node)
+         (if (not cons-p)
+             (values nil nil nil)
+             (values (tc:lookup-constructor env 'coalton:Cons)
+                     (tc:lookup-type env 'coalton:List)
+                     args))))
+      (t
+       (values nil nil nil)))))
 
 (defun force-value-binding-node (node)
   (declare (type node node)
@@ -1509,12 +1471,14 @@ rewritten unboxed initializer node and its element type."
            (type tc:environment env)
            (values (or null node) (or null tc:ty) &optional))
   (let ((element-type (cell-type-element-type (node-type expr))))
-    (when element-type
-      (multiple-value-bind (has-leaf-p ok?)
-          (collect-cell-branch-leaves expr env)
-        (when (and has-leaf-p ok?)
+    (unless element-type
+      (return-from rewrite-cell-initializer (values nil nil)))
+    (multiple-value-bind (has-leaf-p ok?)
+        (collect-cell-branch-leaves expr env)
+      (if (not (and has-leaf-p ok?))
+          (values nil nil)
           (values (rewrite-cell-branch-leaves expr element-type env)
-                  element-type))))))
+                  element-type)))))
 
 (defun scalar-replace-branching-cell-binding (name expr body env)
   "Unbox a local `Cell` binding whose initializer branches across `if`/`match`."

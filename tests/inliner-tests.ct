@@ -351,17 +351,20 @@
 
 (defun compiled-program-locally-forms (toplevel-string)
   (let* ((program (compile-test-program toplevel-string))
-         (locally-present-p nil)
-         (forms
-           (loop :for form :in (rest program)
-                 :append (if (and (consp form)
-                                  (eq 'locally (car form)))
-                             (progn
-                               (setf locally-present-p t)
-                               (rest form))
-                             (list form)))))
-    (is locally-present-p)
-    forms))
+         (locally-present-p nil))
+    (labels ((unwrap (form)
+               (case (and (consp form) (car form))
+                 (locally
+                  (setf locally-present-p t)
+                  (mapcan #'unwrap (cdr form)))
+                 (progn (mapcan #'unwrap (cdr form)))
+                 #+(and sbcl (or x86-64 arm64))
+                 (coalton-impl/codegen/calling-convention:with-current-scc-xeps
+                  (unwrap (macroexpand-1 form)))
+                 (otherwise (list form)))))
+      (let ((forms (mapcan #'unwrap (cdr program))))
+        (is locally-present-p)
+        forms))))
 
 (defun compiled-defun (forms name)
   (find-if (lambda (form)

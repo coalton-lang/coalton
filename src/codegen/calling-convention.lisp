@@ -79,6 +79,7 @@ Supports multiple coordinated entrypoints per function:
    #:synthesize-worker-abstraction
    #:synthesize-wrapper-abstraction
    #:emit-standard-defun
+   #+(and sbcl (or x86-64 arm64)) #:with-current-scc-xeps
    #:*current-block-compilation-names*
    #:emit-stale-entrypoint-stubs))
 
@@ -365,22 +366,24 @@ Supports multiple coordinated entrypoints per function:
          (entry (and tcon-name
                      (not (member tcon-name seen-type-names :test #'eq))
                      (tc:lookup-type env tcon-name :no-error t))))
-    (when (and entry
-               (= 1 (length (tc:type-entry-constructors entry)))
-               (not (tc:type-entry-newtype entry))
-               (not (tc:type-entry-enum-repr entry))
-               (not (tc:type-entry-exception-p entry))
-               (not (tc:type-entry-resumption-p entry))
-               (null (tc:type-entry-explicit-repr entry))
-               (eq (tc:lisp-type ty env) (tc:type-entry-runtime-type entry)))
-      (let* ((ctor-name (first (tc:type-entry-constructors entry)))
-             (ctor (and ctor-name (tc:lookup-constructor env ctor-name :no-error t))))
-        (when (and ctor (plusp (tc:constructor-entry-arity ctor)))
-          (multiple-value-bind (field-types ok?)
-              (instantiated-constructor-field-types ctor-name ty env)
-            (when (and ok?
-                       (= (length field-types) (tc:constructor-entry-arity ctor)))
-              (values ctor-name tcon-name field-types))))))))
+    (unless (and entry
+                 (= 1 (length (tc:type-entry-constructors entry)))
+                 (not (tc:type-entry-newtype entry))
+                 (not (tc:type-entry-enum-repr entry))
+                 (not (tc:type-entry-exception-p entry))
+                 (not (tc:type-entry-resumption-p entry))
+                 (null (tc:type-entry-explicit-repr entry))
+                 (eq (tc:lisp-type ty env) (tc:type-entry-runtime-type entry)))
+      (return-from eligible-product-type-info (values nil nil nil)))
+    (let* ((ctor-name (first (tc:type-entry-constructors entry)))
+           (ctor (and ctor-name (tc:lookup-constructor env ctor-name :no-error t))))
+      (unless (and ctor (plusp (tc:constructor-entry-arity ctor)))
+        (return-from eligible-product-type-info (values nil nil nil)))
+      (multiple-value-bind (field-types ok?)
+          (instantiated-constructor-field-types ctor-name ty env)
+        (if (and ok? (= (length field-types) (tc:constructor-entry-arity ctor)))
+            (values ctor-name tcon-name field-types)
+            (values nil nil nil))))))
 
 (defun compute-type-product-layout (ty env &optional (depth 0) seen-type-names)
   "Compute the recursive product ABI layout for TY."
