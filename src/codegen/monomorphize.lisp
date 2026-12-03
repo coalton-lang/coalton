@@ -13,6 +13,7 @@
   (:import-from
    #:coalton-impl/codegen/transformations
    #:action
+   #:specialize-node
    #:node-free-p
    #:non-escaping-bind-function-p
    #:non-escaping-let-function-names
@@ -54,19 +55,21 @@ ARGUMENTS some of which are statically known."
   (name      (util:required 'name) :type symbol        :read-only t)
   (args      (util:required 'args) :type argument-list :read-only t))
 
-(util:define-list-type compile-candidate-list compile-candidate-p)
-
 (defun propagatable-p (x)
   (not (eq x '@@unpropagated)))
 
 (defvar *callback-variant-limit* 8
   "Maximum new callback specializations per callee per compilation unit.")
 
+(defparameter *max-clones-per-root* 128)
+
 (defstruct candidate-manager
   "A CANDIDATE-MANAGER is used to deduplicate COMPILE-CANDIDATE
 recompilation, and also maintains a stack of uncompiled candidates."
   (map   (make-hash-table :test #'equalp) :type hash-table            :read-only t)
-  (stack nil :type compile-candidate-list)
+  ;; Each work item pairs a candidate with the callees on its discovery path.
+  (stack nil :type list)
+  (remaining 0 :type (integer 0))
   ;; Lambda -> private lexical reference; its name -> original lambda.
   (callbacks (make-hash-table :test #'eq) :type hash-table :read-only t)
   (clonable (make-hash-table :test #'eq) :type hash-table :read-only t)
@@ -81,28 +84,31 @@ recompilation, and also maintains a stack of uncompiled candidates."
   (let ((name (gethash candidate (candidate-manager-map candidate-manager))))
     name))
 
-(defun candidate-manager-push (candidate-manager candidate package)
-  "Push a new candidate to be compiled. This function is idempotent."
+(defun new-candidate-allowed-p (manager name ancestors)
+  (and (plusp (candidate-manager-remaining manager))
+       (not (member name ancestors :test #'eq))))
+
+(defun candidate-manager-push (candidate-manager candidate package ancestors)
+  "Reuse the exact clone, or queue a new one if the discovery path allows it."
   (declare (type candidate-manager candidate-manager)
            (type compile-candidate candidate)
            (values symbol &optional))
 
   (alexandria:when-let ((name (candidate-manager-get candidate-manager candidate)))
     (return-from candidate-manager-push name))
+  ;; A new dictionary shape can grow on every trip around a recursive cycle.
+  (unless (new-candidate-allowed-p candidate-manager (compile-candidate-name candidate) ancestors)
+    (return-from candidate-manager-push nil))
 
   (let ((new-name
           (gentemp (concatenate 'string (symbol-name (compile-candidate-name candidate)) "#")
                    package)))
 
     (setf (gethash candidate (candidate-manager-map candidate-manager)) new-name)
-    (push candidate (candidate-manager-stack candidate-manager))
+    (decf (candidate-manager-remaining candidate-manager))
+    (push (cons candidate (cons (compile-candidate-name candidate) ancestors))
+          (candidate-manager-stack candidate-manager))
     new-name))
-
-(defun candidate-manager-pop (candidate-manager)
-  "Returns a candidate that has been queued for compilation"
-  (declare (type candidate-manager candidate-manager)
-           (values (or null compile-candidate)))
-  (pop (candidate-manager-stack candidate-manager)))
 
 (defun dictionary-candidate (name args bound-variables env)
   "Return a dictionary specialization, or NIL if no parameter can be removed."
@@ -179,12 +185,10 @@ recompilation, and also maintains a stack of uncompiled candidates."
             (cond
               ;; Candidate is fully applied
               ((= (length (compile-candidate-args candidate)) (length (node-abstraction-vars node)))
-               (tc:apply-substitution
-                subs
-                (make-node-abstraction
-                 :type (tc:prepend-function-input-types arg-tys new-type)
-                 :vars new-vars
-                 :subexpr subexpr)))
+               (make-node-abstraction
+                :type (tc:prepend-function-input-types arg-tys new-type)
+                :vars new-vars
+                :subexpr subexpr))
 
               ;; Overapplication
               ((> (length (compile-candidate-args candidate)) (length (node-abstraction-vars node)))
@@ -205,24 +209,16 @@ recompilation, and also maintains a stack of uncompiled candidates."
                  (unless (every (lambda (x) (eq x '@@unpropagated)) remaining-args)
                    (util:coalton-bug "something has gone terribly wrong"))
 
-                 (tc:apply-substitution
-                  subs
-                  (make-node-abstraction
-                   :type (tc:merge-function-input-types
-                          arg-tys
-                          new-type)
-                   :vars (append new-vars remaining-names)
-                   :subexpr (make-node-application
-                             :type (tc:function-remove-arguments
-                                    new-type
-                                    num-remaining)
-                             :properties '()
-                             :rator subexpr
-                             :rands (loop :for name :in remaining-names
-                                          :for ty :in remaining-types
-                                          :collect (make-node-local-variable
-                                                    :type ty
-                                                    :value name)))))))
+                 (make-node-abstraction
+                  :type (tc:merge-function-input-types arg-tys new-type)
+                  :vars (append new-vars remaining-names)
+                  :subexpr (make-node-application
+                            :type (tc:function-remove-arguments new-type num-remaining)
+                            :properties '()
+                            :rator subexpr
+                            :rands (loop :for name :in remaining-names
+                                         :for ty :in remaining-types
+                                         :collect (make-node-local-variable :type ty :value name))))))
               ;; Underapplication
               ((< (length (compile-candidate-args candidate)) (length (node-abstraction-vars node)))
                (let* ((remaining-parameters (util:drop (length (compile-candidate-args candidate)) (node-abstraction-vars node))))
@@ -232,17 +228,16 @@ recompilation, and also maintains a stack of uncompiled candidates."
                                    :vars remaining-parameters
                                    :subexpr subexpr)))
                    (if (null new-vars)
-                       (tc:apply-substitution subs inner-abs)
-                        (tc:apply-substitution
-                         subs
-                         (make-node-abstraction
-                          :vars new-vars
-                         :type (tc:prepend-function-input-types arg-tys new-type)
-                          :subexpr inner-abs))))))
+                       inner-abs
+                       (make-node-abstraction
+                        :vars new-vars
+                        :type (tc:prepend-function-input-types arg-tys new-type)
+                        :subexpr inner-abs)))))
 
               (t
                (util:unreachable)))))
 
+      (setf new-node (specialize-node new-node subs env))
       ;; Do not apply the callee's type substitutions to the caller's lambda.
       ;; Its private lexical name identifies this candidate on recursive edges.
       (when callbacks
@@ -403,25 +398,26 @@ Key its specialization by that binding, dictionaries and type, not the fresh x's
                  (cons (node-type node) dicts)
                  (alexandria:ensure-gethash fn wrappers (make-hash-table :test #'equalp))
                  (make-node-abstraction :type (node-type node) :vars vars
-                                        :subexpr (inline-code-from-application call fn)))))))))))
+                                        :subexpr (inline-code-from-application call fn env)))))))))))
 
-(defun callback-candidate (name args manager)
+(defun callback-candidate (name args manager ancestors)
   "Key on lambda identity, not EQUALP on bodies containing user literals."
   (declare (type symbol name) (type argument-list args) (type candidate-manager manager))
   (let* ((callbacks (candidate-manager-callbacks manager))
          (counts (candidate-manager-callback-counts manager))
+         (new-variant-p (and (new-candidate-allowed-p manager name ancestors)
+                             (< (gethash name counts 0) *callback-variant-limit*)))
          (key (loop :for arg :in args
                     :collect (cond ((not (node-abstraction-p arg)) arg)
                                    ((gethash arg callbacks))
-                                   ((>= (gethash name counts 0) *callback-variant-limit*)
-                                    (return-from callback-candidate nil))
+                                   ((not new-variant-p) (return-from callback-candidate nil))
                                    (t (let ((sym (gensym "CALLBACK-")))
                                         (setf (gethash sym callbacks) arg
                                               (gethash arg callbacks)
                                               (make-node-local-variable :type (node-type arg) :value sym)))))))
          (candidate (make-compile-candidate :name name :args key)))
     (cond ((candidate-manager-get manager candidate) candidate)
-          ((< (gethash name counts 0) *callback-variant-limit*)
+          (new-variant-p
            (incf (gethash name counts 0))
            candidate))))
 
@@ -441,7 +437,7 @@ Key its specialization by that binding, dictionaries and type, not the fresh x's
                                  :rator rator :rands (nreverse args))
           rator))))
 
-(defun rewrite-callsites (node candidate-manager resolve-table package env)
+(defun rewrite-callsites (node candidate-manager resolve-table package env &optional ancestors)
   (declare (type node node)
            (type candidate-manager candidate-manager)
            (type hash-table resolve-table)
@@ -497,10 +493,10 @@ Key its specialization by that binding, dictionaries and type, not the fresh x's
                                            (callback-parameter-p code name i arity env))))
                                :do (setf (car slot) fn used t))
                        (when (and used (member '@@unpropagated args))
-                         (setf candidate (or (callback-candidate name args candidate-manager) dict)))))
+                         (setf candidate (or (callback-candidate name args candidate-manager ancestors) dict)))))
                    (when candidate
-                     (specialized-application call candidate
-                                              (candidate-manager-push candidate-manager candidate package)))))))
+                     (alexandria:when-let ((clone (candidate-manager-push candidate-manager candidate package ancestors)))
+                       (specialized-application call candidate clone)))))))
       (tr:traverse
        node
        (append
@@ -557,10 +553,11 @@ Key its specialization by that binding, dictionaries and type, not the fresh x's
 
          (binding-group nil))
 
+    (setf (candidate-manager-remaining manager) *max-clones-per-root*)
     (push (cons name (rewrite-callsites initial-code manager resolve-table package env)) binding-group)
 
-    (loop :for candidate := (candidate-manager-pop manager)
-          :while candidate
+    (loop :while (candidate-manager-stack manager)
+          :for (candidate . ancestors) := (pop (candidate-manager-stack manager))
 
           :for name := (compile-candidate-name candidate)
           :for code := (tc:lookup-reusable-code env name)
@@ -572,11 +569,11 @@ Key its specialization by that binding, dictionaries and type, not the fresh x's
           :for reusable := (funcall optimize-node (compile-candidate candidate code manager env) env name)
           :for new-code := (if prepare-candidate (funcall prepare-candidate candidate-name reusable name) reusable)
 
-          :for new-code_ := (rewrite-callsites new-code manager resolve-table package env)
+          :for new-code_ := (rewrite-callsites new-code manager resolve-table package env ancestors)
 
           :for new-code__ := (funcall optimize-node new-code_ env name)
 
-          :do (push (cons candidate-name (rewrite-callsites new-code__ manager resolve-table package env))
+          :do (push (cons candidate-name (rewrite-callsites new-code__ manager resolve-table package env ancestors))
                     binding-group)
           :do (when inline-p
                 (setf (gethash candidate-name inline-p-table) t)))

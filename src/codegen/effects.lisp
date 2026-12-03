@@ -222,7 +222,9 @@ NIL proves that the evaluation can be omitted. SCOPE contains only lexical facts
                       (list (make-node-match
                              :type (node-type (first new)) :expr (node-match-expr node)
                              :branches (mapcar (lambda (b n)
-                                                 (make-match-branch :pattern (match-branch-pattern b) :body n))
+                                                 (make-match-branch :pattern (match-branch-pattern b)
+                                                                    :index-equalities (match-branch-index-equalities b)
+                                                                    :body n))
                                                branches new)))))))))
     (t (list node))))
 

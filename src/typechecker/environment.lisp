@@ -14,6 +14,9 @@
   (:import-from
    #:coalton-impl/typechecker/substitutions
    #:apply-substitution
+   #:make-substitution
+   #:substitution-from
+   #:substitution-to
    #:substitution-list
    #:compose-substitution-lists)
   (:import-from
@@ -48,6 +51,7 @@
    #:type-entry-newtype                     ; ACCESSOR
    #:type-entry-exception-p                 ; ACCESSOR
    #:type-entry-resumption-p                ; ACCESSOR
+   #:type-entry-gadt-p                      ; ACCESSOR
    #:type-environment                       ; STRUCT
    #:constructor-entry                      ; STRUCT
    #:make-constructor-entry                 ; ACCESSOR
@@ -57,6 +61,7 @@
    #:constructor-entry-constructs           ; ACCESSOR
    #:constructor-entry-classname            ; ACCESSOR
    #:constructor-entry-compressed-repr      ; ACCESSOR
+   #:constructor-entry-gadt-p               ; ACCESSOR
    #:constructor-entry-list                 ; TYPE
    #:constructor-environment                ; STRUCT
    #:type-alias-entry                       ; STRUCT
@@ -257,10 +262,14 @@
    #:collect-fundep-vars                    ; FUNCTION
    #:given-superclass-expansions            ; FUNCTION
    #:instantiate-context-superclasses       ; FUNCTION
+   #:refine-given-superclasses              ; FUNCTION
+   #:pattern-given-equations                ; FUNCTION
+   #:given-predicate=                       ; FUNCTION
    #:context-superclasses                   ; FUNCTION
    #:*given-superclass-expansions*          ; VARIABLE
    #:update-instance-fundeps                ; FUNCTION
    #:check-instance-fundep-consistency      ; FUNCTION
+   #:match-given-fundeps                    ; FUNCTION
    #:solve-fundeps                          ; FUNCTION
    #:synchronize-type-variable-counter      ; FUNCTION
    ))
@@ -387,7 +396,8 @@
   (docstring  (util:required 'docstring)         :type (or null string)          :read-only t)
   (location   nil                                :type (or null source:location) :read-only t)
   (exception-p nil                               :type boolean                   :read-only nil)
-  (resumption-p nil                              :type boolean                   :read-only nil))
+  (resumption-p nil                              :type boolean                   :read-only nil)
+  (gadt-p       nil                              :type boolean                   :read-only t))
 
 (defmethod source:location ((self type-entry))
   (type-entry-location self))
@@ -582,7 +592,8 @@
 
   ;; If this constructor constructs a compressed-repr type then
   ;; compressed-repr is the runtime value of this nullary constructor
-  (compressed-repr (util:required 'compressed-repr) :type t                              :read-only t))
+  (compressed-repr (util:required 'compressed-repr) :type t                              :read-only t)
+  (gadt-p          nil                              :type boolean                        :read-only t))
 
 (defmethod source:docstring ((self constructor-entry))
   (constructor-entry-docstring self))
@@ -2718,19 +2729,57 @@ This function will return the single functional dependency
   (loop :for (from . to) :in (collect-fundeps env preds scope)
         :collect (cons (type-variables from) (type-variables to))))
 
-(defun context-fundep-substitutions (env preds)
+(defun context-fundep-substitutions (env preds &key (superclasses #'instantiate-superclasses)
+                                                    (unify-outputs #'unify-list))
   "Derive equalities from PREDS and their superclasses, without selecting instances."
   (declare (type environment env)
            (type ty-predicate-list preds)
            (values substitution-list &optional))
   (labels ((expand (pred)
              (let ((class (lookup-class env (ty-predicate-class pred))))
-               (cons pred (mapcan #'expand (instantiate-superclasses class pred))))))
+               (cons pred (mapcan #'expand (funcall superclasses class pred))))))
     ;; Pairwise improvement only unifies existing variables.
     (loop :with expanded := (mapcan #'expand preds)
           :for subs := nil :then new-subs
-          :for new-subs := (improve-predicate-fundeps env expanded subs)
+          :for new-subs := (improve-predicate-fundeps env expanded subs unify-outputs)
           :when (equalp subs new-subs) :return subs)))
+
+(defun refine-given-superclasses (env preds)
+  "Keep the actual dictionary fields in scope for this pattern's proof lookups."
+  (declare (type environment env) (type ty-predicate-list preds)
+           (values ty-predicate-list &optional))
+  (unless (some #'ty-predicate-superclass-evidence preds)
+    (return-from refine-given-superclasses preds))
+  (loop :for p :in (instantiate-context-superclasses env preds)
+        :collect (if (pattern-given-p p) p
+                     (make-pattern-given :class (ty-predicate-class p) :types (ty-predicate-types p)
+                                         :superclass-evidence (ty-predicate-superclass-evidence p)
+                                         :location (source:location p)))))
+
+(defun pattern-given-equations (env preds)
+  "Equalities justified by the supplied pattern dictionaries alone.
+For evidence comparison only: never apply these to inference or instance selection."
+  (let ((givens (remove-if-not #'pattern-given-p preds)))
+    (when givens
+      (flet ((equate-outputs (subs left right)
+               (loop :for l :in left :for r :in right
+                     :do (setf subs (unify-given subs l r ':all))
+                     :finally (return subs))))
+        (handler-case
+            (context-fundep-substitutions env givens
+                                          :superclasses #'context-superclasses
+                                          :unify-outputs #'equate-outputs)
+          ;; An inconsistent context is not a proof of an arbitrary conversion.
+          (context-fundep-conflict () nil))))))
+
+(defun given-predicate= (wanted given equations)
+  "Compare a request with a real field; neither predicate supplies new equations."
+  (or (type-predicate= wanted given)
+      (and equations
+           (eq (ty-predicate-class wanted) (ty-predicate-class given))
+           (= (length (ty-predicate-types wanted)) (length (ty-predicate-types given)))
+           (every #'ty= (apply-substitution equations (ty-predicate-types wanted))
+                        (apply-substitution equations (ty-predicate-types given))))))
 
 (defun check-fundep-agreement (env class-vars fundep new old)
   "Check one dependency of two instances, freshened apart as (head . context)."
@@ -3132,15 +3181,15 @@ that variable, so this falls back to the full instance list."
         (coalton-internal-type-error ()
           (values subs nil))))))
 
-(defun improve-predicate-fundeps (env preds subs)
-  "Relate every pair of predicates whose determinants are equal under SUBS."
+(defun improve-predicate-fundeps (env preds subs &optional (unify-outputs #'unify-list) (against nil against-p))
+  "Relate pairs with equal determinants under SUBS, within PREDS or from PREDS to AGAINST."
   (loop :for remaining :on preds
         :for pred := (first remaining)
         :for class-name := (ty-predicate-class pred)
         :for class := (lookup-class env class-name)
         :for class-vars := (ty-class-class-variables class)
         :when (ty-class-fundeps class)
-          :do (dolist (other (rest remaining))
+          :do (dolist (other (if against-p against (rest remaining)))
                 (when (eq class-name (ty-predicate-class other))
                   (handler-case
                       (dolist (fundep (ty-class-fundeps class))
@@ -3150,14 +3199,49 @@ that variable, so this falls back to the full instance list."
                                        (project-elements (fundep-from fundep) class-vars types)
                                        (project-elements (fundep-from fundep) class-vars other-types))
                             (setf subs
-                                  (unify-list subs
-                                              (project-elements (fundep-to fundep) class-vars types)
-                                              (project-elements (fundep-to fundep) class-vars other-types))))))
+                                  (funcall unify-outputs subs
+                                           (project-elements (fundep-to fundep) class-vars types)
+                                           (project-elements (fundep-to fundep) class-vars other-types))))))
                     (coalton-internal-type-error ()
                       (error 'context-fundep-conflict
                              :first-pred (apply-substitution subs pred)
                              :second-pred (apply-substitution subs other)))))))
   subs)
+
+(defun match-given-fundeps (env preds givens subs watermark)
+  "Return improvements to fresh wanted outputs justified by supplied dictionaries.
+Neither their determinants nor variables belonging to the enclosing scope may be solved."
+  (unless (and preds givens) (return-from match-given-fundeps nil))
+  (let* ((wanted (apply-substitution subs preds))
+         (givens (apply-substitution subs givens))
+         (visible (type-variables givens))
+         (available (loop :for given :in givens :append (superclass-closure env given)))
+         ;; Unification in the operand may have renamed an older variable to
+         ;; a fresh representative, or exposed fresh components of its type.
+         (fixed (type-variables
+                 (append available
+                         (loop :for sub :in subs :when (< (tyvar-id (substitution-from sub)) watermark)
+                                 :collect (substitution-to sub)))))
+         (local (remove-if-not (lambda (var)
+                                 (and (>= (tyvar-id var) watermark)
+                                      (not (tyvar-rigid-p var))
+                                      (not (member var fixed :test #'ty=))))
+                               (type-variables wanted))))
+    (when local
+      (flet ((match-outputs (improved left right)
+               (loop :for w :in left :for g :in right
+                     :for match := (try-unify nil (apply-substitution improved w) g)
+                     ;; An unnamed superclass field is evidence, not a type
+                     ;; that reflection can expose as a new universal variable.
+                     :when (and match
+                                (every (lambda (sub)
+                                         (and (member (substitution-from sub) local :test #'ty=)
+                                              (subsetp (type-variables (substitution-to sub)) visible :test #'ty=)))
+                                       match))
+                       :do (setf improved (compose-substitution-lists match improved))
+                     :finally (return improved))))
+        (improve-predicate-fundeps env (loop :for pred :in wanted :append (superclass-closure env pred))
+                                   nil #'match-outputs available)))))
 
 (defun solve-fundeps (env preds subs &key given-expansions)
   "First, this function creates and applies substitutions to preds based
