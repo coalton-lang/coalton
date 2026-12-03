@@ -1136,6 +1136,16 @@
   (define (hidden-nested-label (HiddenNestedBox r))
     (.label (.nested r)))
 
+  (define-struct PayloadTools
+    (transform (forall (:a) (:a -> :a))))
+  (define-struct PayloadToolbox (tools PayloadTools))
+
+  (declare transform-packed (PayloadToolbox * PackedConsumer -> String))
+  (define (transform-packed toolbox packed)
+    (match packed
+      ((WithConsumer x consume)
+       (consume ((.transform (.tools toolbox)) x)))))
+
   (define-type (HiddenMarker :a)
     HiddenMarker)
 
@@ -1196,6 +1206,9 @@
   (is (== "match" (hidden-field-match-label (HiddenFieldBox (HiddenFieldRecord 3 "match")))))
   (is (== "nested" (hidden-nested-label
                     (HiddenNestedBox (HiddenFieldOuter (HiddenFieldRecord #\x "nested"))))))
+  (let tools = (PayloadToolbox (PayloadTools (fn (x) x))))
+  (is (== "payload" (transform-packed tools (WithConsumer "payload" id))))
+  (is (== "7" (transform-packed tools (WithConsumer (the Integer 7) show-as-string))))
   (is (== "marker" (hidden-marker-describe (HiddenMarkerBox (the (HiddenMarker Integer) HiddenMarker)))))
   (is (== "pair outer" (hidden-pair-describe (HiddenValueBox 1) "outer")))
   (is (== "pair inferred" (hidden-pair-describe-inferred (HiddenValueBox Unit) "inferred")))

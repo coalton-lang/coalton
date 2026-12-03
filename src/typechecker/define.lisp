@@ -2226,25 +2226,13 @@ Returns (VALUES PREDS ACCESSORS SUBS)."
     (flet ((hidden-p (object)
              (some (lambda (var) (member var hidden :test #'tc:ty=))
                    (tc:type-variables (tc:apply-substitution subs object)))))
-      ;; Solving one accessor can expose an existential type in another, as
-      ;; in (.label (.nested r)), so repeat until no new accessor is solved.
-      ;; Each round partitions under the current SUBS, and every accessor is
-      ;; either solved or kept for CHECK-PATTERN-SCOPE.
-      (loop
-        (let ((selected (loop :for accessor :in accessors
-                              :when (hidden-p (accessor-from accessor))
-                                :collect accessor))
-              (others (loop :for accessor :in accessors
-                            :unless (hidden-p (accessor-from accessor))
-                              :collect accessor)))
-          (when (null selected)
-            (return))
-          (multiple-value-bind (unsolved accessor-subs)
-              (solve-accessors (tc:apply-substitution subs selected) global)
-            (setf subs (tc:compose-substitution-lists accessor-subs subs)
-                  accessors (append others unsolved))
-            (when (= (length unsolved) (length selected))
-              (return)))))
+      ;; Either endpoint can mention a hidden type. Solve the pending fields
+      ;; together: the receiver of one can be the result of another.
+      (when (some #'hidden-p accessors)
+        (multiple-value-bind (unsolved accessor-subs)
+            (solve-accessors (tc:apply-substitution subs accessors) global)
+          (setf subs (tc:compose-substitution-lists accessor-subs subs)
+                accessors unsolved)))
       (let ((givens (tc:apply-substitution subs *enclosing-predicates*)))
         (labels ((discharge (pred path)
                    ;; Givens are matched through superclasses only, so this
