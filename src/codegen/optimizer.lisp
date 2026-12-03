@@ -688,14 +688,178 @@ speaking, the following kinds of transformations happen:
                               :bindings hoisted
                               :subexpr (node-abstraction-subexpr node)))
 
-                   node))))
+                   node)))
+
+           (wrap-with-hoisted (subexpr hoisted)
+             (if hoisted
+                 (make-node-let
+                  :type (node-type subexpr)
+                  :bindings hoisted
+                  :subexpr subexpr)
+                 subexpr))
+
+           (lift-in-scope (bound-vars subexpr)
+             (if (null bound-vars)
+                 (funcall *traverse* subexpr)
+                 (progn
+                   (push-hoist-point bound-vars hoister)
+                   (let ((new-subexpr (funcall *traverse* subexpr))
+                         (hoisted (pop-hoist-point hoister)))
+                     (wrap-with-hoisted new-subexpr hoisted)))))
+
+           (lift-pattern-and-body (pattern body)
+             (let ((pat-vars (pattern-variables pattern)))
+               (if (null pat-vars)
+                   (values (map-pattern pattern :test-function *traverse*)
+                           (funcall *traverse* body))
+                   (let ((new-pattern
+                           (map-pattern
+                            pattern
+                            :test-function
+                            (lambda (test)
+                              (push-hoist-point pat-vars hoister)
+                              (let ((new-test (funcall *traverse* test))
+                                    (hoisted (pop-hoist-point hoister)))
+                                (cond
+                                  ((null hoisted) new-test)
+                                  ((typep new-test 'node-abstraction)
+                                   (make-node-abstraction
+                                    :type (node-type new-test)
+                                    :vars (node-abstraction-vars new-test)
+                                    :keyword-params (node-abstraction-keyword-params new-test)
+                                    :subexpr (wrap-with-hoisted (node-abstraction-subexpr new-test) hoisted)))
+                                  (t (wrap-with-hoisted new-test hoisted))))))))
+                     (values new-pattern
+                             (lift-in-scope pat-vars body)))))))
 
     (traverse
      node
      (list
       (action (:after node-application) #'lift-static-dict)
       (action (:before node-abstraction) #'handle-push-hoist-point)
-      (action (:after node-abstraction) #'handle-pop-hoist-point)))))
+      (action (:after node-abstraction) #'handle-pop-hoist-point)
+      (action (:traverse node-let node)
+        (let ((bound-vars (mapcar #'car (node-let-bindings node))))
+          (push-hoist-point bound-vars hoister)
+          (let ((new-bindings
+                  (loop :for (bname . bnode) :in (node-let-bindings node)
+                        :collect (cons bname (funcall *traverse* bnode))))
+                (new-subexpr (funcall *traverse* (node-let-subexpr node)))
+                (hoisted (pop-hoist-point hoister)))
+            (make-node-let
+             :type (node-type node)
+             :bindings new-bindings
+             :subexpr (wrap-with-hoisted new-subexpr hoisted)))))
+      (action (:traverse node-bind node)
+        (make-node-bind
+         :type (node-type node)
+         :name (node-bind-name node)
+         :expr (funcall *traverse* (node-bind-expr node))
+         :body (lift-in-scope (list (node-bind-name node)) (node-bind-body node))))
+      (action (:traverse node-values-bind node)
+        (make-node-values-bind
+         :type (node-type node)
+         :vars (node-values-bind-vars node)
+         :expr (funcall *traverse* (node-values-bind-expr node))
+         :body (lift-in-scope (node-values-bind-vars node) (node-values-bind-body node))))
+      (action (:traverse node-dynamic-extent node)
+        (make-node-dynamic-extent
+         :type (node-type node)
+         :name (node-dynamic-extent-name node)
+         :node (funcall *traverse* (node-dynamic-extent-node node))
+         :body (lift-in-scope (list (node-dynamic-extent-name node)) (node-dynamic-extent-body node))))
+      (action (:traverse node-for node)
+        (let ((bound-vars (mapcar #'node-for-binding-name (node-for-bindings node)))
+              (new-inits (loop :for b :in (node-for-bindings node)
+                               :collect (funcall *traverse* (node-for-binding-init b)))))
+          (push-hoist-point bound-vars hoister)
+          (let* ((new-steps (loop :for b :in (node-for-bindings node)
+                                  :collect (and (node-for-binding-step b)
+                                                (funcall *traverse* (node-for-binding-step b)))))
+                 (new-returns (and (node-for-returns node)
+                                   (funcall *traverse* (node-for-returns node))))
+                 (new-term (and (node-for-termination-expr node)
+                                (funcall *traverse* (node-for-termination-expr node))))
+                 (new-body (funcall *traverse* (node-for-body node)))
+                 (hoisted (pop-hoist-point hoister))
+                 (for-node
+                   (make-node-for
+                    :type (node-type node)
+                    :label (node-for-label node)
+                    :bindings (loop :for b :in (node-for-bindings node)
+                                    :for init :in new-inits
+                                    :for step :in new-steps
+                                    :collect (make-node-for-binding
+                                              :name (node-for-binding-name b)
+                                              :type (node-for-binding-type b)
+                                              :init init
+                                              :step step))
+                    :sequential-p (node-for-sequential-p node)
+                    :returns new-returns
+                    :termination-kind (node-for-termination-kind node)
+                    :termination-expr new-term
+                    :body (wrap-with-hoisted new-body hoisted))))
+            (if (and hoisted (or new-steps new-returns new-term))
+                (make-node-for
+                 :type (node-type for-node)
+                 :label (node-for-label for-node)
+                 :bindings (loop :for b :in (node-for-bindings for-node)
+                                 :collect (make-node-for-binding
+                                           :name (node-for-binding-name b)
+                                           :type (node-for-binding-type b)
+                                           :init (node-for-binding-init b)
+                                           :step (and (node-for-binding-step b)
+                                                      (wrap-with-hoisted (node-for-binding-step b) hoisted))))
+                 :sequential-p (node-for-sequential-p for-node)
+                 :returns (and (node-for-returns for-node)
+                               (wrap-with-hoisted (node-for-returns for-node) hoisted))
+                 :termination-kind (node-for-termination-kind for-node)
+                 :termination-expr (and (node-for-termination-expr for-node)
+                                        (wrap-with-hoisted (node-for-termination-expr for-node) hoisted))
+                 :body (node-for-body for-node))
+                for-node))))
+      (action (:traverse node-match node)
+        (make-node-match
+         :type (node-type node)
+         :expr (funcall *traverse* (node-match-expr node))
+         :branches (mapcar
+                    (lambda (branch)
+                      (multiple-value-bind (new-pat new-body)
+                          (lift-pattern-and-body (match-branch-pattern branch)
+                                                 (match-branch-body branch))
+                        (make-match-branch
+                         :index-equalities (match-branch-index-equalities branch)
+                         :pattern new-pat
+                         :body new-body)))
+                    (node-match-branches node))))
+      (action (:traverse node-catch node)
+        (make-node-catch
+         :type (node-type node)
+         :in-place-p (node-catch-in-place-p node)
+         :expr (funcall *traverse* (node-catch-expr node))
+         :branches (mapcar
+                    (lambda (branch)
+                      (multiple-value-bind (new-pat new-body)
+                          (lift-pattern-and-body (catch-branch-pattern branch)
+                                                 (catch-branch-body branch))
+                        (make-catch-branch
+                         :exception-type (catch-branch-exception-type branch)
+                         :pattern new-pat
+                         :body new-body)))
+                    (node-catch-branches node))))
+      (action (:traverse node-resumable node)
+        (make-node-resumable
+         :type (node-type node)
+         :expr (funcall *traverse* (node-resumable-expr node))
+         :branches (mapcar
+                    (lambda (branch)
+                      (multiple-value-bind (new-pat new-body)
+                          (lift-pattern-and-body (resumable-branch-pattern branch)
+                                                 (resumable-branch-body branch))
+                        (make-resumable-branch
+                         :pattern new-pat
+                         :body new-body)))
+                    (node-resumable-branches node))))))))
 
 (defun resolve-compount-superclass (node env)
   (declare (type (or node-application node-direct-application node-global-variable) node)

@@ -674,7 +674,9 @@
               (is nil "A retained predicate must not escape an enclosing existential scope."))
           (tc:tc-error (condition)
             (is (member (source:message condition)
-                        '("Untouchable existential type escapes GADT pattern scope" "Type mismatch")
+                        '("Existential type escapes GADT pattern scope"
+                          "Unsatisfied constraint on existential type"
+                          "Type mismatch")
                         :test #'string=))))))))
 
 (deftest gadt-equality-combines-partial-superclass-evidence ()
@@ -836,6 +838,895 @@
     (is (string= "supplied" (codegen-test-eval "(supplied TS)")))
     (is (codegen-test-eval
          "(== (Tuple (rank-supplied TI) (rank-supplied TS)) (Tuple 37 \"supplied\"))"))))
+
+(deftest test-gadt-constructor-constraints ()
+  (with-codegen-test-environment
+    ;; Compile generic producers and consumers before any concrete instances exist.
+    ;; All PhantomInt variants erase to Integer at runtime, so selecting the
+    ;; unrelated caller dictionary in scope fails visibly by returning 999.
+    (codegen-test-compile
+     "(repr :transparent)
+      (define-type (PhantomInt :tag) (PhantomInt Integer))
+      (define-class (Badge :a) (badge (:a -> Integer)))
+      (define-class (Scale :a) (scale (:a -> Integer)))
+      (define-class (Badge :a => SuperBadge :a))
+      (define-class (ChainFD :a :b (:a -> :b)) (step-fd (:a -> :b)))
+
+      (define-type SomeEqPair
+        (declare PackEqPair (Eq :a => :a * :a -> SomeEqPair)))
+
+      (declare pack-pair (Eq :a => :a * :a -> SomeEqPair))
+      (define (pack-pair x y) (PackEqPair x y))
+
+      (declare same-elements (SomeEqPair -> Boolean))
+      (define (same-elements p)
+        (match p
+          ((PackEqPair x y) (== x y))))
+
+      (define-type (EqWitness :a)
+        (declare HasEq (Eq :a => EqWitness :a)))
+
+      (declare eq-with (EqWitness :a * :a * :a -> Boolean))
+      (define (eq-with w x y)
+        (match w
+          ((HasEq) (== x y))))
+
+      (define-type SomeBadgedPair
+        (declare PackBadgedPair (forall (:a) ((Badge :a) (Scale :a) => :a * :a -> SomeBadgedPair))))
+
+      (declare pack-badged (forall (:a) ((Badge :a) (Scale :a) => :a * :a -> SomeBadgedPair)))
+      (define (pack-badged x y) (PackBadgedPair x y))
+
+      (declare pack-badged-higher-order (forall (:a) ((Badge :a) (Scale :a) => :a * :a -> SomeBadgedPair)))
+      (define (pack-badged-higher-order x y)
+        (let ((ctor PackBadgedPair))
+          (ctor x y)))
+
+      (declare eval-badged-pair (Badge :b => SomeBadgedPair * :b -> Integer))
+      (define (eval-badged-pair pair _unrelated)
+        (match pair
+          ((= _whole (PackBadgedPair x y))
+           (let ((combine (fn (z) (+ (badge x) (scale z)))))
+             (combine y)))))
+
+      (define-type (BadgeWitness :a)
+        (declare HasBadge (Badge :a => BadgeWitness :a)))
+
+      (define-type (SuperBadgeWitness :a)
+        (declare HasSuperBadge (SuperBadge :a => SuperBadgeWitness :a)))
+
+      (declare make-badge-witness (Badge :a => Void -> BadgeWitness :a))
+      (define (make-badge-witness) HasBadge)
+
+      (declare eval-badge-witness (Badge :b => BadgeWitness :a * :a * :b -> Integer))
+      (define (eval-badge-witness w x _unrelated)
+        (match w
+          ((HasBadge) (badge x))))
+
+      (declare eval-super-badge-witness (Badge :b => SuperBadgeWitness :a * :a * :b -> Integer))
+      (define (eval-super-badge-witness w x _unrelated)
+        (match w
+          ((HasSuperBadge) (badge x))))
+
+      (declare eval-badge-witness-param (Badge :b => BadgeWitness :a * :a * :b -> Integer))
+      (define (eval-badge-witness-param (HasBadge) x _unrelated)
+        (badge x))
+
+      (define-type SomeNum
+        (declare PackNum (Num :a => :a -> SomeNum)))
+
+      (define-type (NumWitness :a)
+        (declare HasNum (Num :a => NumWitness :a)))
+
+      (declare packed-zero? (SomeNum -> Boolean))
+      (define (packed-zero? p)
+        (match p
+          ((PackNum 0) True)
+          ((PackNum _) False)))
+
+      (inline)
+      (declare inlined-packed-zero? (SomeNum -> Boolean))
+      (define (inlined-packed-zero? p)
+        (match p
+          ((PackNum 0) True)
+          (_ False)))
+
+      (declare call-inlined-packed-zero? (Integer -> Boolean))
+      (define (call-inlined-packed-zero? n)
+        (inlined-packed-zero? (PackNum n)))
+
+      (define-type MyNum (MkMyNum Integer))
+      (define-instance (Eq MyNum)
+        (define (== (MkMyNum a) (MkMyNum b)) (== a b)))
+      (define-instance (Num MyNum)
+        (define (+ (MkMyNum a) (MkMyNum b)) (MkMyNum (+ a b)))
+        (define (- (MkMyNum a) (MkMyNum b)) (MkMyNum (- a b)))
+        (define (* (MkMyNum a) (MkMyNum b)) (MkMyNum (* a b)))
+        (define (fromInt n) (MkMyNum n)))
+      (define-type (MaybeSame :a :b)
+        (declare IsSame (MaybeSame :a :a))
+        (declare NotSame (MaybeSame :a :b)))
+      (define-type (GuardedNumPack :x)
+        (declare MkGuardedNumPack (Num :a => :x * MaybeSame :a :x -> GuardedNumPack :x)))
+      (declare guarded-num-zero? (GuardedNumPack :x -> Boolean))
+      (define (guarded-num-zero? p)
+        (match p
+          ((MkGuardedNumPack 0 (IsSame)) True)
+          (_ False)))
+
+      (define-class (DecoderFD :k :v (:k -> :v)) (decode-key (:k -> :v)))
+      (define-class (RenderVal :v) (render-val (:v -> String)))
+      (define-type GroundDecoderPack
+        (declare MkGroundDecoderPack ((DecoderFD Integer :v) (RenderVal :v) => GroundDecoderPack)))
+      (declare run-ground-decoder (GroundDecoderPack -> String))
+      (define (run-ground-decoder p)
+        (match p
+          ((MkGroundDecoderPack) (render-val (decode-key (the Integer 1))))))
+
+      (define-class (PushColl :c :e (:c -> :e)) (push-elem (:c * :e -> :c)))
+      (define-type (BoxPushColl :e)
+        (declare MkBoxPushColl (PushColl :c :e => :c -> BoxPushColl :e)))
+      (define (push-42 bc)
+        (match bc
+          ((MkBoxPushColl c)
+           (progn (push-elem c (the Integer 42)) (values)))))
+
+      (declare shared-join-packed-num (Tuple SomeNum Boolean -> Integer))
+      (define (shared-join-packed-num p)
+        (match p
+          ((Tuple (PackNum 1) (True)) 10)
+          ((Tuple (PackNum 2) (False)) 20)
+          (_ 30)))
+
+      (declare witnessed-zero? (:a * NumWitness :a -> Boolean))
+      (define (witnessed-zero? x w)
+        (match (Tuple x w)
+          ((Tuple 0 (HasNum)) True)
+          (_ False)))
+
+      (declare param-witness-add (:a * :a * NumWitness :a -> :a))
+      (define (param-witness-add x y (HasNum)) (+ x y))
+
+      (define-type (SomeChain :c)
+        (declare PackChain ((ChainFD :a :b) (ChainFD :b :c) => :a -> SomeChain :c)))
+
+      (declare run-chain (SomeChain :c -> :c))
+      (define (run-chain p)
+        (match p
+          ((PackChain x) (step-fd (step-fd x)))))
+
+      (define-class (DefVal :a) (def-val :a))
+      (define-type (DefWitness :a)
+        (declare HasDefVal (DefVal :a => DefWitness :a)))
+
+      (declare read-def-witness (DefVal :b => DefWitness :a * :b -> :a))
+      (define (read-def-witness w _unrelated)
+        (let ((r (match w ((HasDefVal) def-val))))
+          r))
+
+      (define-class (CollFD :c :e (:c -> :e)) (cfirst (:c -> :e)))
+      (define-class (CollFD :c :e => SeqWithHiddenElem :c) (slen (:c -> UFix)))
+      (define-type (CW :c :e)
+        (declare HasCW (CollFD :c :e => :c -> CW :c :e))
+        (declare NoCW (CW :c :e)))
+      (define-type SomeSeq
+        (declare PackSeq (SeqWithHiddenElem :c => :c -> SomeSeq)))
+
+      (define (pick-cw w d)
+        (match w
+          ((HasCW c) (cfirst c))
+          ((NoCW) d)))
+
+      (define (unwrap-cw w)
+        (match w
+          ((HasCW c) (cfirst c))))
+
+      (declare some-seq-len (SomeSeq -> UFix))
+      (define (some-seq-len p)
+        (match p
+          ((PackSeq c) (slen c))))
+
+      (define-class (KeyFD :k :v (:k -> :v)))
+      (define-type (KeyWitness :k)
+        (declare HasKeyWitness ((KeyFD :k :y) (Into :y String) => KeyWitness :k)))
+
+      (declare format-keyed-match (KeyFD :k :x => KeyWitness :k * :x -> String))
+      (define (format-keyed-match w x)
+        (match w
+          ((HasKeyWitness) (into x))))
+
+      (declare format-keyed-param (KeyFD :k :x => KeyWitness :k * :x -> String))
+      (define (format-keyed-param (HasKeyWitness) x)
+        (into x))
+
+      (define-type (KeyedCollWitness :k)
+        (declare HasKeyedColl ((KeyFD :k :y) (CollFD :y String) => KeyedCollWitness :k)))
+
+      (declare take-keyed-coll (KeyFD :k :x => KeyedCollWitness :k * :x -> String))
+      (define (take-keyed-coll w x)
+        (match w
+          ((HasKeyedColl) (cfirst x))))
+
+      (define-class (KeyFD :k :x => TwoOutFD :k :x :y (:k -> :x :y))
+        (ask-two-out (:k * :x -> :y)))
+
+      (define-type (TwoOutWitness :k)
+        (declare MkTwoOutWitness ((TwoOutFD :k :h1 :h2) (RenderVal :h2) => TwoOutWitness :k)))
+
+      (declare lookup-two-out (KeyFD :k :x => TwoOutWitness :k * :k * :x -> String))
+      (define (lookup-two-out w k x)
+        (match w
+          ((MkTwoOutWitness) (render-val (ask-two-out k x)))))
+
+      (define (lookup-two-out-rankn)
+        (the (forall (:k :x) (KeyFD :k :x => TwoOutWitness :k * :k * :x -> String))
+             (fn (w k x)
+               (match w
+                 ((MkTwoOutWitness) (render-val (ask-two-out k x)))))))
+
+      (define-type (MaybeBoolKey :k)
+        (declare YesBoolKey (TwoOutFD :k Boolean Integer => MaybeBoolKey :k))
+        (declare NoBoolKey (MaybeBoolKey :k)))
+
+      (declare lookup-maybe-bool-key (KeyFD :k :x => MaybeBoolKey :k * :k * :x -> Tuple :x String))
+      (define (lookup-maybe-bool-key m k x)
+        (match m
+          ((YesBoolKey) (Tuple x (into (ask-two-out k x))))
+          ((NoBoolKey) (Tuple x \"none\"))))
+
+      (define-type (SameType :a :b)
+        (declare ReflType (SameType :a :a)))
+
+      (define-type (DecoderPack :k)
+        (declare MkDecoderPack ((DecoderFD :k :v) (RenderVal :v) => DecoderPack :k)))
+
+      (declare run-refl-ba (DecoderPack :a * SameType :b :a * :b -> String))
+      (define (run-refl-ba p same x)
+        (match p
+          ((MkDecoderPack)
+           (match same
+             ((ReflType) (render-val (decode-key x)))))))
+
+      (declare abstract-head-witness-zero? (Tuple3 :v :x (MaybeSame :v (NumWitness :x)) -> Boolean))
+      (define (abstract-head-witness-zero? t)
+        (match t
+          ((Tuple3 (HasNum) 0 (IsSame)) True)
+          (_ False)))
+
+      (define-class (ColKey :tag :key (:tag -> :key)))
+      (define-class (ColKey :tag :key => HasColKey :tag))
+      (define-class ((ColKey :tag :key) (Num :key) => NumColKey :tag :key))
+      (define-type (ColEnv :t1 :t2)
+        (declare MkColEnv ((HasColKey :t1) (NumColKey :t2 :k2) (ColKey :t1 :k1)
+                           => :k1 * MaybeSame :t1 :t2 -> ColEnv :t1 :t2)))
+
+      (declare col-env-one? (ColEnv :t1 :t2 -> Boolean))
+      (define (col-env-one? e)
+        (match e
+          ((MkColEnv 1 (IsSame)) True)
+          (_ False)))
+
+      (define-class (ColVal :key :val (:key -> :val)))
+      (define-class ((ColKey :tag :key) (ColVal :key :val) => HiddenColVal :tag :val))
+      (define-class ((ColKey :tag :key) (ColVal :key :val) (Num :val) => HiddenNumColVal :tag :val))
+      (define-type (HiddenColEnv :t1 :t2)
+        (declare MkHiddenColEnv ((HiddenColVal :t1 :v1) (HiddenNumColVal :t2 :v2)
+                                 => :v1 * MaybeSame :t1 :t2 -> HiddenColEnv :t1 :t2)))
+
+      (declare hidden-col-env-one? (HiddenColEnv :t1 :t2 -> Boolean))
+      (define (hidden-col-env-one? e)
+        (match e
+          ((MkHiddenColEnv 1 (IsSame)) True)
+          (_ False)))
+
+      (define-class (FunFD :k :f (:k -> :f))
+        (make-fun-fd (:k -> :f)))
+
+      (define-type (FunFDWitness :k)
+        (declare MkFunFDWitness ((KeyFD :k :h) (FunFD :k (:h -> :v)) (RenderVal :v) => FunFDWitness :k)))
+
+      (declare lookup-fun-fd (KeyFD :k :x => FunFDWitness :k * :k * :x -> String))
+      (define (lookup-fun-fd w k x)
+        (match w
+          ((MkFunFDWitness) (render-val ((make-fun-fd k) x)))))
+
+      (define-type (CW2 :c :e)
+        (declare HasCW2 (CollFD :c :e => :c -> CW2 :c :e))
+        (declare NoCW2 (:e -> CW2 :c :e)))
+
+      (define (cw-branch-outer-index w)
+        (match w
+          ((HasCW2 c) (+ (cfirst c) (the Integer 1)))
+          ((NoCW2 x) (if (== x \"\") 0 1))))
+
+      (declare same-val (:a * :a -> :a))
+      (define (same-val x _y) x)
+
+      (define (cw-branch-outer-param w y)
+        (match w
+          ((HasCW2 c) (let ((_ignored (same-val y (cfirst c)))) 0))
+          ((NoCW2 x) (if (== x \"\") (if (== y (the Integer 5)) 0 1) 1))))
+
+      (define-type SomeThingExist (declare MkSomeThingExist (:z -> SomeThingExist)))
+      (declare e-len-exist (SeqWithHiddenElem :c => :c * SomeThingExist -> UFix))
+      (define (e-len-exist c s)
+        (match s
+          ((MkSomeThingExist _) (slen c))))
+
+      (define-type (CW5 :c :e)
+        (declare HasCW5 (CollFD :c (List :e) => :c * :z -> CW5 :c :e))
+        (declare NoCW5 (:e -> CW5 :c :e)))
+
+      (define (cw5-outer-with-exist w ys)
+        (let ((n (coalton/list:length ys)))
+          (match w
+            ((HasCW5 c _) (let ((_ignored (same-val ys (cfirst c)))) n))
+            ((NoCW5 x) (if (== x \"\") (+ n (coalton/list:length (the (List Integer) ys))) n)))))
+
+      (define-type (FunFDMultiWitness :k)
+        (declare MkFunFDMultiWitness ((KeyFD :k :h) (FunFD :k (:h -> Boolean * String)) => FunFDMultiWitness :k)))
+
+      (define (discard-fun-fd-multi-rankn)
+        (the (forall (:k :x) (KeyFD :k :x => FunFDMultiWitness :k * :k * :x -> Unit))
+             (fn (w k x)
+               (match w
+                 ((MkFunFDMultiWitness)
+                  ((make-fun-fd k) x)
+                  Unit)))))
+
+      (define-class (Fd3 :k :tag :out (:k -> :out))
+        (use-fd3 (:k * :tag * :out -> Unit)))
+      (define-type (TwoWithHidden :a)
+        (declare LeftWH (Fd3 :a :h Integer => :h -> TwoWithHidden :a))
+        (declare RightWH (Fd3 :a :h String => :h -> TwoWithHidden :a)))
+      (declare same-wh (TwoWithHidden :a * :a -> Unit))
+      (define (same-wh _ _) Unit)
+      (define (f-wh t k out)
+        (let _ = (same-wh t k))
+        (match t
+          ((LeftWH _h) (use-fd3 k True out))
+          ((RightWH _h) (use-fd3 k True out))))
+
+      (define-type (MaybeCW4 :c)
+        (declare HasCW4 (CollFD :c :e => :c -> MaybeCW4 :c))
+        (declare NoCW4 (:c -> MaybeCW4 :c)))
+      (define (check-cw4 w y)
+        (match w
+          ((HasCW4 c) (let ((_ignored (same-val y (cfirst c)))) 0))
+          ((NoCW4 c) (let ((_ignored (same-val y (cfirst c)))) 1))))
+
+      (declare ok-cw4-match (forall (:c :e) (CollFD :c :e => MaybeCW4 :c -> :e)))
+      (define (ok-cw4-match w)
+        (match w
+          ((HasCW4 c) (cfirst c))
+          ((NoCW4 c) (cfirst c))))
+
+      (define-struct (ProbeHolder :k) (key :k))
+      (define-struct (ProbeRow :k) (label Integer) (tag :k))
+      (define-class (ProbeLookup :k :r (:k -> :r))
+        (get-probe (:k -> :r)))
+      (define-type SomeProbeBox
+        (declare MkSomeProbeBox (ProbeLookup :k (ProbeRow :k) => ProbeHolder :k -> SomeProbeBox)))
+      (declare read-probe-label (SomeProbeBox -> Integer))
+      (define (read-probe-label b)
+        (match b
+          ((MkSomeProbeBox h) (.label (get-probe (.key h))))))
+
+      (define-type (WrapProbe :k) (WrapProbe :k))
+      (define-class (ReadProbe :w :v (:w -> :v))
+        (read-probe (:w -> :v)))
+      (define-instance (DecoderFD :k :v => ReadProbe (WrapProbe :k) :v)
+        (define (read-probe (WrapProbe k)) (decode-key k)))
+      (define-type SomeWrappedProbe
+        (declare PackWrappedProbe ((DecoderFD :k :v) (RenderVal :v) => :k -> SomeWrappedProbe)))
+      (declare run-wrapped-probe (SomeWrappedProbe -> String))
+      (define (run-wrapped-probe p)
+        (match p
+          ((PackWrappedProbe k) (render-val (read-probe (WrapProbe k))))))
+
+      (declare run-ground-wrapped-probe (GroundDecoderPack * ProbeHolder Integer -> String))
+      (define (run-ground-wrapped-probe p h)
+        (match p
+          ((MkGroundDecoderPack)
+           (let _ = (render-val (decode-key (.key h))))
+           (render-val (read-probe (WrapProbe (the Integer 1)))))))
+
+      (define-class (ReadProbeRow :w :r (:w -> :r))
+        (read-probe-row (:w -> :r)))
+      (define-instance (ProbeLookup :k :r => ReadProbeRow (WrapProbe :k) :r)
+        (define (read-probe-row (WrapProbe k)) (get-probe k)))
+      (declare read-wrapped-probe-label (SomeProbeBox -> Integer))
+      (define (read-wrapped-probe-label b)
+        (match b
+          ((MkSomeProbeBox h) (.label (read-probe-row (WrapProbe (.key h)))))))
+
+      (define-type SomeTwoStepProbe
+        (declare PackTwoStepProbe ((DecoderFD :k1 :k2) (DecoderFD :k2 :v) (RenderVal :v)
+                                   => :k1 -> SomeTwoStepProbe)))
+      (declare run-two-step-probe (SomeTwoStepProbe -> String))
+      (define (run-two-step-probe p)
+        (match p
+          ((PackTwoStepProbe k1)
+           (render-val (read-probe (WrapProbe (read-probe (WrapProbe k1))))))))
+
+      (define-class (ShowableVal :a)
+        (show-val (:a -> String)))
+      (define-class (FormatAsVal :a :out (:a -> :out))
+        (format-as-val (:a -> :out)))
+      (define-instance (ShowableVal :a => FormatAsVal :a String)
+        (define (format-as-val x) (show-val x)))
+      (define-type SomeShowableVal
+        (declare PackShowableVal (ShowableVal :a => :a -> SomeShowableVal)))
+      (declare into-format-some-val (SomeShowableVal -> String))
+      (define (into-format-some-val s)
+        (match s
+          ((PackShowableVal x) (into (format-as-val x)))))
+
+      (define-class (PairFD :c :h :e (:c -> :e))
+        (pfirst (:c * :h -> :e)))
+      (define-instance (CollFD :c :e => PairFD :c :h :e)
+        (define (pfirst c _h) (cfirst c)))
+      (define-type (MaybePCW :c)
+        (declare HasPCW (PairFD :c :h :e => :c * :h -> MaybePCW :c))
+        (declare NoPCW (:c * Boolean -> MaybePCW :c)))
+      (define (check-pcw w y)
+        (match w
+          ((HasPCW c h) (let ((_ignored (same-val y (pfirst c h)))) 0))
+          ((NoPCW c b) (let ((_ignored (same-val y (pfirst c b)))) 1))))
+
+      (define-type (OuterPCW :c :e)
+        (declare MkOuterPCW (PairFD :c :h :e => :h -> OuterPCW :c :e)))
+      (declare ok-nested-pcw (forall (:c :e) (OuterPCW :c :e * MaybePCW :c -> :e)))
+      (define (ok-nested-pcw ow mw)
+        (match ow
+          ((MkOuterPCW h1)
+           (match mw
+             ((HasPCW c _h2) (pfirst c h1))
+             ((NoPCW c _b) (pfirst c h1))))))
+
+      (define-type (TaggedColl :t :c) (TaggedColl :t :c))
+      (define-instance (CollFD :c :e => CollFD (TaggedColl :t :c) :e)
+        (define (cfirst (TaggedColl _ c)) (cfirst c)))
+      (define-type (TwoTagged :c)
+        (declare LeftTagged (CollFD (TaggedColl :h :c) Integer => :h * :c -> TwoTagged :c))
+        (declare RightTagged (CollFD (TaggedColl :h :c) String => :h * :c -> TwoTagged :c)))
+      (define (f-tagged t out)
+        (match t
+          ((LeftTagged h c) (let ((_ignored (same-val out (cfirst (TaggedColl h c))))) 0))
+          ((RightTagged h c) (let ((_ignored (same-val out (cfirst (TaggedColl h c))))) 1))))
+
+      (declare repack-eq-optional (SomeEqPair -> SomeEqPair))
+      (define (repack-eq-optional p)
+        (match p
+          ((PackEqPair x y) (PackEqPair (Some x) (Some y)))))
+
+      (declare check-pcw-decl2 (forall (:c :e) (CollFD :c :e => MaybePCW :c -> :e)))
+      (define (check-pcw-decl2 w)
+        (match w
+          ((HasPCW c _h) (pfirst c True))
+          ((NoPCW c b) (pfirst c b))))
+
+      (define (check-pcw-local2 w)
+        (match w
+          ((HasPCW c _h) (let ((_x (pfirst c True))) 0))
+          ((NoPCW c b) (let ((_x (pfirst c b))) 1))))
+
+      (define (use-pcw-mono w)
+        (let ((r (match w
+                   ((HasPCW c h) (let ((_v (pfirst c h)) (_o (pfirst c True))) c))
+                   ((NoPCW c b) (let ((_o (pfirst c b))) c)))))
+          (the (List Integer) r)))
+
+      (define-class (ExtraProbe :k)
+        (extra-probe (:k -> Integer)))
+      (define-class (ReadProbeExtra :w :v (:w -> :v))
+        (read-probe-extra (:w -> :v)))
+      (define-instance ((DecoderFD :k :v) (ExtraProbe :k) => ReadProbeExtra (WrapProbe :k) :v)
+        (define (read-probe-extra (WrapProbe k))
+          (let _ = (extra-probe k))
+          (decode-key k)))
+      (declare tie-decoder-pack (DecoderPack :b * MaybeSame :a :b * :a -> Unit))
+      (define (tie-decoder-pack _ _ _) Unit)
+      (define (run-maybe-same-extra p ms x)
+        (let _ = (tie-decoder-pack p ms x))
+        (match p
+          ((MkDecoderPack)
+           (match ms
+             ((IsSame) (render-val (read-probe-extra (WrapProbe x))))
+             ((NotSame) \"not-same\")))))
+
+      (define-class (StepA :k :mid (:k -> :mid))
+        (step-a (:k -> :mid)))
+      (define-class (StepB :mid :out (:mid -> :out))
+        (step-b (:mid -> :out)))
+      (define-class ((StepA :k :mid) (StepB :mid :out) => CombinedSteps :k :out)
+        (run-combined-steps (:k -> :out)))
+      (declare test-combined-steps ((StepA :k :m) (StepB :m :out) (CombinedSteps :k :out) => :k -> Integer))
+      (define (test-combined-steps k)
+        (let ((_x (run-combined-steps k)))
+          0))
+
+      (define-class (TwoStepProbe :w :v (:w -> :v))
+        (two-step-probe (:w -> :v)))
+      (define-instance ((DecoderFD :k :m) (DecoderFD :m :v) => TwoStepProbe (WrapProbe :k) :v)
+        (define (two-step-probe (WrapProbe k))
+          (decode-key (decode-key k))))
+      (declare run-two-step-instance (SomeTwoStepProbe -> String))
+      (define (run-two-step-instance p)
+        (match p
+          ((PackTwoStepProbe k1)
+           (render-val (two-step-probe (WrapProbe k1))))))
+
+      (define-type (WrapN :k) (WrapN :k))
+      (define-class (ReadN :w :v (:w -> :v))
+        (read-n (:w -> :v)))
+      (define-instance (ReadN :k :v => ReadN (WrapN :k) :v)
+        (define (read-n (WrapN k)) (read-n k)))
+      (define-type ReadNPack
+        (declare MkReadNPack ((ReadN Integer :v) (RenderVal :v) => ReadNPack)))
+      (declare run-nine-wrap-probe (ReadNPack -> String))
+      (define (run-nine-wrap-probe p)
+        (match p
+          ((MkReadNPack)
+           (render-val
+            (read-n
+             (WrapN (WrapN (WrapN (WrapN (WrapN
+              (WrapN (WrapN (WrapN (WrapN (the Integer 1)))))))))))))))
+
+      (define-type SomeOrdPair (declare PackOrdPair (Ord :a => :a * :a -> SomeOrdPair)))
+      (inline)
+      (declare helper-eq-twice (Eq :a => :a * :a -> Tuple SomeEqPair Boolean))
+      (define (helper-eq-twice x y)
+        (Tuple (PackEqPair (Some x) (Some y)) (== x y)))
+      (declare caller-ord (SomeOrdPair -> Tuple SomeEqPair Boolean))
+      (define (caller-ord p)
+        (match p
+          ((PackOrdPair x y) (helper-eq-twice x y))))
+
+      (define-type SomeCombined
+        (declare PackCombined ((CombinedSteps :k :v) (RenderVal :v) => :k -> SomeCombined)))
+      (declare run-some-combined (SomeCombined -> String))
+      (define (run-some-combined p)
+        (match p
+          ((PackCombined k) (render-val (run-combined-steps k)))))
+
+      (define-class (MultiFD :k :a :b (:k -> :a :b))
+        (ask-multi-fd (:k -> Tuple :a :b)))
+      (define-type SomeMultiFD
+        (declare PackMultiFD (MultiFD :k Integer :y => :k -> SomeMultiFD)))
+      (declare discard-multi-fd (SomeMultiFD -> Integer))
+      (define (discard-multi-fd p)
+        (match p
+          ((PackMultiFD k)
+           (match (ask-multi-fd k)
+             ((Tuple n _) n)))))
+
+      (declare run-two-step-with-keys (KeyWitness :t * KeyWitness :t * SomeTwoStepProbe -> String))
+      (define (run-two-step-with-keys w1 w2 p)
+        (match w1
+          ((HasKeyWitness)
+           (match w2
+             ((HasKeyWitness)
+              (match p
+                ((PackTwoStepProbe k1)
+                 (render-val (two-step-probe (WrapProbe k1))))))))))
+
+      (define-class (StepWrap1 :k :mid (:k -> :mid))
+        (step-wrap-1 (:k -> :mid)))
+      (define-class (StepWrap2 :mid :v (:mid -> :v))
+        (step-wrap-2 (:mid -> :v)))
+      (define-instance (DecoderFD :m :v => StepWrap2 (WrapProbe :m) :v)
+        (define (step-wrap-2 (WrapProbe m)) (decode-key m)))
+      (define-class (TwoStepWrap :w :v (:w -> :v))
+        (two-step-wrap (:w -> :v)))
+      (define-instance ((StepWrap1 :k :mid) (StepWrap2 :mid :v) => TwoStepWrap (WrapProbe :k) :v)
+        (define (two-step-wrap (WrapProbe k))
+          (step-wrap-2 (step-wrap-1 k))))
+      (define-type SomeTwoStepWrap
+        (declare PackTwoStepWrap ((StepWrap1 :k (WrapProbe :m)) (DecoderFD :m :v) (RenderVal :v)
+                                  => :k -> SomeTwoStepWrap)))
+      (declare run-two-step-wrap (SomeTwoStepWrap -> String))
+      (define (run-two-step-wrap p)
+        (match p
+          ((PackTwoStepWrap k)
+           (render-val (two-step-wrap (WrapProbe k))))))
+
+      (define-class (GlobalFD :c :m (:c -> :m))
+        (global-fd (:c -> :m)))
+      (define-instance (GlobalFD Integer String)
+        (define (global-fd _) \"abc\"))
+      (define-class (HiddenCheck :h :m)
+        (check-hidden (:h * :m -> Integer)))
+      (define-class (MyGlobalCheck :w :h)
+        (run-my-global-check (:w * :h -> Integer)))
+      (define-instance ((GlobalFD :c :m) (HiddenCheck :h :m) => MyGlobalCheck (WrapProbe :c) :h)
+        (define (run-my-global-check (WrapProbe c) h)
+          (check-hidden h (global-fd c))))
+      (define-type SomeHiddenCheck
+        (declare MkSomeHiddenCheck (HiddenCheck :h String => :h -> SomeHiddenCheck)))
+      (declare call-my-global-check (SomeHiddenCheck -> Integer))
+      (define (call-my-global-check s)
+        (match s
+          ((MkSomeHiddenCheck h)
+           (run-my-global-check (WrapProbe (the Integer 7)) h))))
+
+      (define-exception BadgedErr
+        (BadgedErr SomeBadgedPair))
+
+      (define-resumption (UseBadged SomeBadgedPair))
+
+      (declare catch-badged-pair (Badge :b => SomeBadgedPair * :b -> Integer))
+      (define (catch-badged-pair p _unrelated)
+        (catch (progn (throw (BadgedErr p)) 0)
+          ((BadgedErr (PackBadgedPair x y)) (+ (badge x) (scale y)))))
+
+      (declare handle-badged-pair (Badge :b => SomeBadgedPair * :b -> Integer))
+      (define (handle-badged-pair p _unrelated)
+        (resumable (handle (progn (throw (BadgedErr p)) 0)
+                     ((BadgedErr (PackBadgedPair x y))
+                      (resume-to (UseBadged (PackBadgedPair x y)))
+                      0))
+          ((UseBadged (PackBadgedPair a b)) (+ (badge a) (scale b)))))")
+    ;; Install concrete instances after the generic producers and consumers are compiled.
+    (codegen-test-compile
+     "(define-instance (Badge (PhantomInt Integer))
+        (define (badge (PhantomInt n)) (+ 100 n)))
+      (define-instance (Scale (PhantomInt Integer))
+        (define (scale (PhantomInt n)) (* 10 n)))
+      (define-instance (SuperBadge (PhantomInt Integer)))
+      (define-instance (Badge (PhantomInt String))
+        (define (badge (PhantomInt n)) (+ 200 n)))
+      (define-instance (Scale (PhantomInt String))
+        (define (scale (PhantomInt n)) (* 100 n)))
+      (define-instance (Badge (PhantomInt Boolean))
+        (define (badge (PhantomInt _)) 999))
+      (define-instance (ChainFD Integer String)
+        (define (step-fd n) (into n)))
+      (define-instance (ChainFD String UFix)
+        (define (step-fd s) (coalton/string:length s)))
+      (define-instance (DefVal (PhantomInt Integer))
+        (define def-val (PhantomInt 77)))
+      (define-instance (DefVal (PhantomInt Boolean))
+        (define def-val (PhantomInt 888)))
+      (define-instance (CollFD (List :x) :x)
+        (define (cfirst xs)
+          (match xs
+            ((Cons x _) x)
+            ((Nil) (error \"empty\")))))
+      (define-instance (SeqWithHiddenElem (List :x))
+        (define (slen xs) (coalton/list:length xs)))
+      (define-instance (KeyFD Integer Integer))
+      (define-instance (DecoderFD Integer Integer)
+        (define (decode-key k) (+ k 10)))
+      (define-instance (RenderVal Integer)
+        (define (render-val n) (into n)))
+      (define-instance (PushColl (List :x) :x)
+        (define (push-elem xs x) (Cons x xs)))
+      (define-instance (ColKey String String))
+      (define-instance (HasColKey String))
+      (define-instance (ColKey MyNum MyNum))
+      (define-instance (HasColKey MyNum))
+      (define-instance (NumColKey MyNum MyNum))
+      (define-instance (ColVal String String))
+      (define-instance (HiddenColVal String String))
+      (define-instance (ColVal MyNum MyNum))
+      (define-instance (HiddenColVal MyNum MyNum))
+      (define-instance (HiddenNumColVal MyNum MyNum))
+      (define-instance (FunFD Integer (Integer -> Integer))
+        (define (make-fun-fd k) (fn (x) (+ k x))))
+      (define-instance (ProbeLookup Integer (ProbeRow Integer))
+        (define (get-probe k) (ProbeRow (+ k 20) k)))
+      (define-instance (ShowableVal Integer)
+        (define (show-val n) (into (+ n 100))))
+      (define-instance (ExtraProbe Integer)
+        (define (extra-probe n) n))
+      (define-instance (ReadN Integer Integer)
+        (define (read-n k) (+ k 10)))
+      (define-instance (StepA Integer Integer)
+        (define (step-a k) (+ k 1)))
+      (define-instance (StepB Integer Integer)
+        (define (step-b m) (+ m 2)))
+      (define-instance (CombinedSteps Integer Integer)
+        (define (run-combined-steps k) (step-b (step-a k))))
+      (define-instance (MultiFD Integer Integer String)
+        (define (ask-multi-fd k) (Tuple (+ k 10) \"ok\")))
+      (define-instance (StepWrap1 Integer (WrapProbe Integer))
+        (define (step-wrap-1 k) (WrapProbe (+ k 3))))
+      (define-instance (HiddenCheck Boolean String)
+        (define (check-hidden _ s) ( into (coalton/string:length s))))")
+    (is (eq t (codegen-test-eval "(same-elements (pack-pair 4 4))")))
+    (is (eq nil (codegen-test-eval "(same-elements (pack-pair 4 5))")))
+    (is (eq t (codegen-test-eval "(same-elements (pack-pair \"x\" \"x\"))")))
+    (is (eq t (codegen-test-eval "(eq-with HasEq \"a\" \"a\")")))
+    (is (eq nil (codegen-test-eval "(eq-with HasEq \"a\" \"b\")")))
+    (is (eql 123 (codegen-test-eval
+                  "(eval-badged-pair
+                    (pack-badged (the (PhantomInt Integer) (PhantomInt 3))
+                                 (the (PhantomInt Integer) (PhantomInt 2)))
+                    (the (PhantomInt Boolean) (PhantomInt 0)))")))
+    (is (eql 504 (codegen-test-eval
+                  "(eval-badged-pair
+                    (pack-badged-higher-order (the (PhantomInt String) (PhantomInt 4))
+                                              (the (PhantomInt String) (PhantomInt 3)))
+                    (the (PhantomInt Boolean) (PhantomInt 0)))")))
+    (is (eql 107 (codegen-test-eval
+                  "(eval-badge-witness
+                    (make-badge-witness)
+                    (the (PhantomInt Integer) (PhantomInt 7))
+                    (the (PhantomInt Boolean) (PhantomInt 0)))")))
+    (is (eql 109 (codegen-test-eval
+                  "(eval-super-badge-witness
+                    HasSuperBadge
+                    (the (PhantomInt Integer) (PhantomInt 9))
+                    (the (PhantomInt Boolean) (PhantomInt 0)))")))
+    (is (eql 205 (codegen-test-eval
+                  "(eval-badge-witness-param
+                    HasBadge
+                    (the (PhantomInt String) (PhantomInt 5))
+                    (the (PhantomInt Boolean) (PhantomInt 0)))")))
+    (is (eq t (codegen-test-eval "(packed-zero? (PackNum (the Integer 0)))")))
+    (is (eq nil (codegen-test-eval "(packed-zero? (PackNum (the Integer 3)))")))
+    (is (eq t (codegen-test-eval "(call-inlined-packed-zero? 0)")))
+    (is (eq nil (codegen-test-eval "(call-inlined-packed-zero? 3)")))
+    (is (eq nil (codegen-test-eval
+                 "(guarded-num-zero? (the (GuardedNumPack String)
+                                          (MkGuardedNumPack \"hello\" (the (MaybeSame MyNum String) NotSame))))")))
+    (is (eq t (codegen-test-eval
+               "(guarded-num-zero? (MkGuardedNumPack (MkMyNum 0) IsSame))")))
+    (is (string= "11" (codegen-test-eval "(run-ground-decoder MkGroundDecoderPack)")))
+    (codegen-test-eval "(push-42 (MkBoxPushColl (Cons (the Integer 1) Nil)))")
+    (is (eql 10 (codegen-test-eval "(shared-join-packed-num (Tuple (PackNum (the Integer 1)) True))")))
+    (is (eql 30 (codegen-test-eval "(shared-join-packed-num (Tuple (PackNum (the Integer 1)) False))")))
+    (is (eql 20 (codegen-test-eval "(shared-join-packed-num (Tuple (PackNum (the Integer 2)) False))")))
+    (is (eq t (codegen-test-eval "(witnessed-zero? (the Integer 0) HasNum)")))
+    (is (eq nil (codegen-test-eval "(witnessed-zero? (the Integer 5) HasNum)")))
+    (is (eql 15 (codegen-test-eval "(param-witness-add (the Integer 7) (the Integer 8) HasNum)")))
+    (is (eql 3 (codegen-test-eval "(run-chain (PackChain (the Integer 123)))")))
+    (is (eql 77 (codegen-test-eval
+                 "(match (read-def-witness (the (DefWitness (PhantomInt Integer)) HasDefVal)
+                                           (the (PhantomInt Boolean) (PhantomInt 0)))
+                    ((PhantomInt n) n))")))
+    (is (eql 11 (codegen-test-eval "(pick-cw (HasCW (Cons (the Integer 11) Nil)) 99)")))
+    (is (eql 99 (codegen-test-eval "(pick-cw (the (CW (List Integer) Integer) NoCW) 99)")))
+    (is (eql 23 (codegen-test-eval "(unwrap-cw (HasCW (Cons (the Integer 23) Nil)))")))
+    (is (eql 2 (codegen-test-eval "(some-seq-len (PackSeq (Cons (the Integer 1) (Cons 2 Nil))))")))
+    (is (string= "42" (codegen-test-eval "(format-keyed-match (the (KeyWitness Integer) HasKeyWitness) (the Integer 42))")))
+    (is (string= "42" (codegen-test-eval "(format-keyed-param (the (KeyWitness Integer) HasKeyWitness) (the Integer 42))")))
+    (is (eq t (codegen-test-eval "(abstract-head-witness-zero? (Tuple3 HasNum (the Integer 0) IsSame))")))
+    (is (eq nil (codegen-test-eval "(abstract-head-witness-zero? (Tuple3 HasNum (the Integer 5) IsSame))")))
+    (is (eq nil (codegen-test-eval
+                 "(col-env-one? (the (ColEnv String MyNum)
+                                     (MkColEnv \"text\" (the (MaybeSame String MyNum) NotSame))))")))
+    (is (eq t (codegen-test-eval
+               "(col-env-one? (the (ColEnv MyNum MyNum) (MkColEnv (MkMyNum 1) IsSame)))")))
+    (is (eq nil (codegen-test-eval
+                 "(hidden-col-env-one? (the (HiddenColEnv String MyNum)
+                                            (MkHiddenColEnv \"text\" (the (MaybeSame String MyNum) NotSame))))")))
+    (is (eq t (codegen-test-eval
+               "(hidden-col-env-one? (the (HiddenColEnv MyNum MyNum) (MkHiddenColEnv (MkMyNum 1) IsSame)))")))
+    (is (string= "15" (codegen-test-eval
+                       "(lookup-fun-fd (the (FunFDWitness Integer) MkFunFDWitness) (the Integer 10) (the Integer 5))")))
+    (is (eql 0 (codegen-test-eval "(cw-branch-outer-index (the (CW2 (List Integer) String) (NoCW2 \"\")))")))
+    (is (eql 1 (codegen-test-eval "(cw-branch-outer-index (the (CW2 (List Integer) String) (NoCW2 \"hello\")))")))
+    (is (eql 0 (codegen-test-eval "(cw-branch-outer-param (the (CW2 (List Integer) String) (NoCW2 \"\")) 5)")))
+    (is (eql 2 (codegen-test-eval "(e-len-exist (Cons (the Integer 1) (Cons 2 Nil)) (MkSomeThingExist \"hi\"))")))
+    (is (eql 2 (codegen-test-eval "(cw5-outer-with-exist (the (CW5 (List (List Integer)) String) (NoCW5 \"\")) (Cons 1 Nil))")))
+    (is (eql 0 (codegen-test-eval "(check-cw4 (HasCW4 (Cons (the Integer 9) Nil)) 9)")))
+    (is (eql 9 (codegen-test-eval "(ok-cw4-match (HasCW4 (Cons (the Integer 9) Nil)))")))
+    (is (eql 23 (codegen-test-eval "(read-probe-label (MkSomeProbeBox (ProbeHolder (the Integer 3))))")))
+    (is (string= "42" (codegen-test-eval "(run-wrapped-probe (PackWrappedProbe (the Integer 32)))")))
+    (is (string= "11" (codegen-test-eval "(run-ground-wrapped-probe MkGroundDecoderPack (ProbeHolder (the Integer 1)))")))
+    (is (eql 23 (codegen-test-eval "(read-wrapped-probe-label (MkSomeProbeBox (ProbeHolder (the Integer 3))))")))
+    (is (string= "25" (codegen-test-eval "(run-two-step-probe (PackTwoStepProbe (the Integer 5)))")))
+    (is (string= "107" (codegen-test-eval "(into-format-some-val (PackShowableVal (the Integer 7)))")))
+    (is (eql 0 (codegen-test-eval "(check-pcw (HasPCW (Cons (the Integer 9) Nil) True) 9)")))
+    (is (eql 9 (codegen-test-eval "(ok-nested-pcw (the (OuterPCW (List Integer) Integer) (MkOuterPCW True))
+                                                  (HasPCW (Cons (the Integer 9) Nil) False))")))
+    (is (eql 0 (codegen-test-eval "(f-tagged (LeftTagged True (Cons (the Integer 9) Nil)) 9)")))
+    (is (eq t (codegen-test-eval "(same-elements (repack-eq-optional (pack-pair (the Integer 4) 4)))")))
+    (is (eq nil (codegen-test-eval "(same-elements (repack-eq-optional (pack-pair (the Integer 4) 5)))")))
+    (is (eql 9 (codegen-test-eval "(check-pcw-decl2 (HasPCW (Cons (the Integer 9) Nil) True))")))
+    (is (eql 0 (codegen-test-eval "(check-pcw-local2 (HasPCW (Cons (the Integer 9) Nil) True))")))
+    (is (eql 1 (codegen-test-eval "(coalton/list:length (use-pcw-mono (HasPCW (Cons (the Integer 9) Nil) True)))")))
+    (is (string= "14" (codegen-test-eval "(run-maybe-same-extra MkDecoderPack IsSame (the Integer 4))")))
+    (is (string= "25" (codegen-test-eval "(run-two-step-instance (PackTwoStepProbe (the Integer 5)))")))
+    (is (string= "11" (codegen-test-eval "(run-nine-wrap-probe MkReadNPack)")))
+    (is (eq t (codegen-test-eval "(snd (caller-ord (PackOrdPair (the Integer 4) 4)))")))
+    (is (string= "8" (codegen-test-eval "(run-some-combined (PackCombined (the Integer 5)))")))
+    (is (eql 17 (codegen-test-eval "(discard-multi-fd (PackMultiFD (the Integer 7)))")))
+    (is (string= "25" (codegen-test-eval
+                       "(run-two-step-with-keys (the (KeyWitness Integer) HasKeyWitness)
+                                                (the (KeyWitness Integer) HasKeyWitness)
+                                                (PackTwoStepProbe (the Integer 5)))")))
+    (is (string= "18" (codegen-test-eval "(run-two-step-wrap (PackTwoStepWrap (the Integer 5)))")))
+    (is (eql 3 (codegen-test-eval "(call-my-global-check (MkSomeHiddenCheck True))")))
+    (is (eql 123 (codegen-test-eval
+                  "(catch-badged-pair
+                    (pack-badged (the (PhantomInt Integer) (PhantomInt 3))
+                                 (the (PhantomInt Integer) (PhantomInt 2)))
+                    (the (PhantomInt Boolean) (PhantomInt 0)))")))
+    (is (eql 133 (codegen-test-eval
+                  "(handle-badged-pair
+                    (pack-badged (the (PhantomInt Integer) (PhantomInt 3))
+                                 (the (PhantomInt Integer) (PhantomInt 3)))
+                    (the (PhantomInt Boolean) (PhantomInt 0)))")))
+    (is (null coalton-impl/typechecker/define::*existential-origins*))
+    (let ((pair-val (codegen-test-eval "(pack-pair (the Integer 4) (the Integer 5))"))
+          (witness-val (codegen-test-eval "(the (EqWitness Integer) HasEq)")))
+      (is (search "PACKEQPAIR" (write-to-string pair-val :escape t :readably nil)))
+      (is (search "HASEQ" (write-to-string witness-val :escape t :readably nil)))
+      (signals print-not-readable
+        (let ((*read-eval* t))
+          (write-to-string pair-val :readably t)))
+      (signals print-not-readable
+        (let ((*read-eval* t))
+          (write-to-string witness-val :readably t)))))
+  ;; Reject missing producer constraints, sibling arm leaks, and cross-package comparisons.
+  (dolist (invalid
+            '("(define-type SomeEqPair (declare PackEqPair (Eq :a => :a * :a -> SomeEqPair)))
+               (declare bad-pack (:a * :a -> SomeEqPair))
+               (define (bad-pack x y) (PackEqPair x y))"
+              "(define-type SomeEqPair (declare PackEqPair (Eq :a => :a * :a -> SomeEqPair)))
+               (declare bad-pack-val (Void -> (:a * :a -> SomeEqPair)))
+               (define (bad-pack-val) PackEqPair)"
+              "(define-type (EqWitness :a) (declare HasEq (Eq :a => EqWitness :a)))
+               (declare bad-witness (Void -> EqWitness :a))
+               (define (bad-witness) HasEq)"
+              "(define-type (MaybeEq :a)
+                 (declare YesEq (Eq :a => MaybeEq :a))
+                 (declare NoEq (MaybeEq :a)))
+               (declare bad-sibling (MaybeEq :a * :a * :a -> Boolean))
+               (define (bad-sibling w x y)
+                 (match w ((YesEq) (== x y)) ((NoEq) (== x y))))"
+              "(define-type SomePair
+                 (declare PackEq (Eq :a => :a * :a -> SomePair))
+                 (declare PackAny (:a * :a -> SomePair)))
+               (declare bad-existential-sibling (SomePair -> Boolean))
+               (define (bad-existential-sibling p)
+                 (match p ((PackEq x y) (== x y)) ((PackAny x y) (== x y))))"
+              "(define-type SomeEqPair (declare PackEqPair (Eq :a => :a * :a -> SomeEqPair)))
+               (declare bad-cross (SomeEqPair * SomeEqPair -> Boolean))
+               (define (bad-cross p q)
+                 (match (Tuple p q)
+                   ((Tuple (PackEqPair x _) (PackEqPair y _)) (== x y))))"
+              "(define-type SomeEqPair (declare PackEqPair (Eq :a => :a * :a -> SomeEqPair)))
+               (declare bad-nested-cross (SomeEqPair * SomeEqPair -> Boolean))
+               (define (bad-nested-cross p q)
+                 (match p
+                   ((PackEqPair x _)
+                    (match q
+                      ((PackEqPair y _) (== x y))))))"
+              "(define-class (Coll :c :e (:c -> :e)) (cfirst (:c -> :e)))
+               (define-type (CW :c :e)
+                 (declare HasCW (Coll :c :e => :c -> CW :c :e))
+                 (declare NoCW (CW :c :e)))
+               (define-instance (Coll (List :x) :x)
+                 (define (cfirst xs) (match xs ((Cons x _) x) ((Nil) (error \"e\")))))
+               (define (pick w d) (match w ((HasCW c) (cfirst c)) ((NoCW) d)))
+               (define (bad) (the String (pick (HasCW (Cons (the Integer 1) Nil)) \"dflt\")))"
+              "(define-class (Coll :c :e (:c -> :e)) (cfirst (:c -> :e)))
+               (define-type (CW4 :c)
+                 (declare HasCW4 (Coll :c :e => :c -> CW4 :c)))
+               (define (bad w) (match w ((HasCW4 c) (cfirst c))))"
+              "(define-class (Coll :c :e (:c -> :e)) (cfirst (:c -> :e)))
+               (define-type (CW4 :c)
+                 (declare HasCW4 (Coll :c :e => :c -> CW4 :c)))
+               (define (bad (HasCW4 c)) (cfirst c))"
+              "(define-class (Container :c :e (:c -> :e)) (cfirst (:c -> :e)))
+               (define-type SomeC (declare MkC (Container :c :e => :c -> SomeC)))
+               (define (bad s) (match s ((MkC c) (the Integer (cfirst c)))))"
+              "(define-type (WrapBox :c) (WrapBox :c))
+               (define-class (PickFD :c :x (:c -> :x)) (pick-fd (:c -> :x)))
+               (define-class (LoopC :w :x (:w -> :x)) (loop-fn (:w -> :x)))
+               (define-instance ((LoopC (WrapBox :a) :m) (PickFD (List :a) :m) (PickFD (List :a) :x) => LoopC (WrapBox :a) :x)
+                 (define (loop-fn (WrapBox a)) (pick-fd (Cons a Nil))))
+               (define-type (G :a) (declare MkG ((PickFD (List :a) :h) => :a -> G :a)))
+               (declare ignore-val (:a -> Integer))
+               (define (ignore-val _) 0)
+               (define (boom g)
+                 (match g ((MkG a) (ignore-val (loop-fn (WrapBox a))))))"))
+    (signals tc:tc-error
+      (check-coalton-types invalid))))
 
 (deftest test-gadt-independent-existentials-have-distinct-diagnostic-names ()
   (handler-case
