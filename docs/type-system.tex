@@ -47,7 +47,7 @@
 
 \title{The type system of Coalton}
 \author{}
-\date{Source revision \texttt{5d2885dcd226}, based on \texttt{fd01c1db}}
+\date{Source revision \texttt{1d8f02923ea6}, based on \texttt{fd01c1db}}
 \begin{document}
 \maketitle
 
@@ -1461,9 +1461,10 @@ it does not allow substituting this arm's $a=\Int$ into another arm.
 Suppose an arm checks a use requiring $C\,a$ and the enclosing dictionary
 has type $C\,b$. A constructor proving $a=b$ can make these the \emph{same}
 predicate locally; merely being of class $C$ cannot. Obligations mentioning
-hidden types are solved in this scope. Repeatedly solve fields whose
-receiver mentions a hidden type. For hidden predicates try supplied
-dictionaries and their superclasses, then stably selected instance
+hidden types are solved in this scope. If the receiver or result of a
+field selection mentions a hidden type, solve pending accessors together:
+one field can determine the receiver of the next. For hidden predicates
+try supplied dictionaries and their superclasses, then stably selected instance
 prerequisites; keep unproved predicates at a repeated goal or instance-path
 depth 64. Nonhidden prerequisites can still go outward. After substitution,
 \src{check-pattern-scope} rejects a hidden variable in the outward result,
@@ -1644,8 +1645,11 @@ wildcards. \code{resumable} requires a \emph{single} result for its guarded
 expression and branches, and resumption-constructor patterns. These
 checks do not ensure that a dynamically applicable handler exists.
 \code{protect} preserves the guarded expression's result sequence and
-discards the cleanup result. \code{type-of} captures its operand's inferred
-scheme after constraint reduction and accessor resolution. The typed
+discards the cleanup result. \code{type-of} checks its operand with the
+lexical givens and index equations, but with its own result choices and
+predicate obligations, not the enclosing callable's result hints. It
+resolves these choices before quantifying, and records residual predicates
+in the reflected scheme rather than requiring them of the caller. The typed
 operand remains available for pattern checking: a later use of an enclosing
 variable can still rule out a constructor written inside \code{type-of}.
 Only the quoted $\mathsf{TypeScheme}$ reaches runtime; the operand is

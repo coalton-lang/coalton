@@ -417,21 +417,21 @@
      "(define-type (Tag :a) (declare TInt (Tag Integer)) (declare TStr (Tag String)))
       (define-struct (Hint :a) (value :a))
       (declare numbers (Tag :a -> coalton/types:TypeScheme))
-      (define (numbers tag) (return (type-of (match tag ((TInt) 1) ((TStr) 2)))))
+      (define (numbers _tag) (return (type-of (match _tag ((TInt) 1) ((TStr) 2)))))
       (declare conversions (Tag :a * :a -> coalton/types:TypeScheme))
-      (define (conversions tag x) (type-of (match tag ((TInt) (into x)) ((TStr) (into x)))))
+      (define (conversions _tag _x) (type-of (match _tag ((TInt) (into _x)) ((TStr) (into _x)))))
       (declare supplied (Into :a :b => Tag :a * :a * Hint :b -> coalton/types:TypeScheme))
-      (define (supplied tag x hint)
-        (type-of (let ((r (match tag ((TInt) (into x)) ((TStr) (into x)))))
-                   (if True r (.value hint)))))
+      (define (supplied _tag _x _hint)
+        (type-of (let ((r (match _tag ((TInt) (into _x)) ((TStr) (into _x)))))
+                   (if True r (.value _hint)))))
       (define-type (Packed :a :b) (declare Pack (:h -> Packed (List :h) (List :h))))
       (declare sample (Void -> Packed (List Integer) :b))
       (define (sample) (error \"evaluated a reflected operand\"))
       (define (items) (type-of (match (sample) ((Pack x) (Cons x Nil)))))
       (declare choose (Packed (List Integer) :b * Hint :b -> coalton/types:TypeScheme))
-      (define (choose packed hint)
-        (type-of (let ((v (match packed ((Pack x) (Cons x Nil)))))
-                   (if True v (.value hint)))))")
+      (define (choose _packed _hint)
+        (type-of (let ((v (match _packed ((Pack x) (Cons x Nil)))))
+                   (if True v (.value _hint)))))")
     (dolist (case '(("(numbers TInt)" "(Num :r => :r)")
                     ("(conversions TStr \"x\")" "((Into Integer :r) (Into String :r) => :r)")
                     ("(supplied TStr \"x\" (Hint \"y\"))" ":r")
@@ -444,20 +444,30 @@
 (deftest reflected-gadt-result-can-use-a-scoped-dictionary ()
   ;; The result of .value fixes which dictionary the inner match needs.
   ;; The dictionary and its hidden input type belong to the callback.
-  (check-coalton-types
-   "(define-type (Tag :a) (declare TInt (Tag Integer)) (declare TStr (Tag String)))
-    (define-class (Project :h :r) (project (:h -> :r)))
-    (define-struct (Hint :r) (value :r))
-    (define-type Packed
-      (declare WithCallback
-        (((forall (:i) (Project :h :r => Tag :i * :h * Hint :r -> coalton/types:TypeScheme))
-          -> coalton/types:TypeScheme) -> Packed)))
-    (declare inspect-packed (Packed -> coalton/types:TypeScheme))
-    (define (inspect-packed p)
-      (match p ((WithCallback k)
-        (k (fn (tag x hint)
-             (type-of (let ((v (match tag ((TInt) (project x)) ((TStr) (project x)))))
-                        (if True v (.value hint)))))))))"))
+  (with-codegen-test-environment
+    (codegen-test-inspect "(define-class (Project :h :r) (project (:h -> :r)))")
+    (finishes
+      (codegen-test-inspect
+       "(define-type (Tag :a) (declare TInt (Tag Integer)) (declare TStr (Tag String)))
+        (define-struct (Hint :r) (value :r))
+        (define-type Packed
+          (declare WithCallback
+            (((forall (:i) (Project :h :r => Tag :i * :h * Hint :r -> coalton/types:TypeScheme))
+              -> coalton/types:TypeScheme) -> Packed)))
+        (declare inspect-packed (Packed -> coalton/types:TypeScheme))
+        (define (inspect-packed p)
+          (match p ((WithCallback k)
+            (k (fn (_tag _x _hint)
+                 (type-of (let ((v (match _tag ((TInt) (project _x)) ((TStr) (project _x)))))
+                            (if True v (.value _hint)))))))))"))
+    (handler-case
+        (progn
+          (codegen-test-inspect
+           "(define-type Hidden (declare Hide (:h -> Hidden)))
+            (define (missing _box) (type-of (match _box ((Hide x) (project x)))))")
+          (is nil "A predicate on a freshly opened field escaped in the reflected result."))
+      (tc:tc-error (c)
+        (is (string= "Untouchable existential type escapes GADT pattern scope" (source:message c)))))))
 
 (deftest gadt-binder-evidence-cannot-escape ()
   (dolist (body '("(let (Pack x) = p) x"
