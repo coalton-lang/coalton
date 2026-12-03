@@ -123,47 +123,46 @@ local constructors can be scalar-replaced."
 node and element type."
   (declare (type node node)
            (type tc:environment env)
-           (values (or null node) (or null tc:ty) &optional))
-  (let ((element-type (cell-type-element-type (node-type node))))
-    (when element-type
-      (cond
-        ;; (bind tmp init (lisp (make-cell-internal :inner tmp)))
-        ((and (node-bind-p node)
-              (eq (node-bind-name node)
-                  (lisp-cell-allocation-var (node-bind-body node))))
-         (values (node-bind-expr node) element-type))
+           (values (or null node) &optional (or null tc:ty)))
+  (alexandria:when-let ((element-type (cell-type-element-type (node-type node))))
+    (cond
+      ;; (bind tmp init (lisp (make-cell-internal :inner tmp)))
+      ((and (node-bind-p node)
+            (eq (node-bind-name node)
+                (lisp-cell-allocation-var (node-bind-body node))))
+       (values (node-bind-expr node) element-type))
 
-        ;; (let ((tmp init)) (lisp (make-cell-internal :inner tmp)))
-        ((and (node-let-p node)
-              (= 1 (length (node-let-bindings node)))
-              (let ((binding (first (node-let-bindings node))))
-                (and (eq (car binding)
-                         (lisp-cell-allocation-var (node-let-subexpr node)))
-                     (node-free-p (cdr binding) (list (car binding))))))
-         (values (cdar (node-let-bindings node)) element-type))
+      ;; (let ((tmp init)) (lisp (make-cell-internal :inner tmp)))
+      ((and (node-let-p node)
+            (= 1 (length (node-let-bindings node)))
+            (let ((binding (first (node-let-bindings node))))
+              (and (eq (car binding)
+                       (lisp-cell-allocation-var (node-let-subexpr node)))
+                   (node-free-p (cdr binding) (list (car binding))))))
+       (values (cdar (node-let-bindings node)) element-type))
 
-        ;; Bare (lisp (make-cell-internal :inner var)) after alias elimination
-        ((lisp-cell-allocation-var node)
-         (values (make-coalton-variable-node
-                  element-type
-                  (lisp-cell-allocation-var node)
-                  env)
-                 element-type))
+      ;; Bare (lisp (make-cell-internal :inner var)) after alias elimination
+      ((lisp-cell-allocation-var node)
+       (values (make-coalton-variable-node
+                element-type
+                (lisp-cell-allocation-var node)
+                env)
+               element-type))
 
-        ;; Direct or indirect call to (coalton/cell:new init)
-        ((and (typep node '(or node-application node-direct-application))
-              (let ((new-sym (cell-symbol "NEW")))
-                (and new-sym
-                     (eq new-sym (node-rator-name node))))
-              (null (getf (node-properties node) :noinline))
-              (null (etypecase node
-                      (node-application (node-application-keyword-rands node))
-                      (node-direct-application (node-direct-application-keyword-rands node))))
-              (= 1 (length (node-rands node))))
-         (values (first (node-rands node)) element-type))
+      ;; Direct or indirect call to (coalton/cell:new init)
+      ((and (typep node '(or node-application node-direct-application))
+            (let ((new-sym (cell-symbol "NEW")))
+              (and new-sym
+                   (eq new-sym (node-rator-name node))))
+            (null (getf (node-properties node) :noinline))
+            (null (etypecase node
+                    (node-application (node-application-keyword-rands node))
+                    (node-direct-application (node-direct-application-keyword-rands node))))
+            (= 1 (length (node-rands node))))
+       (values (first (node-rands node)) element-type))
 
-        (t
-         (values nil nil))))))
+      (t
+       (values nil nil)))))
 
 (defun cell-read-node-p (node name)
   "Return true when NODE reads the cell bound to NAME."
@@ -1507,14 +1506,13 @@ and update spine node types to TARGET-TYPE."
 rewritten unboxed initializer node and its element type."
   (declare (type node expr)
            (type tc:environment env)
-           (values (or null node) (or null tc:ty) &optional))
-  (let ((element-type (cell-type-element-type (node-type expr))))
-    (when element-type
-      (multiple-value-bind (has-leaf-p ok?)
-          (collect-cell-branch-leaves expr env)
-        (when (and has-leaf-p ok?)
-          (values (rewrite-cell-branch-leaves expr element-type env)
-                  element-type))))))
+           (values (or null node) &optional (or null tc:ty)))
+  (alexandria:when-let ((element-type (cell-type-element-type (node-type expr))))
+    (multiple-value-bind (has-leaf-p ok?)
+        (collect-cell-branch-leaves expr env)
+      (when (and has-leaf-p ok?)
+        (values (rewrite-cell-branch-leaves expr element-type env)
+                element-type)))))
 
 (defun scalar-replace-branching-cell-binding (name expr body env)
   "Unbox a local `Cell` binding whose initializer branches across `if`/`match`."

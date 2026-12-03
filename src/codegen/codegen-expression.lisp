@@ -326,7 +326,7 @@ value is returned from the `handle` form."
 return (VALUES COMPRESSED-REPR T)."
   (declare (type symbol name)
            (type tc:environment env)
-           (values t boolean &optional))
+           (values t &optional boolean))
   (cond
     ((eq name 'coalton:Nil)
      (values nil t))

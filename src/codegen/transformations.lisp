@@ -118,7 +118,7 @@ function `renamer`, returning the new node tree."
 (defun inlined-cons-operands (node)
   "If NODE is an inlined `coalton:Cons` wrapper, return its two argument variable nodes."
   (declare (type node node)
-           (values list boolean &optional))
+           (values list &optional boolean))
   (when (and (node-lisp-p node)
              (= 2 (length (node-lisp-vars node)))
              (= 1 (length (node-lisp-form node)))
