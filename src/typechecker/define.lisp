@@ -1258,6 +1258,35 @@ the operator of the expression, used in error messages."
         (when field-subs
           (setf subs (tc:compose-substitution-lists field-subs subs)))))))
 
+(defun residual-reflected-predicates (ordinary givens fixed subs watermark env)
+  "A discarded type may be chosen privately only if all predicates depending on that choice are proved."
+  (let* ((wanted (remove-if (lambda (p) (tc:entail env givens p)) ordinary))
+         (private (and wanted (some #'tc:ty-predicate-superclass-evidence givens)
+                       (tc:scoped-fundep-substitutions env wanted givens subs watermark
+                                                      :private-parameters t :fixed-variables fixed))))
+    (unless private (return-from residual-reflected-predicates wanted))
+    (let ((links (make-hash-table :test #'eql))
+          (keep (make-hash-table :test #'eq))
+          (pending nil))
+      (dolist (s private) (setf (gethash (tc:tyvar-id (tc:substitution-from s)) links) nil))
+      (dolist (p wanted)
+        (dolist (v (tc:type-variables p))
+          (when (nth-value 1 (gethash (tc:tyvar-id v) links))
+            (push p (gethash (tc:tyvar-id v) links))))
+        (unless (tc:entail env givens (tc:apply-substitution private p))
+          (push p pending)))
+      ;; An unproved use of v keeps its determining predicate, transitively.
+      ;; Sharing a fixed lexical input alone does not connect two proofs.
+      (loop :while pending :for p := (pop pending)
+            :unless (gethash p keep)
+              :do (setf (gethash p keep) t)
+                  (dolist (v (tc:type-variables p))
+                    (let ((others (gethash (tc:tyvar-id v) links)))
+                      (when others
+                        (remhash (tc:tyvar-id v) links)
+                        (setf pending (nconc others pending))))))
+      (remove-if-not (lambda (p) (gethash p keep)) wanted))))
+
 (defun reflect-expression-type-scheme (node subs env)
   (declare (type parser:node node)
            (type tc:substitution-list subs)
@@ -1289,7 +1318,10 @@ the operator of the expression, used in error messages."
                      (when (and final ordinary *enclosing-predicates*)
                        (let ((givens (tc:instantiate-context-superclasses
                                       global (tc:apply-substitution subs *enclosing-predicates*))))
-                         (setf ordinary (remove-if (lambda (p) (tc:entail global givens p)) ordinary))))
+                         (setf ordinary
+                               (residual-reflected-predicates
+                                ordinary givens (tc:type-variables (cons (tc:apply-substitution subs ty) deferred))
+                                subs watermark global))))
                      (if deferred (append ordinary deferred) ordinary)))
                  (solve-fields ()
                    (multiple-value-setq (accessors subs)
@@ -2325,13 +2357,20 @@ Returns (VALUES PREDS ACCESSORS SUBS)."
   "Skolems refinable by constructor result evidence in the current pattern.
 :ALL is used only when the caller discharges pattern equations at scope exit.")
 
-(defun outward-pattern-predicates (wanted given refined body-subs env)
+(defun outward-pattern-predicates (wanted given refined body-subs env &optional watermark result accessors)
   ;; A supplied dictionary is still the same dictionary after matching Refl.
   ;; Do not demand its branch-local spelling from the caller as a second one.
   (if (or (null given) (eq given refined))
       wanted
       (let ((available (tc:apply-substitution body-subs refined)))
-        (remove-if (lambda (pred) (tc:entail env available pred)) wanted))))
+        (cond
+          ((and *reflecting-type-p* watermark (some #'tc:ty-predicate-superclass-evidence available))
+           (residual-reflected-predicates
+            wanted available
+            (branch-result-environment-variables
+             (tc:type-variables (tc:apply-substitution body-subs (cons result accessors))) body-subs)
+            body-subs watermark env))
+          (t (remove-if (lambda (pred) (tc:entail env available pred)) wanted))))))
 
 (defun defer-branch-result-predicates (result preds watermark subs evidence hidden env)
   "Retain a result-dependent proof until this explicit binding knows its result."
@@ -3727,7 +3766,8 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
                                                                         body-node))
                        (preds (outward-pattern-predicates
                                (in-body preds)
-                               outer-givens *enclosing-predicates* local-subs (tc-env-env env)))
+                               outer-givens *enclosing-predicates* local-subs (tc-env-env env)
+                               (and abstraction-gadt-p watermark) body-ty accessors))
                        (accessors (in-body accessors))
                        (keywords
                          (loop :for entry :in (nreverse keyword-entry-types)
@@ -4064,7 +4104,8 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
                             (flet ((local-type (object) (tc:apply-substitution local-subs object)))
                               (let ((wanted (outward-pattern-predicates
                                              (local-type body-preds)
-                                             outer-givens *enclosing-predicates* local-subs (tc-env-env env))))
+                                             outer-givens *enclosing-predicates* local-subs (tc-env-env env)
+                                             watermark body-ty body-accessors)))
                                 (setf preds (append preds wanted)))
                               (setf accessors (append accessors (local-type body-accessors)))
                               (let ((typed-branch

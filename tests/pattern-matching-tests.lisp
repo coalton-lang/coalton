@@ -762,6 +762,48 @@
       (define-instance (Bridge Integer String) (define (bridge-text n) (if (== n 42) \"right\" \"wrong\")))")
     (is (equal "right" (codegen-test-eval "(noinline (call-with-child False))")))))
 
+(deftest late-givens-supersede-instance-prerequisites ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-type (Wrap :k) (Wrap :k))
+      (define-class (Step :k :m (:k -> :m)) (step-key (:k -> :m)))
+      (define-class (Delayed :k :m (:k -> :m)) (delayed-key (:k -> :m)))
+      (define-class (Base :m :v (:m -> :v)) (base-value (:m -> :v)))
+      (define-class (Gate :m) (allowed (:m -> Boolean)))
+      (define-class (Bridge :m :v (:m -> :v)) (bridge-value (:m -> :v)))
+      (define-type (Tag :i) (declare AtInt (Tag Integer)))
+      (define-class (UseIt :w :v (:w -> :v)) (use-it (:w -> :v)))
+      (define-instance ((Base :m :v) (Delayed :k :m) => UseIt (Wrap :k) :v)
+        (define (use-it (Wrap k)) (base-value (delayed-key k))))
+      (define-class (Render :w) (render (:w -> String)))
+      (define-instance ((Delayed :k :m) (Base :m :v) => Render (Wrap :k))
+        (define (render (Wrap k)) (let _value = (base-value (delayed-key k))) \"rendered\"))")
+    (codegen-test-compile
+     "(define-instance (Step :k :m => Delayed :k :m) (define (delayed-key k) (step-key k)))
+      (define-instance ((Gate :m) (Bridge :m :v) => Base :m :v)
+        (define (base-value m) (if (allowed m) (bridge-value m) (error \"closed\"))))
+      (define-instance (Bridge Integer String) (define (bridge-value _) \"supplied\"))
+      (declare caller ((Step :k :i) (Base :i :v) => Tag :i * :k -> :v))
+      (define (caller tag k) (match tag ((AtInt) (use-it (Wrap k)))))
+      (declare render-with ((Step :k :i) (Base :i :v) => Tag :i * :k -> String))
+      (define (render-with tag k) (match tag ((AtInt) (render (Wrap k)))))
+      (declare describe ((Step :k :i) (Base :i :v) => Tag :i * :k * :v -> coalton/types:TypeScheme))
+      (define (describe tag _k _v) (match tag ((AtInt) (type-of (Tuple (use-it (Wrap _k)) _v)))))")
+    ;; Gate is unnecessary for the supplied Base, but a separate use still needs its own proof.
+    (signals tc:tc-error
+      (codegen-test-inspect
+       "(declare needs-gate ((Step :k :i) (Base :i :v) => Tag :i * :k -> Tuple :v Boolean))
+        (define (needs-gate tag k) (match tag ((AtInt) (Tuple (use-it (Wrap k)) (allowed (the Integer 0))))))"))
+    (codegen-test-compile
+     "(define-instance (Step Boolean Integer) (define (step-key _) 42))
+      (define-instance (Gate Integer) (define (allowed _) True))")
+    (is (equal "supplied" (codegen-test-eval "(noinline (caller AtInt False))")))
+    (is (equal "rendered" (codegen-test-eval "(noinline (render-with AtInt False))")))
+    (let ((got (codegen-test-eval "(describe AtInt False \"x\")"))
+          (expected (tc:parse-ty-scheme (parse-form "(Tuple :v :v)" #'parser:parse-qualified-type)
+                                        entry:*global-environment*)))
+      (is (tc:ty-scheme= expected got) "Reflected a late supplied dictionary as ~A, expected ~A" got expected))))
+
 (deftest reflected-result-choices-share-obligations ()
   (with-codegen-test-environment
     (codegen-test-compile
@@ -863,6 +905,52 @@
                 (got (codegen-test-eval (format nil "(~A True)" hidden))))
             (is (= 2 (length (tc:ty-scheme-kinds expected))))
             (is (tc:ty-scheme= expected got) "Reflected ~A with a hidden field as ~A, expected ~A" body got expected)))))))
+
+(deftest reflection-discharges-discarded-private-outputs ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-class (Dec :k :v (:k -> :v)) (read-v (:k -> :v)) (agrees (:k * :v -> Boolean)))
+      (define-class (Uses :v) (use-v (:v -> Boolean)))
+      (define-class (Dec :k :v => Hidden :k))
+      (define-class ((Dec :k :v) (Uses :v) => Ready :k))
+      (define-type (Tag :i) (declare I (Tag Integer)) (declare B (Tag Boolean)))
+      (declare discarded (Hidden :k => :k -> coalton/types:TypeScheme))
+      (define (discarded _k) (type-of (progn (read-v _k) Unit)))
+      (declare supplied (Ready :k => :k -> coalton/types:TypeScheme))
+      (define (supplied _k) (type-of (progn (use-v (read-v _k)) Unit)))
+      (declare by-arm (Ready :k => Tag :k * :k -> coalton/types:TypeScheme))
+      (define (by-arm _tag _k)
+        (type-of (match _tag ((I) (progn (use-v (read-v _k)) Unit)) ((B) (progn (use-v (read-v _k)) Unit)))))
+      (declare missing (Hidden :k => :k -> coalton/types:TypeScheme))
+      (define (missing _k) (type-of (progn (use-v (read-v _k)) Unit)))
+      (declare independent (Hidden :k => :k -> coalton/types:TypeScheme))
+      (define (independent _k) (type-of (progn (read-v _k) (use-v _k) Unit)))
+      (declare old-output (Hidden :k => :k * :v -> coalton/types:TypeScheme))
+      (define (old-output _k _v) (type-of (agrees _k _v)))
+      (declare keep (Hidden :k => :k -> coalton/types:TypeScheme))
+      (define (keep _k) (type-of (Tuple (read-v _k) (progn (read-v _k) Unit))))
+      (define (plain-missing _k) (type-of (progn (use-v (read-v _k)) Unit)))
+      (define (plain-independent _k) (type-of (progn (use-v _k) Unit)))
+      (define (plain-old _k _v) (type-of (agrees _k _v)))
+      (define (plain-keep _k) (type-of (Tuple (read-v _k) Unit)))")
+    ;; No instances are available while capturing the schemes.
+    (codegen-test-compile
+     "(define-instance (Dec Boolean String)
+        (define (read-v _) (error \"evaluated operand\")) (define (agrees _ _) False))
+      (define-instance (Uses String) (define (use-v _) False))
+      (define-instance (Dec Integer String) (define (read-v _) (error \"evaluated operand\")) (define (agrees _ _) False))
+      (define-instance (Ready Integer))
+      (define-instance (Ready Boolean)) (define-instance (Hidden Boolean))")
+    (dolist (case '(("(discarded True)" "(type-of Unit)")
+                    ("(supplied True)" "(type-of Unit)")
+                    ("(by-arm I (the Integer 0))" "(type-of Unit)")
+                    ("(missing True)" "(plain-missing True)")
+                    ("(independent True)" "(plain-independent True)")
+                    ("(old-output True True)" "(plain-old True True)")
+                    ("(keep True)" "(plain-keep True)")))
+      (let ((got (codegen-test-eval (first case)))
+            (expected (codegen-test-eval (second case))))
+        (is (tc:ty-scheme= expected got) "Reflected ~A as ~A, expected ~A" (first case) got expected)))))
 
 (deftest reflection-names-proved-private-fields ()
   (with-codegen-test-environment

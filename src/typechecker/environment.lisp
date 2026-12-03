@@ -1099,15 +1099,29 @@
   (quantify (set-difference (type-variables pred) fixed-vars :test #'ty=)
             (qualify (list pred) sentinel)))
 
+(defun superclass-view-key (pred)
+  (list (ty-predicate-class pred) (ty-predicate-types pred) (ty-predicate-superclass-evidence pred)))
+
+(defun distinct-superclass-predicates (env preds superclasses &key superclasses-first)
+  "Visit each distinct predicate and its actual fields once, in first-path order."
+  (unless preds (return-from distinct-superclass-predicates nil))
+  (let ((seen (make-hash-table :test #'equalp)) (ordered nil))
+    (labels ((visit (p)
+               (let ((key (superclass-view-key p)))
+                 (unless (gethash key seen)
+                   (setf (gethash key seen) t)
+                   (unless superclasses-first (push p ordered))
+                   (mapc #'visit (funcall superclasses (lookup-class env (ty-predicate-class p)) p))
+                   (when superclasses-first (push p ordered))))))
+      (mapc #'visit preds))
+    (nreverse ordered)))
+
 (defun superclass-closure (env pred)
-  "Recursively get all superclasses of PRED. Requires acyclic superclasses."
-  (declare (type environment env)
-           (type ty-predicate pred)
-           (values ty-predicate-list))
-  (let ((class (lookup-class env (ty-predicate-class pred))))
-    (cons pred
-          (loop :for super :in (context-superclasses class pred)
-                :append (superclass-closure env super)))))
+  "Return PRED and its distinct superclass views in declaration-path order."
+  (declare (type environment env) (type ty-predicate pred) (values ty-predicate-list))
+  (if (ty-class-superclasses (lookup-class env (ty-predicate-class pred)))
+      (distinct-superclass-predicates env (list pred) #'context-superclasses)
+      (list pred)))
 
 (defun instance-superclass-obligations (env pred instance-context)
   "Instantiate and fundep-improve the direct superclass obligations of PRED."
@@ -2643,26 +2657,31 @@ but not with any other occurrence of the class."
   "Give each hidden superclass type a witness local to its dictionary.
 Improvement, entailment and dictionary selection must all see the same fields."
   (declare (type environment env) (type ty-predicate-list preds))
-  (labels ((visit (pred)
-             (let* ((class (lookup-class env (ty-predicate-class pred)))
-                    (supers (ty-class-superclasses class)))
-               (when (or (null supers) (ty-predicate-superclass-evidence pred))
-                 (return-from visit pred))
-               (let* ((hidden (not (subsetp (type-variables supers)
-                                            (ty-predicate-types (ty-class-predicate class))
-                                            :test #'ty=)))
-                      (fields (mapcar #'visit
-                                      (if hidden
-                                          (or (superclass-evidence pred *given-superclass-expansions*)
-                                              (instantiate-superclasses class pred))
-                                          (context-superclasses class pred)))))
-                 ;; Ordinary superclass arguments can be reconstructed from the head.
-                 (if (or hidden (some #'ty-predicate-superclass-evidence fields))
-                     (funcall (if (pattern-given-p pred) #'make-pattern-given #'make-ty-predicate)
-                              :class (ty-predicate-class pred) :types (ty-predicate-types pred)
-                              :location (source:location pred) :superclass-evidence fields)
-                     pred)))))
-    (mapcar #'visit preds)))
+  (let ((plain nil))
+    (labels ((visit (pred)
+               (let* ((class (lookup-class env (ty-predicate-class pred)))
+                      (supers (ty-class-superclasses class)))
+                 (when (or (null supers) (ty-predicate-superclass-evidence pred))
+                   (return-from visit pred))
+                 (unless plain (setf plain (make-hash-table :test #'equalp)))
+                 (let ((key (superclass-view-key pred)))
+                   (when (gethash key plain) (return-from visit pred))
+                   (let* ((hidden (not (subsetp (type-variables supers)
+                                                (ty-predicate-types (ty-class-predicate class)) :test #'ty=)))
+                          (fields (mapcar #'visit
+                                          (if hidden
+                                              (or (superclass-evidence pred *given-superclass-expansions*)
+                                                  (instantiate-superclasses class pred))
+                                              (context-superclasses class pred)))))
+                     (cond
+                       ((or hidden (some #'ty-predicate-superclass-evidence fields))
+                        (funcall (if (pattern-given-p pred) #'make-pattern-given #'make-ty-predicate)
+                                 :class (ty-predicate-class pred) :types (ty-predicate-types pred)
+                                 :location (source:location pred) :superclass-evidence fields))
+                       ;; Cache only a no-op. Two dictionary paths can open different
+                       ;; hidden witnesses even when their heads are identical.
+                       (t (setf (gethash key plain) t) pred)))))))
+      (mapcar #'visit preds))))
 
 (defun collect-fundeps (env preds &optional (scope (make-hash-table :test #'eq)))
   "Collect the functional dependencies associated with PREDS as CONSes of
@@ -2685,26 +2704,18 @@ This function will return the single functional dependency
   (declare (type environment env)
            (type ty-predicate-list preds)
            (type hash-table scope))
-  (loop :for pred :in preds
-        :for pred-tys := (ty-predicate-types pred)
-        :for class := (lookup-class env (ty-predicate-class pred))
-        :for class-vars := (ty-class-class-variables class)
-        :for supers := (or (cdr (assoc pred (gethash (ty-class-name class) scope)
-                                       :test #'type-predicate=))
-                           (let ((supers (instantiate-superclasses class pred)))
-                             (when supers
-                               (push (cons pred supers) (gethash (ty-class-name class) scope)))
-                             supers))
-        :nconc (collect-fundeps env supers scope)
-        :nconc (loop :for fundep :in (ty-class-fundeps class)
-                     :collect (cons (project-elements
-                                     (fundep-from fundep)
-                                     class-vars
-                                     pred-tys)
-                                    (project-elements
-                                     (fundep-to fundep)
-                                     class-vars
-                                     pred-tys)))))
+  (flet ((supers (class pred)
+           (or (cdr (assoc pred (gethash (ty-class-name class) scope) :test #'type-predicate=))
+               (let ((fields (instantiate-superclasses class pred)))
+                 (when fields (push (cons pred fields) (gethash (ty-class-name class) scope)))
+                 fields))))
+    (loop :for pred :in (distinct-superclass-predicates env preds #'supers :superclasses-first t)
+          :for types := (ty-predicate-types pred)
+          :for class := (lookup-class env (ty-predicate-class pred))
+          :for vars := (ty-class-class-variables class)
+          :append (loop :for fd :in (ty-class-fundeps class)
+                        :collect (cons (project-elements (fundep-from fd) vars types)
+                                       (project-elements (fundep-to fd) vars types))))))
 
 (defun collect-fundep-vars (env preds &optional (scope (make-hash-table :test #'eq)))
   "Collect the type variable functional dependencies associated with
@@ -2735,14 +2746,10 @@ This function will return the single functional dependency
   (declare (type environment env)
            (type ty-predicate-list preds)
            (values substitution-list &optional))
-  (labels ((expand (pred)
-             (let ((class (lookup-class env (ty-predicate-class pred))))
-               (cons pred (mapcan #'expand (funcall superclasses class pred))))))
-    ;; Pairwise improvement only unifies existing variables.
-    (loop :with expanded := (mapcan #'expand preds)
-          :for subs := nil :then new-subs
-          :for new-subs := (improve-predicate-fundeps env expanded subs :unify-outputs unify-outputs)
-          :when (equalp subs new-subs) :return subs)))
+  (loop :with expanded := (distinct-superclass-predicates env preds superclasses)
+        :for subs := nil :then new-subs
+        :for new-subs := (improve-predicate-fundeps env expanded subs :unify-outputs unify-outputs)
+        :when (equalp subs new-subs) :return subs))
 
 (defun context-has-fundeps-p (env preds)
   "Does any class reachable from PREDS through superclasses declare an FD?"
@@ -3227,7 +3234,7 @@ that variable, so this falls back to the full instance list."
                                :second-pred (apply-substitution subs other))))))))
   subs)
 
-(defun scoped-fundep-substitutions (env preds givens subs watermark &key private-parameters)
+(defun scoped-fundep-substitutions (env preds givens subs watermark &key private-parameters fixed-variables)
   "Improve fresh variables in PREDS without specializing the enclosing scope.
 A private instance parameter may name a dictionary's hidden field; a reflected type may not."
   (unless preds (return-from scoped-fundep-substitutions nil))
@@ -3244,7 +3251,8 @@ A private instance parameter may name a dictionary's hidden field; a reflected t
                            :collect (substitution-to s))))
            (local (remove-if (lambda (v)
                                (or (< (tyvar-id v) watermark) (tyvar-rigid-p v)
-                                   (member v field-vars :test #'ty=) (member v outer :test #'ty=)))
+                                   (member v field-vars :test #'ty=) (member v outer :test #'ty=)
+                                   (member v fixed-variables :test #'ty=)))
                              vars))
            ;; Protect inputs during solving, not by filtering a completed
            ;; substitution: a local improvement might rely on changing an input.
@@ -3303,7 +3311,48 @@ A private instance parameter may name a dictionary's hidden field; a reflected t
   (apply-substitution (scoped-fundep-substitutions env parameters givens nil watermark :private-parameters t)
                       parameters))
 
-(defun solve-fundeps (env preds subs &key given-expansions available given-equations untouchables)
+(defun possible-suppliers (goal available equations)
+  "Return (GIVEN . MATCH) alternatives for a still-undecided GOAL. A match is not evidence."
+  (when available
+    (let ((pattern (if equations (apply-substitution equations goal) goal)))
+      (loop :for given :in available
+            :when (eq (ty-predicate-class pattern) (ty-predicate-class given))
+              :append (let ((given (if equations (apply-substitution equations given) given)))
+                        (handler-case (list (cons given (predicate-match pattern given)))
+                          (predicate-unification-error () nil)))))))
+
+(defun common-fallback-improvement (env goal suppliers available equations untouchables history)
+  "Try the static alternative in isolation. Keep only a refinement of GOAL valid for every possible supplier."
+  (let* ((hook *instance-selection-hook*) (selections nil)
+         (*instance-selection-hook* (and hook (lambda (p inst) (push (cons p inst) selections))))
+         (trial (handler-case
+                    (nth-value 1 (solve-fundeps env (list goal) nil :available available
+                                               :given-equations equations :untouchables untouchables
+                                               :fallback-trial (cons goal history)))
+                  ;; A contradictory or nonterminating fallback does not rule out a supplied dictionary.
+                  (context-fundep-conflict () nil)
+                  (fundep-nontermination () nil)))
+         (improved (and trial (apply-substitution trial goal))))
+    (when (and improved (not (predicate-subsumes-p improved goal)))
+      (flet ((local (ty) (if equations (apply-substitution equations ty) ty)))
+        (let* ((pattern (local improved))
+               (all (every (lambda (entry)
+                             (handler-case (progn (predicate-match pattern (car entry)) t)
+                               (predicate-unification-error () nil)))
+                           suppliers))
+               (common
+                 (loop :for v :in (type-variables goal) :for ty := (apply-substitution trial v)
+                       :when (and (not (ty= v ty))
+                                  (or all (every (lambda (entry)
+                                                   (ty= (apply-substitution (cdr entry) (local v))
+                                                        (apply-substitution (cdr entry) (local ty))))
+                                                 suppliers)))
+                         :collect (make-substitution :from v :to ty))))
+          (when common
+            (dolist (selection (nreverse selections)) (funcall hook (car selection) (cdr selection))))
+          common)))))
+
+(defun solve-fundeps (env preds subs &key given-expansions available given-equations untouchables fallback-trial)
   "First, this function creates and applies substitutions to preds based
 on functional dependencies that constrain them with respect to one
 another, and then this function creates and applies substitutions to
@@ -3316,6 +3365,7 @@ dictionary fields with fixed variables: their FDs can improve a wanted
 output, including one introduced by reducing an instance prerequisite.
 GIVEN-EQUATIONS compare arguments under pattern evidence, not instance heads.
 UNTOUCHABLES are temporary skolems whose possible equality remains a constraint.
+FALLBACK-TRIAL is (GOAL . HISTORY) when probing a static alternative without nested probes.
 
 Signal FUNDEP-NONTERMINATION if improvement keeps specializing PREDS
 without reaching a fixed point within +FUNDEP-MAX-DEPTH+ rounds."
@@ -3336,11 +3386,19 @@ without reaching a fixed point within +FUNDEP-MAX-DEPTH+ rounds."
                      (setf (gethash class-name class-cache)
                            (lookup-class env class-name)))))
              (with-superclasses (roots subs &optional expansions)
-               (loop :for level := roots
-                       :then (loop :for pred :in level :for applied := (apply-substitution subs pred)
-                                   :append (or (superclass-evidence applied expansions)
-                                               (instantiate-superclasses (class-for (ty-predicate-class pred)) applied)))
-                     :while level :append level))
+               (when (and (not (rest roots))
+                          (or (null roots) (not (ty-class-superclasses (class-for (ty-predicate-class (first roots)))))))
+                 (return-from with-superclasses roots))
+               (loop :with seen := (make-hash-table :test #'equalp)
+                     :with level := roots
+                     :while level
+                     :for fresh := (loop :for pred :in level :for key := (superclass-view-key pred)
+                                         :unless (gethash key seen)
+                                           :collect pred :and :do (setf (gethash key seen) t))
+                     :append fresh
+                     :do (setf level (loop :for pred :in fresh :for applied := (apply-substitution subs pred)
+                                           :append (or (superclass-evidence applied expansions)
+                                                       (instantiate-superclasses (class-for (ty-predicate-class pred)) applied))))))
              (instance-index-for (class-name)
                (multiple-value-bind (index foundp)
                    (gethash class-name instance-index-cache)
@@ -3384,7 +3442,8 @@ without reaching a fixed point within +FUNDEP-MAX-DEPTH+ rounds."
           (available
            (dolist (pred preds)
              (let ((fields (rest (with-superclasses (list pred) subs given-expansions))))
-               (when fields (setf (gethash pred origins) (cons nil fields))))))
+               (when (or fields fallback-trial)
+                 (setf (gethash pred origins) (cons (cdr fallback-trial) fields))))))
           (t (setf preds (with-superclasses preds subs given-expansions))))
         (labels ((check-scoped-outputs (subs left right)
                    (loop :for l :in left :for r :in right
@@ -3411,13 +3470,12 @@ without reaching a fixed point within +FUNDEP-MAX-DEPTH+ rounds."
                 :with preds-generated := nil
                 :with passive-fields := nil
                 :with revisit-fields-p := nil
-                :with retired-goals := nil
-                :with last-given-subs := subs
                 ;; The caller's predicates under SUBS at the start of each of
                 ;; the last two quarters of the rounds, most recent first.
                 :with snapshots := nil
                 :for i :below +fundep-max-depth+
                 :for table-fields := (and revisit-fields-p passive-fields)
+                :for pending := nil
                 :do
                    (when (or (= i (floor +fundep-max-depth+ 2))
                              (= i (floor (* 3 +fundep-max-depth+) 4)))
@@ -3433,13 +3491,6 @@ without reaching a fixed point within +FUNDEP-MAX-DEPTH+ rounds."
                      (when (and passive-fields (not revisit-fields-p))
                        (setf new-subs (relate facts new-subs passive-fields)))
                      (when available
-                       ;; A reduced goal is no longer an instance request. Its FD may still
-                       ;; match a supplied dictionary after a sibling determines its key.
-                       (when (and retired-goals (not (eq last-given-subs subs)))
-                         (setf retired-goals (remove-duplicates (apply-substitution subs retired-goals)
-                                                                :test #'type-predicate= :from-end t)
-                               facts (append facts retired-goals)))
-                       (setf last-given-subs subs)
                        (setf new-subs (improve-predicate-fundeps env facts new-subs :against available
                                                                 :equations given-equations :unify-outputs #'match-outputs))))
                    (setf preds (substitute-preds preds new-subs))
@@ -3454,6 +3505,16 @@ without reaching a fixed point within +FUNDEP-MAX-DEPTH+ rounds."
                          :for supplied := (some (lambda (p) (given-predicate= applied-pred p given-equations)) available)
                          :for class-name := (ty-predicate-class pred)
                          :for class := (class-for class-name)
+                         :for origin := (gethash pred origins)
+                         :for history := (car origin)
+                         :for fields := (cdr origin)
+                         ;; Don't enter a fallback subtree while a sibling can still make
+                         ;; the supplied dictionary applicable. Its prerequisites need not hold.
+                         :for suppliers := (when (and available (not supplied)
+                                                      (not (and fallback-trial (eq history (cdr fallback-trial))
+                                                                (eq class-name (ty-predicate-class (car fallback-trial)))))
+                                                      (some (complement #'tyvar-rigid-p) (type-variables applied-pred)))
+                                             (possible-suppliers applied-pred available given-equations))
                          :for index := (instance-index-for class-name)
                          :for instance-candidates := (indexed-instance-candidates-for-match
                                                       index
@@ -3465,11 +3526,8 @@ without reaching a fixed point within +FUNDEP-MAX-DEPTH+ rounds."
                          ;; are examined in the next round, so every round
                          ;; reduces each predicate that an instance matches
                          ;; and rounds measure the depth of the reductions.
-                         :for instance := (unless supplied
+                         :for instance := (unless (or supplied suppliers)
                                             (lookup-class-instance-in-list pred instance-candidates :no-error t))
-                         :for origin := (gethash pred origins)
-                         :for history := (car origin)
-                         :for fields := (cdr origin)
                          :for substituted-history
                            := (when (and instance
                                          (find instance history :key #'car :test #'eq))
@@ -3488,7 +3546,8 @@ without reaching a fixed point within +FUNDEP-MAX-DEPTH+ rounds."
 
                          ;; Keep inherited FDs after reducing the dictionary: a sibling may
                          ;; fix a determinant later. These facts are not dictionary requests.
-                         :when fields
+                         :when suppliers :do (push (list applied-pred suppliers history) pending)
+                         :when (and fields (not suppliers))
                            :do (setf (gethash pred origins) (list history))
                                (cond
                                  ((and instance (not blocked-p))
@@ -3506,10 +3565,6 @@ without reaching a fixed point within +FUNDEP-MAX-DEPTH+ rounds."
 
                          :when (and instance (not blocked-p))
                            :do (let ((next-history (acons instance applied-pred history)))
-                                 (when (and available (ty-class-fundeps class)
-                                            (find class-name available :key #'ty-predicate-class)
-                                            (not (static-predicate-p applied-pred)))
-                                   (pushnew applied-pred retired-goals :test #'type-predicate=))
                                  (dolist (parameter (instantiate-instance-context instance applied-pred))
                                    (let ((child (make-ty-predicate :class (ty-predicate-class parameter)
                                                                    :types (ty-predicate-types parameter)
@@ -3519,7 +3574,7 @@ without reaching a fixed point within +FUNDEP-MAX-DEPTH+ rounds."
                                  (setf preds (remove pred preds :test #'eq)
                                        preds-generated t))
 
-                         :when (and (not supplied) (or (not instance) blocked-p))
+                         :when (and (not supplied) (not suppliers) (or (not instance) blocked-p))
                            :do (multiple-value-bind (improved-subs improvedp)
                                    (improve-predicate-with-index pred new-subs index)
                                  (when improvedp
@@ -3529,6 +3584,16 @@ without reaching a fixed point within +FUNDEP-MAX-DEPTH+ rounds."
                                  (setf new-subs (generate-fundep-subs% env applied-pred new-subs))))
                    (dolist (field table-fields)
                      (setf new-subs (generate-fundep-subs% env (apply-substitution new-subs field) new-subs)))
+                   (when (and pending (not fallback-trial) (not preds-generated) (equalp new-subs subs))
+                     (dolist (entry pending)
+                       (destructuring-bind (original suppliers history) entry
+                         (let ((goal (apply-substitution new-subs original)))
+                           (unless (eq goal original)
+                             (setf suppliers (possible-suppliers goal available given-equations)))
+                           (when suppliers
+                             (let ((common (common-fallback-improvement env goal suppliers available given-equations
+                                                                       untouchables history)))
+                               (when common (setf new-subs (compose-substitution-lists common new-subs)))))))))
                    (cond
                      ((equalp new-subs subs)
                       (unless preds-generated (return-from solve-fundeps (values preds subs)))

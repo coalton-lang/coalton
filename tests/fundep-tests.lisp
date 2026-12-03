@@ -736,6 +736,62 @@ must be distinguished even though the predicate-only variables are ambiguous."
           (is (eql (tc:pattern-given-p (first views))
                    (tc:ty= (tc:apply-substitution eqs v) tc:*integer-type*))))))))
 
+(deftest superclass-diamonds-share-fd-work ()
+  (with-codegen-test-environment
+    (let ((depth 8))
+      (codegen-test-inspect
+       (with-output-to-string (s)
+         (write-string "(define-class (D0 :k :v (:k -> :v))) " s)
+         (loop :for i :from 1 :to depth :do
+           (format s "(define-class (D~D :k :v => L~D :k :v))
+                      (define-class (D~D :k :v => R~D :k :v))
+                      (define-class ((L~D :k :v) (R~D :k :v) => D~D :k :v)) "
+                   (1- i) i (1- i) i i i i))))
+      (let* ((env entry:*global-environment*) (v (tc:make-variable))
+             (top (tc:make-ty-predicate :class (intern (format nil "D~D" depth)) :types (list tc:*integer-type* v)))
+             (base (tc:make-ty-predicate :class (intern "D0") :types (list tc:*integer-type* tc:*string-type*)))
+             (visits 0)
+             (subs (env::context-fundep-substitutions
+                    env (list top base) :superclasses
+                    (lambda (class pred) (incf visits) (tc:context-superclasses class pred)))))
+        (is (tc:ty= tc:*string-type* (tc:apply-substitution subs v)))
+        (is (<= visits (+ 2 (* 3 depth))) "Expanded a depth-~D superclass diamond ~D times" depth visits)))))
+
+(deftest superclass-diamonds-keep-private-fields-distinct ()
+  (with-codegen-test-environment
+    (codegen-test-inspect
+     "(define-class (Fields :k :h (:k -> :h)))
+      (define-class (Fields :k :h => Private :k))
+      (define-class (Private :k => Via :k))
+      (define-class (Via :k => LeftSide :k))
+      (define-class (Via :k => RightSide :k))
+      (define-class ((LeftSide :k) (RightSide :k) => Diamond :k))")
+    (let* ((env entry:*global-environment*)
+           (p (tc:make-ty-predicate :class (intern "DIAMOND") :types (list (tc:make-variable))))
+           (root (first (tc:instantiate-context-superclasses env (list p))))
+           (fields (loop :for f :in (tc:superclass-closure env root)
+                         :when (eq (tc:ty-predicate-class f) (intern "FIELDS"))
+                           :collect (second (tc:ty-predicate-types f))))
+           (equations (tc:pattern-given-equations env (tc:refine-given-superclasses env (list root)))))
+      (destructuring-bind (left right) fields
+        (is (not (tc:ty= left right)))
+        (is (tc:ty= (tc:apply-substitution equations left) (tc:apply-substitution equations right)))))))
+
+(deftest uncertain-suppliers-keep-only-common-improvements ()
+  (with-codegen-test-environment
+    (codegen-test-inspect
+     "(define-class (Choice :k :a :b (:k -> :a :b)))
+      (define-instance (Choice :k String Boolean))")
+    (let* ((env entry:*global-environment*) (fixed (tc:make-variable))
+           (watermark tc:*next-variable-id*) (key (tc:make-variable)) (a (tc:make-variable)) (b (tc:make-variable))
+           (goal (tc:make-ty-predicate :class (intern "CHOICE") :types (list key a b)))
+           (given (tc:make-ty-predicate :class (intern "CHOICE") :types (list tc:*integer-type* tc:*string-type* fixed)))
+           (subs (tc:scoped-fundep-substitutions env (list goal) (list given) nil watermark)))
+      (is (tc:ty= key (tc:apply-substitution subs key)))
+      (is (tc:ty= tc:*string-type* (tc:apply-substitution subs a)))
+      (is (tc:ty= b (tc:apply-substitution subs b)))
+      (is (tc:ty= fixed (tc:apply-substitution subs fixed))))))
+
 (deftest inherited-improvement-follows-a-selected-dictionary-once ()
   (with-codegen-test-environment
     (codegen-test-inspect
