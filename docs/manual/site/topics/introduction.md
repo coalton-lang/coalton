@@ -52,13 +52,15 @@ a handy place in `~/quicklisp/local-projects/`:
 ```
 cd ~/quicklisp/local-projects/
 git clone https://github.com/coalton-lang/coalton.git
+cd coalton
+make fetch-dependencies
 ```
 
 At this point, you should be able to load Coalton:
 
 ```
 sbcl
-(ql:quickload "coalton")
+(asdf:load-system "coalton")
 ```
 
 If you run into an error, you'll see a list of options. Press Ctrl+D to exit.

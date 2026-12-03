@@ -11,7 +11,7 @@ This library is not part of the standard library loaded by `coalton`.
 Load it with
 
 ```lisp
-(ql:quickload "coalton/threads")
+(asdf:load-system "coalton/threads")
 ```
 
 or add `"coalton/threads"` to the `:depends-on` list of your system. It

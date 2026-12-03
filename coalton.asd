@@ -16,7 +16,7 @@
   :author "Coalton contributors (https://github.com/coalton-lang/coalton)"
   :license "MIT"
   :version (:read-file-form "VERSION.txt")
-  :in-order-to ((asdf:test-op (asdf:test-op #:coalton/tests)))
+  :in-order-to ((asdf:test-op (asdf:test-op "coalton/tests")))
   :depends-on ("coalton-compiler"
                "coalton/library"))
 

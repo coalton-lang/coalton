@@ -20,6 +20,6 @@ To run this on macOS, you will need to follow a few extra steps. Here's what wor
 
 1. `brew install sdl2`
 2. Follow [these instructions](https://github.com/lispgames/cl-sdl2/issues/154#issuecomment-1280030566) to get a working Lisp SDL library.
-3. Run: `sbcl --eval '(ql:quickload "sdl2")' --quit`
+3. Make the Lisp SDL library and its dependencies discoverable by ASDF, then run `sbcl --eval '(require :asdf)' --eval '(asdf:load-system "sdl2")' --quit`.
 4. `cd path/to/coalton/examples/fractal/`
 5. `make run`

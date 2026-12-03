@@ -1,5 +1,5 @@
-(asdf:defsystem #:small-coalton-programs
-  :depends-on (#:coalton)
+(asdf:defsystem "small-coalton-programs"
+  :depends-on ("coalton")
   :defsystem-depends-on ("coalton-asdf")
   :pathname "src/"
   :serial t

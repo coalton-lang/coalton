@@ -50,11 +50,12 @@ jobs:
         run: |
           cat <<EOF > run-tests.lisp
           (sb-ext:restrict-compiler-policy 'safety ${{ matrix.SAFETY }})
-          (ql:quickload :coalton/tests)
-          (asdf:test-system :coalton/tests)
+          (load "scripts/fetch-dependencies.lisp")
+          (cl-user::fetch-dependencies "coalton/tests" "small-coalton-programs" "coalton-raytrace")
+          (asdf:test-system "coalton/tests")
           ; TODO: Remove this or add tests for these programs.
-          (asdf:load-system :small-coalton-programs)
-          (asdf:test-system :coalton-raytrace)
+          (asdf:load-system "small-coalton-programs")
+          (asdf:test-system "coalton-raytrace")
           EOF
           sbcl --dynamic-space-size 2048 --non-interactive --load run-tests.lisp
       - name: Run Allegro CL tests
@@ -64,11 +65,12 @@ jobs:
           COALTON_DISABLE_SPECIALIZATION: ${{ matrix.DISABLE_SPECIALIZATION }}
         run: |
           cat <<EOF > run-tests.lisp
-          (ql:quickload :coalton/tests)
-          (asdf:test-system :coalton/tests)
+          (load "scripts/fetch-dependencies.lisp")
+          (cl-user::fetch-dependencies "coalton/tests" "small-coalton-programs" "coalton-raytrace")
+          (asdf:test-system "coalton/tests")
           ; TODO: Remove this or add tests for these programs.
-          (asdf:load-system :small-coalton-programs)
-          (asdf:test-system :coalton-raytrace)
+          (asdf:load-system "small-coalton-programs")
+          (asdf:test-system "coalton-raytrace")
           EOF
           cat run-tests.lisp | alisp --batch
       - name: Run Clozure CL tests
@@ -80,11 +82,12 @@ jobs:
           cat <<EOF > run-tests.lisp
           ;; This must be set before loading Coalton.
           (setf (get :coalton-config :emit-type-annotations) nil)
-          (ql:quickload :coalton/tests)
-          (asdf:test-system :coalton/tests)
+          (load "scripts/fetch-dependencies.lisp")
+          (cl-user::fetch-dependencies "coalton/tests" "small-coalton-programs" "coalton-raytrace")
+          (asdf:test-system "coalton/tests")
           ; TODO: Remove this or add tests for these programs.
-          (asdf:load-system :small-coalton-programs)
-          (asdf:test-system :coalton-raytrace)
+          (asdf:load-system "small-coalton-programs")
+          (asdf:test-system "coalton-raytrace")
           EOF
           ccl64-wrapped.sh --batch --load run-tests.lisp
 
@@ -122,7 +125,8 @@ jobs:
         run: |
           cat <<EOF > run-examples.lisp
           (sb-ext:restrict-compiler-policy 'safety ${{ matrix.SAFETY }})
-          (ql:quickload :coalton-parallel-numerics)
-          (asdf:test-system :coalton-parallel-numerics)
+          (load "scripts/fetch-dependencies.lisp")
+          (cl-user::fetch-dependencies "coalton-parallel-numerics")
+          (asdf:test-system "coalton-parallel-numerics")
           EOF
           sbcl --dynamic-space-size 2048 --non-interactive --load run-examples.lisp

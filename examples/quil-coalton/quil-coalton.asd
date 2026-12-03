@@ -1,8 +1,8 @@
 ;;;; quil-coalton.asd
 
-(asdf:defsystem #:quil-coalton
+(asdf:defsystem "quil-coalton"
   :description "A parser for QUIL written in coalton"
-  :depends-on (#:coalton)
+  :depends-on ("coalton")
   :pathname "src/"
   :serial t
   :components ((:file "package")
@@ -12,9 +12,9 @@
                (:file "value-parsers")
                (:file "quil-coalton")))
 
-(asdf:defsystem #:quil-coalton/tests
+(asdf:defsystem "quil-coalton/tests"
   :description "Tests for QUIL-COALTON"
-  :depends-on (#:quil-coalton #:fiasco)
+  :depends-on ("quil-coalton" "fiasco")
   :pathname "tests/"
   :serial t
   :components ((:file "package")

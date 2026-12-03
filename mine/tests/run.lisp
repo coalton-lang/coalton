@@ -4,19 +4,11 @@
 
 (let* ((tests-directory (uiop:pathname-directory-pathname *load-truename*))
        (mine-directory (truename (merge-pathnames "../" tests-directory)))
-       (repository (truename (merge-pathnames "../" mine-directory)))
-       (quicklisp-setup (merge-pathnames "quicklisp/setup.lisp" (user-homedir-pathname))))
-  (unless (find-package "QL")
-    (when (probe-file quicklisp-setup)
-      (load quicklisp-setup)))
+       (repository (truename (merge-pathnames "../" mine-directory))))
   (load (merge-pathnames "coalton-config.lisp" mine-directory))
   (asdf:initialize-source-registry
-   `(:source-registry (:tree ,repository) :ignore-inherited-configuration))
-  (cond
-    ((find-package "QL")
-     (uiop:symbol-call ':ql ':quickload "mine-tests" :silent t))
-    (t
-     (asdf:load-system "mine-tests"))))
+   `(:source-registry (:tree ,repository) :inherit-configuration))
+  (asdf:load-system "mine-tests"))
 
 (handler-case
     (unless (uiop:symbol-call ':mine-tests ':run-mine-tests)

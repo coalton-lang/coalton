@@ -96,13 +96,23 @@ Coalton is used in production to build defense and [quantum computing software](
 >
 > The version of Coalton that may be in Quicklisp may not be up-to-date.
 
-**Prepare**: Install [SBCL](http://www.sbcl.org/platform-table.html) (on macOS with Homebrew: `brew install sbcl`). Install Quicklisp by following instructions [here](https://www.quicklisp.org/beta/#installation). (The step command involving `gpg` is not needed.) After installing Quicklisp, you should have a `quicklisp` folder which will make installing Coalton easier.
+Install [SBCL](https://www.sbcl.org/platform-table.html) and [Quicklisp](https://www.quicklisp.org/beta/#installation). In Windows PowerShell or a macOS/Linux shell, clone Coalton where ASDF can find it:
 
-**Install**: Clone this repository into a place your Lisp can see (e.g., `~/quicklisp/local-projects/`).
+```sh
+git clone https://github.com/coalton-lang/coalton.git "$HOME/common-lisp/coalton"
+cd "$HOME/common-lisp/coalton"
+sbcl --no-userinit --load "$HOME/quicklisp/setup.lisp" --load scripts/fetch-dependencies.lisp
+```
 
-**Use**: Either run `(ql:quickload :coalton)`, or add `#:coalton` to your ASD's `:depends-on` list.
+At the SBCL prompt, fetch the dependencies once, then load Coalton. In later sessions, start with `asdf:load-system`.
 
-**Test**: Compile the tests with `(ql:quickload :coalton/tests)`, then run the tests with `(asdf:test-system :coalton)`.
+```lisp
+(cl-user::fetch-dependencies "coalton/tests") ; only once
+(asdf:load-system "coalton")
+(in-package :coalton-user)
+```
+
+To run the tests, switch back with `(in-package :cl-user)`, then evaluate `(asdf:test-system "coalton")`. To use Coalton in your own project, add `"coalton"` to its `:depends-on` list.
 
 **Learn**: Start with [*Coalton Language Guide*](docs/manual/site/topics/language-guide.md), the [language manual](https://coalton-lang.github.io/manual/), and the [standard library reference](https://coalton-lang.github.io/reference/), and then take a peek at the [examples directory](examples/). It may also be helpful to check out the [introductory blog post](https://coalton-lang.github.io/20211010-introducing-coalton/).
 
