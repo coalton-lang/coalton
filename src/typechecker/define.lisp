@@ -1251,38 +1251,44 @@ the operator of the expression, used in error messages."
   ;; TYPE-OF reports internal type errors from inferring its expression as
   ;; type mismatches, so report errors from functional dependencies here.
   (with-fundep-errors ((source:location node) env)
-    (multiple-value-bind (ty preds accessors operand subs)
-        (infer-expression-type node
-                               (tc:make-variable :kind tc:+kstar+ :allow-result-p t)
-                               subs
-                               env)
-      (setf subs (nth-value 1 (tc:solve-fundeps (tc-env-env env) preds subs)))
-      (setf accessors (tc:apply-substitution subs accessors))
-      (multiple-value-bind (accessors subs_)
-          (solve-accessors accessors (tc-env-env env))
-        (setf subs (tc:compose-substitution-lists subs_ subs))
-        (when accessors
-          (tc:tc-error "Ambiguous accessor"
-                       (source:note (first accessors)
-                                    "accessor is ambiguous")))
-        (setf preds (tc:apply-substitution subs preds))
-        (setf subs (nth-value 1 (tc:solve-fundeps (tc-env-env env) preds subs)))
-        (let* ((preds (remove-if
-                       ;; REDUCE-CONTEXT cannot discharge predicates whose
-                       ;; instance contexts mention variables determined only
-                       ;; by functional dependencies.
-                       (lambda (pred)
-                         (null (tc:solve-fundeps (tc-env-env env) (list pred) subs)))
-                       (tc:reduce-context (tc-env-env env)
-                                          (tc:apply-substitution subs preds)
-                                          subs)))
-               (ty (tc:apply-substitution subs ty))
-               (qual-ty (tc:qualify preds ty)))
-          (values
-           (tc:remove-source-info
-            (tc:quantify (tc:type-variables qual-ty) qual-ty))
-           (tc:apply-substitution subs operand)
-           subs))))))
+    ;; The operand can use lexical givens, but its result and outstanding
+    ;; predicates belong to the reflected scheme, not to the enclosing callable.
+    (let* ((global (tc-env-env env))
+           (proofs (make-branch-predicate-scope :givens *enclosing-predicates*))
+           (*branch-predicate-scopes* (list proofs))
+           (*retain-unproved-branch-result-predicates* nil)
+           (*branch-result-scope* (make-branch-result-scope))
+           (*return-result-contexts* nil))
+      (multiple-value-bind (ty preds accessors operand subs)
+          (infer-expression-type node (tc:make-variable :kind tc:+kstar+ :allow-result-p t) subs env)
+        (labels ((wanted (&key defer-hidden)
+                   (let ((ordinary (tc:apply-substitution subs preds))
+                         (deferred (resolve-branch-result-predicates proofs subs global :defer-hidden defer-hidden)))
+                     (if deferred (append ordinary deferred) ordinary)))
+                 (solve-fields ()
+                   (loop
+                     (setf subs (nth-value 1 (tc:solve-fundeps global (wanted :defer-hidden t) subs)))
+                     (unless accessors (return))
+                     (multiple-value-bind (remaining field-subs)
+                         (solve-accessors (tc:apply-substitution subs accessors) global)
+                       (setf accessors remaining)
+                       (unless field-subs (return))
+                       (setf subs (tc:compose-substitution-lists field-subs subs))))))
+          ;; A field can determine which spelling of a projected result is
+          ;; needed; conversely a completed choice can expose a receiver.
+          (solve-fields)
+          (when (branch-result-scope-choices *branch-result-scope*)
+            (setf subs (solve-branch-result-choices *branch-result-scope* subs))
+            (solve-fields))
+          (when accessors
+            (tc:tc-error "Ambiguous accessor"
+                         (source:note (first accessors) "accessor is ambiguous")))
+          (let* ((residual (remove-if (lambda (p) (null (tc:solve-fundeps global (list p) subs)))
+                                      (tc:reduce-context global (wanted) subs)))
+                 (qual-ty (tc:qualify residual (tc:apply-substitution subs ty))))
+            (values (tc:remove-source-info (tc:quantify (tc:type-variables qual-ty) qual-ty))
+                    (finalize-branch-result-node operand proofs subs)
+                    subs)))))))
 
 (defun rec-node-bindings-independent-p (node)
   "Return true when REC's synthetic outer init bindings do not depend on each
@@ -2355,7 +2361,10 @@ Returns (VALUES PREDS ACCESSORS SUBS)."
               (return-from rebase-branch-result-evidence
                 (tc:compose-substitution-lists subs evidence)))))))))
 
-(defun resolve-branch-result-predicates (scope subs env)
+(defun resolve-branch-result-predicates (scope subs env &key defer-hidden)
+  "Return unproved predicates and their obligations. During improvement, leave
+predicates mentioning a hidden type pending: they cannot drive outward inference.
+The final call must discharge them from the saved evidence or report an escape."
   (loop :for obligation :in (reverse (branch-predicate-scope-obligations scope))
         :for evidence := (rebase-branch-result-evidence
                           (branch-predicate-obligation-evidence obligation) subs)
@@ -2365,7 +2374,10 @@ Returns (VALUES PREDS ACCESSORS SUBS)."
                         env (tc:apply-substitution evidence
                                                    (tc:apply-substitution subs
                                                                           (branch-predicate-obligation-givens obligation))))
-        :unless (tc:entail env givens pred)
+        :unless (or (and defer-hidden (branch-predicate-obligation-hidden obligation)
+                         (intersection (tc:type-variables pred) (branch-predicate-obligation-hidden obligation)
+                                       :test #'tc:ty=))
+                    (tc:entail env givens pred))
           :do (check-pattern-scope (branch-predicate-obligation-hidden obligation) nil tc:*unit-type*
                                    (list pred) nil nil (source:location pred))
           :and :collect pred :into preds

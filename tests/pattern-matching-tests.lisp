@@ -411,6 +411,54 @@
                 ((IsBool) (type-of (match other ((IsBool) 2))))))"))
         (is (not (member "non-exhaustive match" warnings :test #'string=)))))))
 
+(deftest reflected-gadt-results-own-their-constraints ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-type (Tag :a) (declare TInt (Tag Integer)) (declare TStr (Tag String)))
+      (define-struct (Hint :a) (value :a))
+      (declare numbers (Tag :a -> coalton/types:TypeScheme))
+      (define (numbers tag) (return (type-of (match tag ((TInt) 1) ((TStr) 2)))))
+      (declare conversions (Tag :a * :a -> coalton/types:TypeScheme))
+      (define (conversions tag x) (type-of (match tag ((TInt) (into x)) ((TStr) (into x)))))
+      (declare supplied (Into :a :b => Tag :a * :a * Hint :b -> coalton/types:TypeScheme))
+      (define (supplied tag x hint)
+        (type-of (let ((r (match tag ((TInt) (into x)) ((TStr) (into x)))))
+                   (if True r (.value hint)))))
+      (define-type (Packed :a :b) (declare Pack (:h -> Packed (List :h) (List :h))))
+      (declare sample (Void -> Packed (List Integer) :b))
+      (define (sample) (error \"evaluated a reflected operand\"))
+      (define (items) (type-of (match (sample) ((Pack x) (Cons x Nil)))))
+      (declare choose (Packed (List Integer) :b * Hint :b -> coalton/types:TypeScheme))
+      (define (choose packed hint)
+        (type-of (let ((v (match packed ((Pack x) (Cons x Nil)))))
+                   (if True v (.value hint)))))")
+    (dolist (case '(("(numbers TInt)" "(Num :r => :r)")
+                    ("(conversions TStr \"x\")" "((Into Integer :r) (Into String :r) => :r)")
+                    ("(supplied TStr \"x\" (Hint \"y\"))" ":r")
+                    ("(items)" "(List Integer)")
+                    ("(choose (Pack (the Integer 3)) (Hint (the (List Integer) Nil)))" ":r")))
+      (let ((expected (tc:parse-ty-scheme (parse-form (second case) #'parser:parse-qualified-type)
+                                          entry:*global-environment*)))
+        (is (tc:ty-scheme= expected (codegen-test-eval (first case))) "Reflected scheme for ~A" (first case))))))
+
+(deftest reflected-gadt-result-can-use-a-scoped-dictionary ()
+  ;; The result of .value fixes which dictionary the inner match needs.
+  ;; The dictionary and its hidden input type belong to the callback.
+  (check-coalton-types
+   "(define-type (Tag :a) (declare TInt (Tag Integer)) (declare TStr (Tag String)))
+    (define-class (Project :h :r) (project (:h -> :r)))
+    (define-struct (Hint :r) (value :r))
+    (define-type Packed
+      (declare WithCallback
+        (((forall (:i) (Project :h :r => Tag :i * :h * Hint :r -> coalton/types:TypeScheme))
+          -> coalton/types:TypeScheme) -> Packed)))
+    (declare inspect-packed (Packed -> coalton/types:TypeScheme))
+    (define (inspect-packed p)
+      (match p ((WithCallback k)
+        (k (fn (tag x hint)
+             (type-of (let ((v (match tag ((TInt) (project x)) ((TStr) (project x)))))
+                        (if True v (.value hint)))))))))"))
+
 (deftest gadt-binder-evidence-cannot-escape ()
   (dolist (body '("(let (Pack x) = p) x"
                   "(coalton/monad/identity:run-identity (do ((Pack x) <- (pure p)) (pure x)))"
