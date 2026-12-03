@@ -3197,26 +3197,30 @@ that variable, so this falls back to the full instance list."
 
 (defun improve-predicate-fundeps (env preds subs &key (unify-outputs #'unify-list) against equations)
   "Relate pairs with equal determinants under SUBS, within PREDS or from PREDS to AGAINST."
-  (flet ((arguments (pred)
-           (let ((types (apply-substitution subs (ty-predicate-types pred))))
+  (flet ((normalize (types)
+           (let ((types (apply-substitution subs types)))
              (if equations (apply-substitution equations types) types))))
     (loop :for remaining :on preds
           :for pred := (first remaining)
           :for class-name := (ty-predicate-class pred)
           :for class := (lookup-class env class-name)
           :for class-vars := (ty-class-class-variables class)
+          :for types := (ty-predicate-types pred)
           :when (ty-class-fundeps class)
             :do (dolist (other (or against (rest remaining)))
                   (when (eq class-name (ty-predicate-class other))
                     (handler-case
                         (dolist (fundep (ty-class-fundeps class))
-                          (let ((types (arguments pred)) (other-types (arguments other)))
-                            (when (every #'ty=
-                                         (project-elements (fundep-from fundep) class-vars types)
-                                         (project-elements (fundep-from fundep) class-vars other-types))
+                          (let* ((other-types (ty-predicate-types other))
+                                 (left (project-elements (fundep-to fundep) class-vars types))
+                                 (right (project-elements (fundep-to fundep) class-vars other-types)))
+                            ;; Shared outputs already agree regardless of how large the keys are.
+                            (when (and (not (every #'eq left right))
+                                       (every #'ty=
+                                              (normalize (project-elements (fundep-from fundep) class-vars types))
+                                              (normalize (project-elements (fundep-from fundep) class-vars other-types))))
                               (setf subs (funcall unify-outputs subs
-                                                  (project-elements (fundep-to fundep) class-vars types)
-                                                  (project-elements (fundep-to fundep) class-vars other-types))))))
+                                                  (normalize left) (normalize right))))))
                       (coalton-internal-type-error ()
                         (error 'context-fundep-conflict
                                :first-pred (apply-substitution subs pred)
@@ -3377,6 +3381,9 @@ without reaching a fixed point within +FUNDEP-MAX-DEPTH+ rounds."
                    (loop :for l :in left :for r :in right
                          :do (setf subs (try-unify subs l r))
                          :finally (return subs)))
+                 (relate (facts subs &optional against)
+                   (improve-predicate-fundeps env facts subs :against against :equations given-equations
+                                              :unify-outputs (if untouchables #'check-scoped-outputs #'unify-list)))
                  (substitute-preds (preds subs)
                    (loop :for pred :in preds
                          :for applied := (apply-substitution subs pred)
@@ -3385,10 +3392,13 @@ without reaching a fixed point within +FUNDEP-MAX-DEPTH+ rounds."
                          :collect applied)))
           (loop :with new-subs := nil
                 :with preds-generated := nil
+                :with passive-fields := nil
+                :with revisit-fields-p := nil
                 ;; The caller's predicates under SUBS at the start of each of
                 ;; the last two quarters of the rounds, most recent first.
                 :with snapshots := nil
                 :for i :below +fundep-max-depth+
+                :for table-fields := (and revisit-fields-p passive-fields)
                 :do
                    (when (or (= i (floor +fundep-max-depth+ 2))
                              (= i (floor (* 3 +fundep-max-depth+) 4)))
@@ -3397,10 +3407,12 @@ without reaching a fixed point within +FUNDEP-MAX-DEPTH+ rounds."
                    ;; Repeat pairwise improvement after instance improvement too:
                    ;; either may expose equal determinants for the next pass.
                    (let* ((fields (loop :for p :in preds :append (cdr (gethash p origins))))
-                          (facts (if fields (append preds fields) preds)))
-                     (setf new-subs
-                           (improve-predicate-fundeps env facts subs :equations given-equations
-                                                      :unify-outputs (if untouchables #'check-scoped-outputs #'unify-list)))
+                          (facts (if (or fields revisit-fields-p) (append preds fields table-fields) preds)))
+                     (setf new-subs (relate facts subs))
+                     ;; Unchanged passive fields have already met each other and the givens.
+                     ;; Only the current goals can expose another comparison with them.
+                     (when (and passive-fields (not revisit-fields-p))
+                       (setf new-subs (relate facts new-subs passive-fields)))
                      (when available
                        (setf new-subs (improve-predicate-fundeps env facts new-subs :against available
                                                                 :equations given-equations :unify-outputs #'match-outputs))))
@@ -3448,22 +3460,23 @@ without reaching a fixed point within +FUNDEP-MAX-DEPTH+ rounds."
                                                  max-given-height
                                                  height-cache))
 
-                         ;; A selected dictionary supplies its fields. Follow its parameters, not a
-                         ;; second instance tree for each field. If it is stuck, the fields can
-                         ;; still improve its type independently, under the same recursion guard.
+                         ;; Keep inherited FDs after reducing the dictionary: a sibling may
+                         ;; fix a determinant later. These facts are not dictionary requests.
                          :when fields
                            :do (setf (gethash pred origins) (list history))
                                (unless supplied
-                                 (cond
-                                   ((and instance (not blocked-p))
-                                    (dolist (field fields)
-                                      (when (ty-class-fundeps (class-for (ty-predicate-class field)))
-                                        (setf new-subs (generate-fundep-subs% env (apply-substitution new-subs field) new-subs)))))
-                                   (t
-                                    (dolist (field fields)
-                                      (setf (gethash field origins) (list history))
-                                      (push field preds))
-                                    (setf preds-generated t))))
+                                 (dolist (field fields)
+                                   (when (ty-class-fundeps (class-for (ty-predicate-class field)))
+                                     (let ((p (apply-substitution subs field)))
+                                       (unless (member p passive-fields :test #'type-predicate=)
+                                         (push p passive-fields)
+                                         (push p table-fields)))))
+                                 ;; Only a stuck dictionary needs independent searches for its fields.
+                                 (unless (and instance (not blocked-p))
+                                   (dolist (field fields)
+                                     (setf (gethash field origins) (list history))
+                                     (push field preds))
+                                   (setf preds-generated t)))
 
                          :when (and instance (not blocked-p))
                            :do (let ((next-history (acons instance applied-pred history)))
@@ -3484,11 +3497,18 @@ without reaching a fixed point within +FUNDEP-MAX-DEPTH+ rounds."
                                    (return)))
                                (when (ty-class-fundeps class)
                                  (setf new-subs (generate-fundep-subs% env applied-pred new-subs))))
-                   (if (and (not preds-generated)
-                            (or (equalp new-subs subs)
-                                (null preds)))
-                       (return-from solve-fundeps (values preds subs))
-                       (setf subs new-subs))
+                   (dolist (field table-fields)
+                     (setf new-subs (generate-fundep-subs% env (apply-substitution new-subs field) new-subs)))
+                   (cond
+                     ((equalp new-subs subs)
+                      (unless preds-generated (return-from solve-fundeps (values preds subs)))
+                      (setf revisit-fields-p nil))
+                     (t
+                      (let ((applied (apply-substitution new-subs passive-fields)))
+                        (setf revisit-fields-p (not (every #'eq passive-fields applied)))
+                        (when revisit-fields-p
+                          (setf passive-fields (remove-duplicates applied :test #'type-predicate= :from-end t))))
+                      (setf subs new-subs)))
                    (setf preds-generated nil)
                    (setf preds (substitute-preds preds subs))
                 :finally

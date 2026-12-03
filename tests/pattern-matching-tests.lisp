@@ -700,6 +700,35 @@
                                         entry:*global-environment*)))
       (is (tc:ty-scheme= expected got) "Reflected superclass alone as ~A, expected ~A" got expected))))
 
+(deftest delayed-superclass-fundeps-survive-instance-reduction ()
+  (with-codegen-test-environment
+    ;; Store Delayed and Child as Via's parameters before either has a matching instance.
+    (codegen-test-compile
+     "(define-type (Wrap :a) (Wrap :a))
+      (define-class (Step :k :m (:k -> :m)))
+      (define-class (Delayed :k :m (:k -> :m)))
+      (define-class (Base :m :v (:m -> :v)))
+      (define-class (Base :m :v => Child :m :v))
+      (define-class (Bridge :m :v (:m -> :v)))
+      (define-class (Via :w :v (:w -> :v)) (get-via (:w * :k -> Tuple :k :v)))
+      (define-instance ((Delayed :k :m) (Child :m :v) => Via (Wrap :k) :v)
+        (define (get-via _ _) (error \"evaluated operand\")))")
+    (codegen-test-compile
+     "(define-instance (Step :k :m => Delayed :k :m))
+      (define-instance (Bridge :m :v => Base :m :v))
+      (define-instance (Bridge :m :v => Child :m :v))
+      (declare from-child ((Step :k Integer) (Child Integer String) => :k -> coalton/types:TypeScheme))
+      (define (from-child _k) (type-of (get-via (Wrap _k) _k)))
+      (declare from-base ((Step :k Integer) (Base Integer String) => :k -> coalton/types:TypeScheme))
+      (define (from-base _k) (type-of (get-via (Wrap _k) _k)))")
+    (let ((basis entry:*global-environment*))
+      (codegen-test-compile "(define-instance (Step String Integer)) (define-instance (Bridge Integer String))")
+      (dolist (case '(("from-child" "(Tuple :k String)")
+                      ("from-base" "(Via (Wrap :k) String => Tuple :k String)")))
+        (let ((got (codegen-test-eval (format nil "(~A \"key\")" (first case))))
+              (expected (tc:parse-ty-scheme (parse-form (second case) #'parser:parse-qualified-type) basis)))
+          (is (tc:ty-scheme= expected got) "Reflected ~A as ~A, expected ~A" (first case) got expected))))))
+
 (deftest reflected-result-choices-share-obligations ()
   (with-codegen-test-environment
     (codegen-test-compile
@@ -720,6 +749,33 @@
              (let ((got (codegen-test-eval (format nil "(~A TInt)" name))))
                (is (tc:ty-scheme= expected got) "Reflected ~{~A~^ ~} as ~A, expected ~A" order got expected))))
          (rest case))))))
+
+(deftest joint-result-choices-use-lexical-type-variables ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-type (Tag :k :a)
+        (declare TSame (Tag :x :x)) (declare TStr (Tag :k String)) (declare TBool (Tag :k Boolean)))
+      (define-class (Two :a :b) (mk-two (Tuple (Optional :a) (Optional :b))))
+      (define-class (Two String :k => Supplies :k))")
+    (let ((probes nil)
+          (expected (tc:parse-ty-scheme
+                     (parse-form "(Tuple (Tag :k :a) (Tuple (Optional String) (Optional :a)))" #'parser:parse-qualified-type)
+                     entry:*global-environment*)))
+      (alexandria:map-permutations
+       (lambda (order)
+         (dolist (given '("Two String :k" "Supplies :k"))
+           (let ((name (symbol-name (gensym "LEXICAL"))))
+             (codegen-test-compile
+              (format nil "(declare ~A (~A => Tag :k :a -> coalton/types:TypeScheme))
+                           (define (~A _tag) (type-of (Tuple _tag (match _tag ~{~A~^ ~}))))" name given name order))
+             (push (list name given (copy-list order)) probes))))
+       '("((TSame) mk-two)" "((TStr) (Tuple (Some \"a\") None))" "((TBool) (Tuple None (Some True)))"))
+      (codegen-test-compile
+       "(define-instance (Two String Integer) (define mk-two (Tuple None None))) (define-instance (Supplies Integer))")
+      (dolist (probe probes)
+        (destructuring-bind (name given order) probe
+          (let ((got (codegen-test-eval (format nil "(~A (the (Tag Integer Boolean) TBool))" name))))
+            (is (tc:ty-scheme= expected got) "With ~A, reflected ~{~A~^ ~} as ~A, expected ~A" given order got expected)))))))
 
 (deftest reflection-names-proved-private-fields ()
   (with-codegen-test-environment

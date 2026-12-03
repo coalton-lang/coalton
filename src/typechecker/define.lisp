@@ -2635,7 +2635,7 @@ several ways, keep the choice monomorphic until its uses are known."
 
 (defun result-spelling-hint (groups goal head evidence)
   "Match HEAD to the arm's GOAL to suggest existing outward spellings, not an instance selection."
-  (let ((hint (handler-case (tc:predicate-mgu goal (tc:fresh-pred head))
+  (let ((hint (handler-case (tc:predicate-mgu goal head)
                 (tc:predicate-unification-error () nil)))
         (trial nil))
     (when hint
@@ -2665,9 +2665,11 @@ several ways, keep the choice monomorphic until its uses are known."
                                                            :test #'tc:ty=))
                                            obligations))
                    (head-class (tc:ty-predicate-class goal))
+                   ;; Givens name actual dictionaries in this arm. Only an
+                   ;; instance declaration introduces fresh variables per use.
                    (heads (append (loop :for g :in givens :append (tc:superclass-closure env g))
-                                  (mapcar #'tc:ty-class-instance-predicate
-                                          (tc:lookup-class-instances env head-class :no-error t))))
+                                  (loop :for inst :in (tc:lookup-class-instances env head-class :no-error t)
+                                        :collect (tc:fresh-pred (tc:ty-class-instance-predicate inst)))))
                    (proposal nil))
               (dolist (head heads)
                 (when (eq head-class (tc:ty-predicate-class head))
