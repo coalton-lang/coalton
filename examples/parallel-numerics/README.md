@@ -30,7 +30,7 @@ Make this checkout discoverable through ASDF, and start a Lisp with
 `COALTON_ENV=release` for the best performance. Then:
 
 ```lisp
-(ql:quickload :coalton-parallel-numerics)
+(asdf:load-system "coalton-parallel-numerics")
 (coalton-parallel-numerics:run-examples :image-directory #p"/tmp/")
 ```
 
@@ -49,7 +49,7 @@ parameters:
                                         :image #p"/tmp/raytrace.ppm")
 ```
 
-`(asdf:test-system :coalton-parallel-numerics)` runs small versions of
+`(asdf:test-system "coalton-parallel-numerics")` runs small versions of
 the examples and checks that their sequential and parallel runs agree.
 
 ## Results

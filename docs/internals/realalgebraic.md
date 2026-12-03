@@ -154,7 +154,7 @@ entry has degree at most 2 and each determinant has degree at most `2*N`, these
 To run the benchmark after making this checkout available to ASDF:
 
 ```lisp
-(ql:quickload :coalton/xmath)
+(asdf:load-system "coalton/xmath")
 (load "scripts/benchmark-realalgebraic.lisp")
 (realalgebraic-benchmark:run :iterations 1000 :warmup 3)
 ```

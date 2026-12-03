@@ -1,6 +1,6 @@
-(asdf:defsystem #:source-error
+(asdf:defsystem "source-error"
   :license "MIT"
-  :depends-on (#:alexandria)
+  :depends-on ("alexandria")
   :pathname "src"
   :serial t
   :components ((:file "error")

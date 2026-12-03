@@ -26,8 +26,7 @@ try {
     --dynamic-space-size 4096 `
     --noinform --non-interactive `
     --load coalton-config.lisp `
-    --eval '(ql:quickload "mine" :verbose t)' `
-    --eval '(mine/app/executable:build)'
+    --load ci/build-mine.lisp
 
   if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE

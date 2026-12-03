@@ -1,9 +1,5 @@
 SBCL_BIN ?= sbcl
 SBCL = $(SBCL_BIN) --noinform --no-userinit --no-sysinit --non-interactive
-QUICKLISP_HOME ?= $(subst \,/,$(HOME))/quicklisp
-QUICKLISP_SETUP = $(QUICKLISP_HOME)/setup.lisp
-REPO_ROOT = $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/..)
-LOCAL_SOURCE_REGISTRY = $(REPO_ROOT)//
 
 ifeq ($(OS),Windows_NT)
     PLATFORM := windows
@@ -31,9 +27,9 @@ MINE_BUILD_ENV = MINE_SAVE_CORE=1
 endif
 
 mine:
-	env $(MINE_BUILD_ENV) CL_SOURCE_REGISTRY="$(LOCAL_SOURCE_REGISTRY)" \
-		$(SBCL) \
-		--load $(QUICKLISP_SETUP) \
+	env $(MINE_BUILD_ENV) $(SBCL) \
+		--eval '(require :asdf)' \
+		--eval '(asdf:initialize-source-registry (list :source-registry (list :tree (truename "../")) :inherit-configuration))' \
 		--load coalton-config.lisp \
 		--eval '(asdf:load-system "mine" :verbose t)' \
 		--eval '(mine/app/executable:build)'

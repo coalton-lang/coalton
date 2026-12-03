@@ -134,7 +134,7 @@ $ sbcl
 
 ```lisp
 * (require :asdf)
-* (require :coalton)
+* (asdf:load-system "coalton")
 * (in-package :coalton-user)
 * ;; you can use coalton!
 ```

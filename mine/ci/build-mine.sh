@@ -32,8 +32,7 @@ CL_SOURCE_REGISTRY="$CL_SOURCE_REGISTRY_VALUE" \
   --dynamic-space-size 4096 \
   --noinform --non-interactive \
   --load coalton-config.lisp \
-  --eval '(ql:quickload "mine" :verbose t)' \
-  --eval '(mine/app/executable:build)'
+  --load ci/build-mine.lisp
 
 # When SBCL was built with --with-sb-linkable-runtime, the Lisp build
 # saves mine.core instead of a standalone executable.  Embed the core

@@ -28,8 +28,8 @@ Start a **fresh Lisp with `COALTON_ENV=release`**. Use a clean or separate ASDF
 cache when changing compiler settings or switching development/release modes.
 
 ```lisp
-(ql:quickload :coalton-raytrace)
-(asdf:test-system :coalton-raytrace)
+(asdf:load-system "coalton-raytrace")
+(asdf:test-system "coalton-raytrace")
 
 (coalton-raytrace/benchmark:run-benchmark :output #p"raytrace.ppm")
 ```

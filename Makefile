@@ -5,50 +5,44 @@ QUICKLISP_HOME=$(HOME)/quicklisp
 QUICKLISP_SETUP=$(QUICKLISP_HOME)/setup.lisp
 REPO_ROOT=$(abspath $(CURDIR))
 LOCAL_SOURCE_REGISTRY=$(REPO_ROOT)//
-QUICKLISP=env CL_SOURCE_REGISTRY="$(LOCAL_SOURCE_REGISTRY)" \
-	$(SBCL) --load $(QUICKLISP_HOME)/setup.lisp
+ASDF=$(SBCL) --eval '(require :asdf)' \
+	--eval '(asdf:initialize-source-registry (list :source-registry (list :tree (uiop:getcwd)) :inherit-configuration))'
+QUICKLISP=$(ASDF) --load "$(QUICKLISP_SETUP)"
 DEPENDENCY_AUDIT_OUTPUT ?= dependency-audit.png
 DEPENDENCY_AUDIT_ALL_OUTPUT ?= dependency-audit-all.png
 DEPENDENCY_AUDIT_SYSTEMS ?= coalton
-TEST_FORMS=--load $(QUICKLISP_SETUP) \
-	--eval "(ql:quickload :coalton/tests)" \
-	--eval "(asdf:test-system :coalton/tests)" \
-	--eval "(asdf:load-system :small-coalton-programs)"
+TEST_FORMS=--eval '(asdf:test-system "coalton/tests")' \
+	--eval '(asdf:load-system "small-coalton-programs")'
 
 .PHONY: test test-release test-safe
 test:
-	env CL_SOURCE_REGISTRY="$(LOCAL_SOURCE_REGISTRY)" \
-		$(SBCL) \
-		$(TEST_FORMS)
+	$(ASDF) $(TEST_FORMS)
+
+.PHONY: fetch-dependencies
+fetch-dependencies:
+	$(QUICKLISP) --load scripts/fetch-dependencies.lisp \
+		--eval '(cl-user::fetch-dependencies "coalton/tests" "small-coalton-programs" "coalton-raytrace")'
 
 test-safe:
-	env CL_SOURCE_REGISTRY="$(LOCAL_SOURCE_REGISTRY)" \
-		$(SBCL) \
+	$(ASDF) \
 		--eval "(sb-ext:restrict-compiler-policy 'safety 3)" \
 		$(TEST_FORMS)
 
 # Run all tests in release mode
 
 test-release:
-	env CL_SOURCE_REGISTRY="$(LOCAL_SOURCE_REGISTRY)" \
-		COALTON_ENV=release \
-		$(SBCL) \
-		$(TEST_FORMS)
+	env COALTON_ENV=release $(ASDF) $(TEST_FORMS)
 
 .PHONY: docs
 docs:
-	env CL_SOURCE_REGISTRY="$(LOCAL_SOURCE_REGISTRY)" \
-		$(SBCL) \
-		--load $(QUICKLISP_SETUP) \
-		--eval "(ql:quickload :coalton/doc :silent t)" \
+	$(ASDF) \
+		--eval '(asdf:load-system "coalton/doc")' \
 		--eval "(coalton/doc:write-stdlib-documentation-to-file \"docs/reference.md\")"
 
 .PHONY: web-docs
 web-docs:
-	env CL_SOURCE_REGISTRY="$(LOCAL_SOURCE_REGISTRY)" \
-		$(SBCL) \
-		--load $(QUICKLISP_SETUP) \
-		--eval "(ql:quickload :coalton/doc :silent t)" \
+	$(ASDF) \
+		--eval '(asdf:load-system "coalton/doc")' \
 		--eval "(coalton/doc:write-stdlib-documentation-to-file \"../coalton-website/content/reference.md\" :backend :hugo :revision \"main\")"
 
 .PHONY: dependency-audit
@@ -81,12 +75,10 @@ dependency-audit-all:
 .PHONY: parser-coverage
 parser-coverage:
 	mkdir coverage-report || true
-	env CL_SOURCE_REGISTRY="$(LOCAL_SOURCE_REGISTRY)" \
-		$(SBCL) \
-		--load $(QUICKLISP_SETUP) \
+	$(ASDF) \
 		--eval "(require :sb-cover)" \
 		--eval "(declaim (optimize sb-cover:store-coverage-data))" \
-		--eval "(asdf:test-system :coalton :force '(:coalton :coalton/tests))" \
+		--eval '(asdf:test-system "coalton" :force (list "coalton" "coalton/tests"))' \
 		--eval "(sb-cover:report \
 	              \"coverage-report/\" \
 	              :if-matches (lambda (pathname) \

@@ -5,7 +5,7 @@
 ## Usage
 
 ```lisp
-(ql:quickload :coalton/doc)
+(asdf:load-system "coalton/doc")
 
 ;; Generate docs for your own packages.
 (coalton/doc:write-documentation

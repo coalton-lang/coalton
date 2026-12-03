@@ -35,7 +35,7 @@ divided among processors.
 `coalton`. Load it with
 
 ```lisp
-(ql:quickload "coalton/threads")
+(asdf:load-system "coalton/threads")
 ```
 
 or add `"coalton/threads"` to the `:depends-on` list of your system. The

@@ -11,17 +11,17 @@ Coalton は、Common Lisp に埋め込まれ、Common Lisp にコンパイルさ
 
 ### 明示的なコンポーネント定義
 
-CoaltonのコードはCommon Lispと同じくパッケージ（およびASDFシステム）を使います。Coaltonを使うプロジェクトでは、ASDの `:depends-on` に`#:coalton` と `#:named-readtables` を追加してください。named-readtablesはエラーメッセージをわかりやすくするために必要です。
+CoaltonのコードはCommon Lispと同じくパッケージ（およびASDFシステム）を使います。Coaltonを使うプロジェクトでは、ASDの `:depends-on` に`"coalton"` と `"named-readtables"` を追加してください。named-readtablesはエラーメッセージをわかりやすくするために必要です。
 
 ### Package Inferred System
 
 シンプルなプロジェクトでは、package-inferred-systemユーティリティを使用して、プロジェクトの構造に基づいたASDFシステムを自動的に作成できます。しかし、coalton自身は、このユーティリティを使用していません。この非互換性により、あなた自身のプロジェクトでこのユーティリティを使用すると、ASDFローダーが `#:coalton-prelude` の読み込みをスキップしてしまいます。
 
-したがって、`:depends-on` リストで `#:coalton` を指定する前に、あなた自身のASDFシステム定義で `#:coalton-prelude` を明示的に登録する必要があります。
+したがって、`:depends-on` リストで `"coalton"` を指定する前に、あなた自身のASDFシステム定義で `#:coalton-prelude` を明示的に登録する必要があります。
 
 ```lisp
 ;; ASDFシステム定義内で; 例: my-project.asd
-(register-system-packages '#:coalton '(#:coalton-prelude))
+(register-system-packages "coalton" '(#:coalton-prelude))
 ```
 
 ## パッケージ

@@ -33,6 +33,12 @@ jobs:
 
       # --- Build ---
 
+      - name: Fetch Lisp dependencies
+        env:
+          CL_SOURCE_REGISTRY: "${{ github.workspace }}//"
+        shell: bash
+        run: sbcl --non-interactive --load mine/coalton-config.lisp --load scripts/fetch-dependencies.lisp --eval '(cl-user::fetch-dependencies "mine-tests")'
+
       - name: Test mine
         run: sbcl --dynamic-space-size 4096 --noinform --non-interactive --load mine/tests/run.lisp
 
@@ -153,6 +159,11 @@ jobs:
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
+
+      - name: Fetch Lisp dependencies
+        env:
+          CL_SOURCE_REGISTRY: "${{ github.workspace }}//"
+        run: sbcl --non-interactive --load mine/coalton-config.lisp --load scripts/fetch-dependencies.lisp --eval '(cl-user::fetch-dependencies "mine")'
 
       - name: Build mine.core
         env:

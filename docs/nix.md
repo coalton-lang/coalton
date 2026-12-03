@@ -141,7 +141,7 @@ Then load Coalton in SBCL:
 
 ```lisp
 * (require :asdf)
-* (require :coalton)
+* (asdf:load-system "coalton")
 * (in-package :coalton-user)
 * ;; you can use coalton!
 ```
