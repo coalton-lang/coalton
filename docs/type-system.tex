@@ -47,7 +47,7 @@
 
 \title{The type system of Coalton}
 \author{}
-\date{Source revision \texttt{23e82ed1c75b}, based on \texttt{fd01c1db}}
+\date{Source revision \texttt{5d7204d4e10f}, based on \texttt{fd01c1db}}
 \begin{document}
 \maketitle
 
@@ -767,7 +767,11 @@ given expansions when supplied). \src{solve-fundeps} iterates:
       within that occurrence only. Also compare the inherited superclass
       fields of each new parameter. If its dictionary is selected, follow
       that dictionary's inputs rather than also building a separate
-      instance tree for each field. If selection is stuck, the fields may
+      instance tree for each field. Retain the FD-bearing fields as
+      type facts: a sibling prerequisite can fix their determinants
+      in a later round. Apply the accumulated substitution and coalesce
+      equal facts; they are neither supplied dictionaries nor residual
+      requests. If selection is stuck, the fields may
       still improve its type on the same instance path; they do not prove
       the subclass. On a repeated selection the solver substitutes into
       that history and uses the same repeated-key, growth and progress
@@ -1699,9 +1703,11 @@ on several components can then use those fixed components when choosing
 the others. If several spellings remain, reflection prefers one that proves
 the affected overloaded uses in their own arms. An obligation spanning
 several still-open components may use a supplied predicate or an instance
-head to propose a tuple of their existing spellings. Only a proposal with
-a unique matching spelling per component that proves the affected
-obligations is eligible; incompatible proposals do not select a winner.
+head to propose a tuple of their existing spellings. A supplied predicate,
+including a superclass field, retains the variables of its lexical scope;
+only instance declarations are freshened for a new use.
+A proposal must give each component a unique matching spelling and prove
+the affected obligations; incompatible proposals do not select a winner.
 The trial neither specializes caller types nor replaces ordinary instance
 selection. This procedure does not default an
 otherwise unconstrained numeric result.
