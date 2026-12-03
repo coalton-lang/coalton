@@ -47,7 +47,7 @@
 
 \title{The type system of Coalton}
 \author{}
-\date{Source revision \texttt{705d3f62cc24}, based on \texttt{fd01c1db}}
+\date{Source revision \texttt{121b9d733e00}, based on \texttt{fd01c1db}}
 \begin{document}
 \maketitle
 
@@ -772,9 +772,12 @@ given expansions when supplied). \src{solve-fundeps} iterates:
       type facts: a sibling prerequisite can fix their determinants
       in a later round. Apply the accumulated substitution and coalesce
       equal facts; they are neither supplied dictionaries nor residual
-      requests. If selection is stuck and no supplied dictionary could match,
-      promote the fields to goals on the same instance path instead of also
-      keeping passive copies. Having the
+      requests. A retained field's FD table can improve its type, but if
+      a lexical dictionary could supply that field, keep only the part of
+      the improvement shared with every such dictionary. An exactly
+      supplied field needs no table lookup. If selection is stuck and no
+      supplied dictionary could match, promote the fields to goals on the
+      same instance path instead of also keeping passive copies. Having the
       fields does not prove the subclass. On a repeated selection the solver
       substitutes into that history and uses the same repeated-key, growth and progress
       tests as evidence search.
@@ -823,8 +826,10 @@ comparing declared/given to wanted predicates, \src{fundep-entail} can
 further align differing \emph{determined} arguments. After superclass
 expansion it takes as known positions those mentioning a known variable,
 closes those positions under the class FDs, finds a same-class given with
-the same known arguments, and one-way matches determined wanted arguments
-to the corresponding given arguments. The checker iterates this with a
+the same known arguments, and one-way matches all determined wanted arguments
+to the corresponding given arguments with one substitution. A variable
+repeated within or across outputs must match the same type each time;
+a failed match contributes no equations. The checker iterates this with a
 growing known-variable set and checks entailment afterwards.
 
 \begin{lemma}[When pairwise improvement is sound]\label{lem:fd}
@@ -1171,8 +1176,13 @@ an unprotected unknown collection head, by unifying the \emph{whole}
 collection type, solving FDs and exposing the builder's prerequisites.
 \item Start the fixed variables $F$ with variables free in substituted
 pre-group environment bindings, scoped type variables and relevant open
-origins. Unresolved branch result choices and retained proof obligations
-also protect variables from local quantification (Section~\ref{sec:patterns}).
+origins. Enclosing dictionary heads and their stored superclass fields
+also belong to this environment: a nested binding cannot quantify the
+type chosen by its caller's dictionary. Unresolved branch result choices
+and retained proof obligations likewise protect variables from local
+quantification (Section~\ref{sec:patterns}). A local declaration checks
+generality against the outer obligations, not the declaration's own
+just-checked obligations. A dynamic initializer uses the same fixed types.
 Let $L$ be variables/origins of the inferred types outside $F$. Under the
 relevant substitutions enlarge $L$ by FD closure minus $F$, then $F$ by
 FD closure minus the enlarged $L$. In the reduced context split off
@@ -1752,10 +1762,12 @@ without entering the reflected scheme. Hold the outward types and
 outstanding result obligations fixed. For an abstraction the outward
 type includes its positional and keyword inputs as well as its outputs:
 a default's type is still visible to callers who supply that argument.
-Under a trial substitution for the
-remaining fresh variables, eliminate a component only when every predicate
-linked by a private choice is proved. Otherwise retain its original
-predicates together. The same check at an indexed arm uses the local
+Check supplied fields before searching global instances. A private trial
+can identify the very field that proves a use; ambiguity in an unneeded
+static instance is not an error on this path. Eliminate a component only
+when every predicate linked by a private choice is proved. Otherwise
+retain its original predicates together, excluding any that have an
+independent public proof. The same check at an indexed arm uses the local
 indices before they go out of scope.
 A skolem opened before reflection may occur free in the scheme.
 One opened inside the operand still cannot escape its pattern scope.
