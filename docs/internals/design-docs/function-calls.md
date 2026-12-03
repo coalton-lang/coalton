@@ -105,6 +105,10 @@ points see the new definition. If a redefinition retires one of those ABI worker
 `emit-stale-entrypoint-stubs` installs a forwarding stub that packs the old
 arguments, calls the public `f`, and unpacks the result to the old layout.
 
+SBCL can also specialize ordinary Lisp calls independently of Coalton's workers.
+While compiling a recursive group, a call uses the ordinary entry point if the
+callee's registered specialization still has its previous signature.
+
 These updates do not rewrite compiled callers. Release mode assumes functions
 are not redefined.
 

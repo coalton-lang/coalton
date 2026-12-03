@@ -49,6 +49,30 @@ commit `06df2ad72`)."
            (find-symbol "MAKE-SPECIALIZED-XEP-STUB" "SB-IMPL"))
        t))
 
+(defun sbcl-installed-xep-spec (name)
+  "Return the registered (ARG-TYPES VALUES-TYPE) for NAME, or NIL if it has no XEP."
+  (alexandria:if-let ((reader (find-symbol "FNAME-HAS-SPECIALIZED-XEP-P" "SB-INT")))
+    (funcall reader name)
+    (when (sbcl-specialized-xep-symbol)
+      ;; Don't expand the INFO compiler macro on SBCLs predating this key.
+      (locally (declare (notinline sb-int:info))
+        (sb-int:info ':function ':specialized-xep name)))))
+
+(defmacro with-current-scc-xeps (names &body body)
+  "Use the ordinary entry point for peers whose installed XEP still has the old FTYPE."
+  ;; SBCL can create XEPs for ordinary DEFUNs even when Coalton's :unboxed
+  ;; convention is disabled. Check after the SCC's new types and explicit
+  ;; worker XEPs have been declared, but before compiling any of its bodies.
+  (let ((stale (loop :for name :in names
+                     :for spec := (sbcl-installed-xep-spec name)
+                     :when (and spec
+                                (not (sb-kernel:type= (sb-kernel:specifier-type `(function ,@spec))
+                                                      (sb-int:info ':function ':type name))))
+                       :collect name)))
+    (if stale
+        `(locally (declare (notinline ,@stale)) ,@body)
+        `(progn ,@body))))
+
 (defun sbcl-unboxable-lisp-type-p (lisp-ty)
   "Return true when LISP-TY is assigned an unboxed machine register or stack
 location by SBCL's `SB-VM::FIXED-CALL-ARG-LOCATION` on x86-64 / arm64."

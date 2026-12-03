@@ -35,6 +35,7 @@
    #:emit-stale-entrypoint-stubs
    #:*current-block-compilation-names*
    #:emit-standard-defun
+   #+(and sbcl (or x86-64 arm64)) #:with-current-scc-xeps
    #:find-calling-convention
    #:synthesize-wrapper-abstraction)
   (:local-nicknames
@@ -298,16 +299,12 @@ redefinition cleans ENV."
        (codegen-expression (node-abstraction-subexpr node) env)
        env)))
 
-(defun make-ftype-declaim (name node env)
+(defun function-type-binding (name node env)
   (declare (type symbol name)
            (type node-abstraction node)
            (type tc:environment env))
-  `(declaim
-    (ftype
-     (function
-      ,(function-type-lambda-list node env)
-      ,(node-output-values-type node env))
-     ,name)))
+  (list name `(function ,(function-type-lambda-list node env)
+                        ,(node-output-values-type node env))))
 
 (defun compile-scc (bindings env &optional previous-function-entries)
   "Compile SCC definitions in a translation unit."
@@ -344,7 +341,7 @@ redefinition cleans ENV."
                    :collect `(global-lexical:define-global-lexical ,name ,(tc:lisp-type (node-type node) env))))
          ;; Function declarations must appear before function definitions to
          ;; optimize mutual tail-calls and register worker entrypoints.
-         (function-type-declarations
+         (function-type-bindings
            (when settings:*emit-type-annotations*
              (loop :for (name . node) :in bindings
                    :when (node-abstraction-p node)
@@ -360,8 +357,8 @@ redefinition cleans ENV."
                                                      :vars (loop :repeat (tc:entrypoint-spec-arity spec)
                                                                  :collect (gensym))
                                                      :subexpr (node-abstraction-subexpr node)))
-                              :collect (make-ftype-declaim spec-sym spec-node env))
-                        (list (make-ftype-declaim name node env)))))))
+                              :collect (function-type-binding spec-sym spec-node env))
+                        (list (function-type-binding name node env)))))))
          ;; Emit any convention-specific pre-declarations for workers in the SCC.
          (worker-pre-declarations
            (loop :for (name . node) :in bindings
@@ -482,8 +479,13 @@ redefinition cleans ENV."
       global-definitions)
      (wrap-forms-with-low-type-check
       stale-stub-forms)
-     function-type-declarations
+     (loop :for (name type) :in function-type-bindings :collect `(declaim (ftype ,type ,name)))
      worker-pre-declarations
      inline-declarations
      (wrap-forms-with-low-type-check
+      #+(and sbcl (or x86-64 arm64))
+      (if function-type-bindings
+          `((with-current-scc-xeps ,(mapcar #'first function-type-bindings) ,@definition-forms))
+          definition-forms)
+      #-(and sbcl (or x86-64 arm64))
       definition-forms))))
