@@ -47,7 +47,7 @@
 
 \title{The type system of Coalton}
 \author{}
-\date{Source revision \texttt{121b9d733e00}, based on \texttt{fd01c1db}}
+\date{Source revision \texttt{f9a7f831d689}, based on \texttt{fd01c1db}}
 \begin{document}
 \maketitle
 
@@ -802,6 +802,13 @@ given expansions when supplied). \src{solve-fundeps} iterates:
       An ambiguous prerequisite in the trial, like a contradictory or
       nonterminating trial, leaves the goal pending. Ambiguity on a
       required instance path is still an error.
+      An input of a reflected function may still be unknown outside the
+      current pattern arm. Freeze it while improving the arm. For the
+      hypothetical supplier matches alone, its original flexible name
+      may stand for the frozen variable; this match never becomes an
+      inference substitution. Variables fixed before the reflected
+      operand, their current representatives, and dictionary witnesses
+      remain fixed even in these matches.
       For goals with neither a possible supplier nor an unblocked instance
       match, first try instance-head improvement.
       Even without an FD, a unique unmarked \emph{unifying} instance can
@@ -1183,6 +1190,10 @@ and retained proof obligations likewise protect variables from local
 quantification (Section~\ref{sec:patterns}). A local declaration checks
 generality against the outer obligations, not the declaration's own
 just-checked obligations. A dynamic initializer uses the same fixed types.
+Before defaulting a local initializer, improve its wanteds with the
+lexical dictionaries. Private choices can enter its typed computation
+only for proved uses that do not determine its outward interface.
+If collection defaulting exposes another FD, solve it in the same scope.
 Let $L$ be variables/origins of the inferred types outside $F$. Under the
 relevant substitutions enlarge $L$ by FD closure minus $F$, then $F$ by
 FD closure minus the enlarged $L$. In the reduced context split off
@@ -1736,6 +1747,14 @@ therefore agree about repeated occurrences, including beneath constructors.
 The public parameter does not itself prove the wanted predicate.
 Materializing superclass fields does not
 give an ordinary dictionary the authority of a pattern proof.
+If improvement encounters an operand-local variable from outside an
+indexed arm, its unresolved predicates retain that arm's dictionaries.
+Revisit such occurrences together when substitutions or field selection
+provide more information. A captured function input remains fixed
+during that retry, but a later application may have supplied its type.
+Local schemes instantiate the captured input types along with the
+predicate, so two uses can resolve differently. The recorded arm is
+compiler information, not evidence in the resulting scheme.
 Improvement alternates with field resolution before each indexed arm
 projects its result. With retained obligations, first propagate the result
 components for which the arms have just one common spelling. An obligation
