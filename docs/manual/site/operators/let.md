@@ -73,10 +73,10 @@ weight: 160
 ;; Shorthand `let` for pattern destructuring and multiple values
 (coalton
   (progn
-    (let (Tuple a b) = (Tuple 10 20))
+    (let #[a b] = #[10 20])
     (let (values sum diff) = (values (+ a b) (- b a)))
-    (Tuple sum diff)))
-; => #.(TUPLE 30 10)
+    #[sum diff]))
+; => #[30 10]
 ```
 
 ## Other notes

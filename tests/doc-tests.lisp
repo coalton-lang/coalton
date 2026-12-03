@@ -88,6 +88,11 @@
            (tc:qualified-ty-type
             (tc:ty-scheme-type
              (parse-doc-test-scheme
+              "(List (coalton/seq:Seq Integer) -> Result Boolean String)"))))
+         (nested-tuple-type
+           (tc:qualified-ty-type
+            (tc:ty-scheme-type
+             (parse-doc-test-scheme
               "(List (coalton/seq:Seq Integer) -> Tuple Boolean String)"))))
          (string-render
            (coalton/doc/model:object-name keyword-type))
@@ -97,25 +102,34 @@
            (coalton/doc/model:object-name empty-keyword-type))
          (nested-application-render
            (coalton/doc/model:object-name nested-application-type))
+         (nested-tuple-render
+           (coalton/doc/model:object-name nested-tuple-type))
          (markdown-render
            (coalton/doc/markdown::to-markdown keyword-type))
          (nested-markdown-render
-           (coalton/doc/markdown::to-markdown nested-application-type)))
+           (coalton/doc/markdown::to-markdown nested-application-type))
+         (nested-tuple-markdown-render
+           (coalton/doc/markdown::to-markdown nested-tuple-type)))
     (is (string= "Integer &key (:extra Integer) (:timeout Integer) -> Integer"
                  string-render))
     (is (string= "&key (:x Integer) -> Integer"
                  keyword-only-render))
     (is (string= "Void -> Integer"
                  empty-render))
-    (is (string= "List (Seq Integer) -> Tuple Boolean String"
+    (is (string= "List (Seq Integer) -> Result Boolean String"
                  nested-application-render))
+    (is (string= "List (Seq Integer) -> #[Boolean String]"
+                 nested-tuple-render))
     (is (not (search "&key ->" empty-render)))
     (is (search "&key" markdown-render))
     (is (search "(:extra" markdown-render))
     (is (search "(:timeout" markdown-render))
     (is (string=
-         "<a href=\"#coalton-list-type\">List</a> (<a href=\"#coalton-seq-seq-type\">Seq</a> <a href=\"#coalton-integer-type\">Integer</a>) &rarr; <a href=\"#coalton-classes-tuple-type\">Tuple</a> <a href=\"#coalton-boolean-type\">Boolean</a> <a href=\"#coalton-string-type\">String</a>"
-         nested-markdown-render))))
+         "<a href=\"#coalton-list-type\">List</a> (<a href=\"#coalton-seq-seq-type\">Seq</a> <a href=\"#coalton-integer-type\">Integer</a>) &rarr; <a href=\"#coalton-classes-result-type\">Result</a> <a href=\"#coalton-boolean-type\">Boolean</a> <a href=\"#coalton-string-type\">String</a>"
+         nested-markdown-render))
+    (is (string=
+         "<a href=\"#coalton-list-type\">List</a> (<a href=\"#coalton-seq-seq-type\">Seq</a> <a href=\"#coalton-integer-type\">Integer</a>) &rarr; #[<a href=\"#coalton-boolean-type\">Boolean</a> <a href=\"#coalton-string-type\">String</a>]"
+         nested-tuple-markdown-render))))
 
 (deftest test-doc-private-parser-instances ()
   (let* ((class (tc:lookup-class entry:*global-environment* 'coalton/classes:Alternative))

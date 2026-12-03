@@ -13,6 +13,7 @@
    #:coalton-impl/analysis/discarded-results
    #:find-discarded-results)
   (:local-nicknames
+   (#:preader #:coalton-impl/parser/reader)
    (#:source #:coalton-impl/source)
    (#:util #:coalton-impl/util)
    (#:tc #:coalton-impl/typechecker))
@@ -99,12 +100,37 @@
               :do (loop :for pattern :in (tc:binding-parameters method)
                         :do (check-pattern-exhaustiveness pattern env)))))))
 
+(defstruct (printed-wildcard-pattern
+            (:constructor make-printed-wildcard-pattern ())))
+
+(defmethod print-object ((obj printed-wildcard-pattern) stream)
+  (write-char #\_ stream)
+  obj)
+
+(defstruct (printed-tuple-pattern
+            (:constructor make-printed-tuple-pattern (elements)))
+  (elements nil :type list :read-only t))
+
+(defmethod print-object ((obj printed-tuple-pattern) stream)
+  (write-string "#[" stream)
+  (loop :for elem :in (printed-tuple-pattern-elements obj)
+        :for firstp := t :then nil
+        :do (unless firstp
+              (write-char #\Space stream))
+            (write elem :stream stream))
+  (write-char #\] stream)
+  obj)
+
 (defgeneric print-pattern (pat)
   (:method ((pat tc:pattern-constructor))
-    (cons (tc:pattern-constructor-name pat) (mapcar #'print-pattern (tc:pattern-constructor-patterns pat))))
+    (let ((name (tc:pattern-constructor-name pat))
+          (subpats (tc:pattern-constructor-patterns pat)))
+      (if (eql (preader:tuple-symbol-arity name) (length subpats))
+          (make-printed-tuple-pattern (mapcar #'print-pattern subpats))
+          (cons name (mapcar #'print-pattern subpats)))))
 
   (:method ((pat tc:pattern-wildcard))
-    "_"))
+    (make-printed-wildcard-pattern)))
 
 (defgeneric check-for-var-matching-constructor (pat env)
   (:method ((pat tc:pattern-var) env)

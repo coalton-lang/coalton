@@ -20,6 +20,7 @@
    #:node-variable                      ; STRUCT
    #:make-node-variable                 ; CONSTRUCTOR
    #:node-variable-name                 ; ACCESSOR
+   #:node-variable-global-p             ; ACCESSOR
    #:node-variable-list                 ; TYPE
    #:node-accessor                      ; STRUCT
    #:make-node-accessor                 ; CONSTRUCTOR
@@ -434,7 +435,10 @@ Rebound to NIL parsing an anonymous FN.")
 (defstruct (node-variable
             (:include node)
             (:copier nil))
-  (name (util:required 'name) :type identifier :read-only t))
+  (name     (util:required 'name) :type identifier :read-only t)
+  ;; True for compiler-synthesized global references (such as `#[...]` tuple
+  ;; constructors) that must not be captured by local variable bindings.
+  (global-p nil                   :type boolean    :read-only t))
 
 (util:define-list-type node-variable-list node-variable-p)
 
@@ -965,10 +969,24 @@ after variable renaming and before type inference."
        (symbolp (cst:raw form))
        (util:dynamic-variable-name-p (cst:raw form))))
 
+(defun cst-list-form-p (form)
+  "Return true when FORM is a non-empty parenthesized list, excluding `#[...]`."
+  (declare (type cst:cst form)
+           (values boolean &optional))
+  (and (cst:consp form)
+       (not (reader:tuple-syntax-form-p form))))
+
+(defun cst-proper-list-form-p (form)
+  "Return true when FORM is a proper parenthesized list (including NIL), excluding `#[...]`."
+  (declare (type cst:cst form)
+           (values boolean &optional))
+  (and (cst:proper-list-p form)
+       (not (reader:tuple-syntax-form-p form))))
+
 (defun parse-keyword-param (form source)
   (declare (type cst:cst form)
            (values keyword-param &optional))
-  (unless (and (cst:consp form)
+  (unless (and (cst-list-form-p form)
                (cst:proper-list-p form))
     (parse-error "Malformed function keyword parameter"
                  (note source form "expected `(name init-expr)`")))
@@ -1252,6 +1270,21 @@ after variable renaming and before type inference."
             (push key seen)
         :collect key :collect (parse-lisp-option-boolean (cst:second rest) source)))
 
+(defun parse-tuple-expression (form source)
+  (declare (type cst:cst form)
+           (values node-application &optional))
+  (multiple-value-bind (ctor-sym elements)
+      (reader:resolve-tuple-syntax-form form source)
+    (make-node-application
+     :location (form-location source form)
+     :rator (make-node-variable
+             :location (form-location source (cst:first form))
+             :name ctor-sym
+             :global-p t)
+     :rands (loop :for elem :in elements
+                  :collect (parse-expression elem source))
+     :keyword-rands nil)))
+
 (defun parse-expression (form source)
   (declare (type cst:cst form)
            (values node &optional))
@@ -1286,6 +1319,9 @@ after variable renaming and before type inference."
     ;;
     ;; Keywords
     ;;
+
+    ((reader:tuple-syntax-form-p form)
+     (parse-tuple-expression form source))
 
     ((and (cst:atom (cst:first form))
           (eq (reader:collection-builder-marker) (cst:raw (cst:first form))))
@@ -1379,6 +1415,16 @@ after variable renaming and before type inference."
                             (lambda (existing)
                               (concatenate 'string "(" existing ")"))
                             "add parentheses")))
+
+       ;; (fn #[a b] ...)
+       (when (reader:tuple-syntax-form-p argument-form)
+         (parse-error "Malformed function"
+                      (note source argument-form
+                            "expected parenthesized argument list, not `#[...]`")
+                      (help source argument-form
+                            (lambda (existing)
+                              (concatenate 'string "(" existing ")"))
+                            "wrap tuple pattern in parentheses")))
        ;; Bind *LOOP-LABEL-CONTEXT* to NIL to disallow BREAKing from
        ;; or CONTINUING with loops that enclose the FN form.
        (let ((*loop-label-context* nil))
@@ -1513,7 +1559,7 @@ after variable renaming and before type inference."
        (parse-error "Malformed let"
                     (note-end source (cst:second form) "expected let body")))
 
-     (unless (cst:proper-list-p (cst:second form))
+     (unless (cst-proper-list-form-p (cst:second form))
        (parse-error "Malformed let"
                     (note source (cst:second form) "expected binding list")))
 
@@ -1553,7 +1599,7 @@ after variable renaming and before type inference."
        (parse-error "Malformed dynamic-bind"
                     (note-end source (cst:second form) "expected dynamic-bind body")))
 
-     (unless (cst:proper-list-p (cst:second form))
+     (unless (cst-proper-list-form-p (cst:second form))
        (parse-error "Malformed dynamic-bind"
                     (note source (cst:second form) "expected binding list")))
 
@@ -1602,7 +1648,7 @@ after variable renaming and before type inference."
                     (cst:third form)
                     (cst:nthrest 3 form))))
 
-       (unless (cst:proper-list-p rec-bindings)
+       (unless (cst-proper-list-form-p rec-bindings)
          (parse-error "Malformed rec"
                       (note source rec-bindings
                             "expected binding list")))
@@ -1666,6 +1712,10 @@ after variable renaming and before type inference."
 
          (let* ((vars-form (cst:second args))
                 (body-form (cst:nthrest 2 args)))
+           (unless (cst-proper-list-form-p vars-form)
+             (parse-error "Malformed lisp expression"
+                          (note source vars-form "expected binding list")))
+
            ;; (lisp (-> ...) (...))
            (unless (cst:consp body-form)
              (parse-error "Malformed lisp expression"
@@ -2087,7 +2137,8 @@ after variable renaming and before type inference."
           (identifierp (cst:raw form)))
      (let ((var (parse-variable form source)))
        (values var (node-variable-name var))))
-    ((cst:proper-list-p form)
+    ((and (cst-list-form-p form)
+          (cst:proper-list-p form))
      (let ((items (cst:listify form)))
        (unless (= 2 (length items))
          (parse-error "Invalid lisp binding"
@@ -2209,7 +2260,7 @@ after variable renaming and before type inference."
   (declare (type cst:cst form)
            (type string context)
            (values node-dynamic-binding &optional))
-  (when (cst:atom form)
+  (unless (cst-list-form-p form)
     (parse-error context
                  (note source form "expected list")))
   (unless (cst:proper-list-p form)
@@ -2304,7 +2355,7 @@ after variable renaming and before type inference."
   (declare (type cst:cst form)
            (values node-let-binding &optional))
 
-  (when (cst:atom form)
+  (unless (cst-list-form-p form)
     (parse-error "Malformed let binding"
                  (note source form "expected list")))
 
@@ -2324,6 +2375,11 @@ after variable renaming and before type inference."
                  (note source (cst:first (cst:rest (cst:rest form)))
                        "unexpected trailing form")))
 
+  (when (reader:tuple-syntax-form-p (cst:first form))
+    (parse-error "Malformed let binding"
+                 (note source (cst:first form)
+                       "block `let` bindings must be variables; use shorthand `(let #[...] = ...)` for tuple destructuring")))
+
   (make-node-let-binding
    :name (parse-ordinary-variable (cst:first form) source)
    :value (parse-expression (cst:second form) source)
@@ -2333,7 +2389,7 @@ after variable renaming and before type inference."
   (declare (type cst:cst form)
            (values node-for-binding &optional))
 
-  (when (cst:atom form)
+  (unless (cst-list-form-p form)
     (parse-error "Malformed for binding"
                  (note source form "expected list")))
 
@@ -2370,7 +2426,7 @@ after variable renaming and before type inference."
   (declare (type cst:cst form)
            (values node-let-binding &optional))
 
-  (when (cst:atom form)
+  (unless (cst-list-form-p form)
     (parse-error "Malformed rec binding"
                  (note source form "expected list")))
 
@@ -2398,6 +2454,11 @@ after variable renaming and before type inference."
 (defun parse-match-branch (form source)
   (declare (type cst:cst form)
            (values node-match-branch &optional))
+
+  (when (reader:tuple-syntax-form-p form)
+    (parse-error "Malformed match branch"
+                 (note source form
+                       "match branches must be parenthesized, e.g. `(#[...] body)`")))
 
   (when (cst:atom form)
     (parse-error "Malformed match branch"
@@ -2468,7 +2529,7 @@ operator of the enclosing form, used in error messages."
            (values node-catch-branch &optional))
 
   (let ((message (format nil "Malformed ~A branch" name)))
-    (when (cst:atom form)
+    (unless (cst-list-form-p form)
       (parse-error message
                    (note source form "expected list")))
 
@@ -2515,7 +2576,7 @@ operator of the enclosing form, used in error messages."
   (declare (type cst:cst form)
            (values node-resumable-branch &optional))
 
-  (when (cst:atom form)
+  (unless (cst-list-form-p form)
     (parse-error "Malformed resumable branch"
                  (note source form "expected list")))
 
@@ -2545,7 +2606,7 @@ operator of the enclosing form, used in error messages."
   (declare (type cst:cst form)
            (values node-cond-clause))
 
-  (when (cst:atom form)
+  (unless (cst-list-form-p form)
     (parse-error "Malformed cond clause"
                  (note source form "expected list")))
 
@@ -2721,11 +2782,11 @@ operator of the enclosing form, used in error messages."
 (defun loop-binding-list-form-p (form)
   (declare (type cst:cst form)
            (values boolean &optional))
-  (and (cst:proper-list-p form)
+  (and (cst-proper-list-form-p form)
        (loop :for clauses := form :then (cst:rest clauses)
              :while (cst:consp clauses)
              :always (let ((clause (cst:first clauses)))
-                       (and (cst:consp clause)
+                       (and (cst-list-form-p clause)
                             (cst:proper-list-p clause))))))
 
 (defun parse-loop-body (forms source location)

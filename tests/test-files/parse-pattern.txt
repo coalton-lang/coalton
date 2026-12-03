@@ -105,3 +105,57 @@ error: Invalid pattern
    |
  4 |    (let (= a (Tuple _ _) z) = (Tuple 1 2))
    |              ^^^^^^^^^^^ unexpected expression after bound pattern
+
+================================================================================
+106 Invalid empty tuple pattern
+================================================================================
+
+(package test-package)
+
+(define f
+  (let #[] = x)
+  Unit)
+
+--------------------------------------------------------------------------------
+
+error: Invalid tuple syntax
+  --> test:4:7
+   |
+ 4 |    (let #[] = x)
+   |         ^^^ tuple syntax requires between 2 and 8 elements, got 0 (use `Unit` for the 0-tuple)
+
+================================================================================
+107 Invalid unary tuple pattern
+================================================================================
+
+(package test-package)
+
+(define f
+  (let #[a] = x)
+  a)
+
+--------------------------------------------------------------------------------
+
+error: Invalid tuple syntax
+  --> test:4:7
+   |
+ 4 |    (let #[a] = x)
+   |         ^^^^ tuple syntax requires between 2 and 8 elements, got 1 (use `coalton/monad/identity:Identity` for a 1-tuple)
+
+================================================================================
+108 Invalid 9-element tuple pattern
+================================================================================
+
+(package test-package)
+
+(define f
+  (let #[a b c d e f g h i] = x)
+  a)
+
+--------------------------------------------------------------------------------
+
+error: Invalid tuple syntax
+  --> test:4:7
+   |
+ 4 |    (let #[a b c d e f g h i] = x)
+   |         ^^^^^^^^^^^^^^^^^^^^ tuple syntax supports at most 8 elements (Tuple through Tuple8), got 9

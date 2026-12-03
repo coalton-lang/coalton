@@ -160,6 +160,13 @@
                             (list (parser:collection-builder-marker) x-symbol))
                       (read-from-string "(list [x])"))
                "bracket syntax should survive Lisp fallback after the first symbol")
+           (is (equal (list list-symbol
+                            (list (parser:tuple-syntax-marker) x-symbol f-symbol))
+                      (read-from-string "(list #[x f])"))
+               "tuple syntax should survive Lisp fallback after the first symbol")
+           (is (equal (list (parser:tuple-syntax-marker) x-symbol f-symbol)
+                      (read-from-string "#[x f]"))
+               "tuple syntax should be active on the Coalton readtable")
            (is (equal (list (list (parser:collection-builder-marker) f-symbol)
                             x-symbol)
                       (read-from-string "([f] x)"))
@@ -385,6 +392,95 @@ span of its first note; otherwise return NIL."
     (coalton-impl/parser/base:parse-error (c)
       (values (source:message c)
               (source:location-span (source:location (first (source:notes c))))))))
+
+(deftest tuple-reader-preserves-source-spans ()
+  (let ((*package* (make-package "COALTON-TUPLE-READER-PACKAGE"
+                                 :use '("COALTON"))))
+    (unwind-protect
+         (progn
+           (multiple-value-bind (form source)
+               (read-form-with-source "#[a #[b c]]")
+             (declare (ignore source))
+             (is (equal (list (cons 0 11) (cons 4 10))
+                        (cst-form-spans-starting-with
+                         form
+                         (parser:tuple-syntax-marker))))
+             (is (equal (list (cons 0 2) (cons 4 6))
+                        (cst-symbol-spans form "%TUPLE-SYNTAX")))
+             (is (equal (list (cons 2 3))
+                        (cst-symbol-spans form "A")))
+             (is (equal (list (cons 6 7))
+                        (cst-symbol-spans form "B")))
+             (is (equal (list (cons 8 9))
+                        (cst-symbol-spans form "C"))))
+           (uiop:with-temporary-file (:stream stream
+                                      :pathname input-file
+                                      :suffix ".lisp"
+                                      :direction :output
+                                      :external-format (source:source-external-format)
+                                      :keep t)
+             (write-string ";; 中文注释
+#[a b]
+" stream)
+             :close-stream
+             (let* ((text (read-file-characters input-file))
+                    (tuple-start (search "#[" text))
+                    (tuple-end (1+ (search "]" text)))
+                    (a-pos (search "a" text)))
+               (with-open-file (stream input-file :external-format (source:source-external-format))
+                 (let ((source (source:make-source-file input-file)))
+                   (parser:with-coalton-reader-context stream
+                     (multiple-value-bind (form presentp)
+                         (parser:maybe-read-form stream source parser:*coalton-eclector-client*)
+                       (is presentp)
+                       (is (equal (cons tuple-start tuple-end)
+                                  (concrete-syntax-tree:source form)))
+                       (is (equal (list (cons tuple-start (+ tuple-start 2)))
+                                  (cst-symbol-spans form "%TUPLE-SYNTAX")))))))
+               (let ((source (source:make-source-file input-file)))
+                 (with-open-stream (stream (source:source-stream source))
+                   (parser:with-coalton-reader-context stream
+                     (multiple-value-bind (form presentp)
+                         (parser:maybe-read-form stream source parser:*coalton-eclector-client*)
+                       (is presentp)
+                       (is (equal (cons tuple-start tuple-end)
+                                  (concrete-syntax-tree:source form)))
+                       (is (equal (list (cons a-pos (1+ a-pos)))
+                                  (cst-symbol-spans form "A"))))))))))
+      (delete-package *package*))))
+
+(deftest tuple-reader-rejects-malformed-syntax ()
+  (let ((*package* (find-package "COALTON-USER")))
+    (multiple-value-bind (message span)
+        (parse-error-message-and-span (lambda () (read-form-with-source "#2[a b]")))
+      (is (equal "Invalid tuple syntax" message))
+      (is (equal (cons 0 3) span)))
+    (let ((*print-base* 16)
+          (*print-radix* t))
+      (multiple-value-bind (message span)
+          (parse-error-message-and-span (lambda () (read-form-with-source "#002[a b]")))
+        (is (equal "Invalid tuple syntax" message))
+        (is (equal (cons 0 5) span))))
+    (multiple-value-bind (message span)
+        (parse-error-message-and-span (lambda () (read-form-with-source "#[a . b]")))
+      (is (equal "Malformed tuple syntax" message))
+      (is (equal (cons 0 8) span)))
+    (multiple-value-bind (message span)
+        (parse-error-message-and-span (lambda () (read-form-with-source "#[a b")))
+      (is (equal "Unterminated tuple" message))
+      (is (equal (cons 0 5) span)))
+    ;; Unterminated inner paren inside a tuple still reports an unterminated list.
+    (multiple-value-bind (message span)
+        (parse-error-message-and-span (lambda () (read-form-with-source "#[(+ 1 2")))
+      (is (equal "Unterminated form" message))
+      (is (eql 0 (and span (source:span-start span)))))
+    ;; Direct CL readtable rejects numeric prefix arguments and evaluates valid tuples.
+    (let ((*readtable* (named-readtables:ensure-readtable 'coalton:coalton)))
+      (signals error (read-from-string "#2[1 2]"))
+      (let ((value (eval (read-from-string "#[1 2]"))))
+        (is (typep value 'coalton/classes:Tuple))
+        (is (string= "#[1 2]" (prin1-to-string value))))
+      (signals error (eval (read-from-string "#[1]"))))))
 
 (deftest reader-rejects-unterminated-toplevel-lists ()
   "A toplevel list that the end of input interrupts must be an error.

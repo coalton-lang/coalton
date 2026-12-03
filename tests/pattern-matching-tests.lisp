@@ -368,3 +368,62 @@
                            (search "non-exhaustive match" warning))
                          warnings)))
         (setf (symbol-function specializer) original)))))
+
+(deftest test-tuple-syntax-independent-of-imports ()
+  (let* ((pkg-name (symbol-name (gensym "TUPLE-SYNTAX-NO-IMPORTS-")))
+         (program (format nil "(package ~A)
+(declare f (#[coalton:Integer coalton:String] -> #[coalton:String coalton:Integer coalton:Boolean]))
+(define (f #[a b])
+  #[b a coalton:True])"
+                          pkg-name)))
+    (is (null (collect-compiler-error program)))))
+
+(deftest test-tuple-syntax-non-exhaustive-and-pattern-printing ()
+  (let ((warning-2 (collect-compiler-error
+                    "(package coalton-unit-tests/prelude
+                       (import coalton-prelude))
+                     (define (f p)
+                       (match p
+                         (#[(True) (True)] 1)))"))
+        (warning-nested (collect-compiler-error
+                         "(package coalton-unit-tests/prelude
+                            (import coalton-prelude))
+                          (define (f opt)
+                            (match opt
+                              ((Some #[(True) (True)]) 1)
+                              ((None) 0)))"))
+        (warning-3 (collect-compiler-error
+                    "(package coalton-unit-tests/prelude
+                       (import coalton-prelude))
+                     (define (f t)
+                       (match t
+                         (#[(True) (True) (True)] 1)))"))
+        (warning-8 (collect-compiler-error
+                    "(package coalton-unit-tests/prelude
+                       (import coalton-prelude))
+                     (define (f t)
+                       (match t
+                         (#[(True) _ _ _ _ _ _ _] 1)))"))
+        (warning-nested-wildcard
+          (collect-compiler-error
+           "(package coalton-unit-tests/prelude
+              (import coalton-prelude))
+            (define (f p)
+              (match p
+                (#[(None) (True)] 1)
+                (#[(None) (False)] 2)))")))
+    (is (search "missing case #[(FALSE) _]" warning-2))
+    (is (search "missing case (SOME #[(FALSE) _])" warning-nested))
+    (is (search "missing case #[(FALSE) _ _]" warning-3))
+    (is (search "missing case #[(FALSE) _ _ _ _ _ _ _]" warning-8))
+    (is (search "missing case #[(SOME _) _]" warning-nested-wildcard)))
+
+  ;; parser:pattern-constructor prints Tuple..Tuple8 using #[...].
+  (let* ((*package* (find-package "COALTON-USER"))
+         (source (source:make-source-string "#[a #[b _]]"))
+         (pattern (with-open-stream (stream (source:source-stream source))
+                    (parser:parse-pattern
+                     (parser:with-coalton-reader-context stream
+                       (nth-value 0 (parser:maybe-read-form stream source parser:*coalton-eclector-client*)))
+                     source))))
+    (is (string= "#[A #[B _]]" (princ-to-string pattern)))))

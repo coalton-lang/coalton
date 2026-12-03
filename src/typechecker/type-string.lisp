@@ -8,6 +8,7 @@
    #:coalton-impl/typechecker/scheme
    #:coalton-impl/typechecker/environment)
   (:local-nicknames
+   (#:preader #:coalton-impl/parser/reader)
    (#:settings #:coalton-impl/settings))
   (:export
    #:render-type-object
@@ -201,26 +202,39 @@
              (let* ((tcon ty)
                     (tcon-args (loop :while (tapp-p tcon)
                                      :collect (tapp-to tcon)
-                                     :do (setf tcon (tapp-from tcon)))))
-               (flet ((body ()
-                        (cond
-                          ((and (typep tcon 'tycon)
-                                (simple-kind-p (tycon-kind tcon))
-                                (<= (length tcon-args)
-                                    (kind-arity (tycon-kind tcon))))
-                           (write-ty tcon ':app-head)
-                           (dolist (arg (reverse tcon-args))
-                             (write-char #\Space stream)
-                             (write-ty arg ':app-arg)))
-                          (t
-                           (write-ty (tapp-from ty) ':app-head)
-                           (write-char #\Space stream)
-                           (write-ty (tapp-to ty) ':app-arg)))))
-                 (cond
-                   ((application-context-parenthesized-p context)
-                    (write-parenthesized #'body))
-                   (t
-                    (body))))))
+                                     :do (setf tcon (tapp-from tcon))))
+                    (tuple-arity (and (typep tcon 'tycon)
+                                      (preader:tuple-symbol-arity (tycon-name tcon)))))
+               (cond
+                 ((and tuple-arity
+                       (= tuple-arity (length tcon-args)))
+                  (write-string "#[" stream)
+                  (loop :for arg :in (reverse tcon-args)
+                        :for firstp := t :then nil
+                        :do (unless firstp
+                              (write-char #\Space stream))
+                            (write-ty arg ':app-arg))
+                  (write-char #\] stream))
+                 (t
+                  (flet ((body ()
+                           (cond
+                             ((and (typep tcon 'tycon)
+                                   (simple-kind-p (tycon-kind tcon))
+                                   (<= (length tcon-args)
+                                       (kind-arity (tycon-kind tcon))))
+                              (write-ty tcon ':app-head)
+                              (dolist (arg (reverse tcon-args))
+                                (write-char #\Space stream)
+                                (write-ty arg ':app-arg)))
+                             (t
+                              (write-ty (tapp-from ty) ':app-head)
+                              (write-char #\Space stream)
+                              (write-ty (tapp-to ty) ':app-arg)))))
+                    (cond
+                      ((application-context-parenthesized-p context)
+                       (write-parenthesized #'body))
+                      (t
+                       (body))))))))
            (write-ty (ty context)
              (declare (type stream stream)
                       (type ty ty))

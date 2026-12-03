@@ -67,7 +67,7 @@
            (with-open-stream (stream (source:source-stream source))
              (coalton-impl/typechecker:parse-ty-scheme
               (coalton-impl/parser:parse-qualified-type
-               (coalton-impl/parser:with-reader-context stream
+               (coalton-impl/parser:with-coalton-reader-context stream
                  (eclector.concrete-syntax-tree:read stream))
                source)
               coalton-impl/entry:*global-environment*)))
@@ -121,7 +121,7 @@
 
       ;; Preserved type-variable names in printed schemes
       (check-string= "named function type variables"
-                     "forall :LEFT :RIGHT. Tuple :LEFT :RIGHT -> Tuple :LEFT :RIGHT"
+                     "forall :LEFT :RIGHT. #[:LEFT :RIGHT] -> #[:LEFT :RIGHT]"
                      (render-type (coalton-type-of 'coalton-native-tests::named-vars-fn)))
       (check-string= "explicit forall binder order"
                      "forall :RESULT :INPUT. :INPUT * :RESULT -> :INPUT"
@@ -130,10 +130,35 @@
                      "forall :OUTER :INNER. :OUTER * :INNER -> :OUTER"
                      (render-type (coalton-type-of 'coalton-native-tests::nested-forall-fn)))
       (check-string= "nested applications avoid outer parentheses"
-                     "List (Seq Integer) -> Tuple Boolean String"
+                     "List (Seq Integer) -> Result Boolean String"
+                     (render-type
+                      (parsed-type
+                       "(List (coalton/seq:Seq Integer) -> Result Boolean String)")))
+      (check-string= "fully applied tuple types print with #[]"
+                     "List (Seq Integer) -> #[Boolean String]"
                      (render-type
                       (parsed-type
                        "(List (coalton/seq:Seq Integer) -> Tuple Boolean String)")))
+      (check-string= "higher-arity tuple types print with #[]"
+                     "#[Integer String Boolean] -> #[Integer String Boolean Char UFix F32 F64 Unit]"
+                     (render-type
+                      (parsed-type
+                       "(Tuple3 Integer String Boolean -> Tuple8 Integer String Boolean Char UFix F32 F64 Unit)")))
+      (check-string= "tuple elements parenthesize compound types without outer parens on nested tuples"
+                     "List #[#[Integer (List String)] (Integer -> Boolean)]"
+                     (render-type
+                      (parsed-type
+                       "(List #[#[Integer (List String)] (Integer -> Boolean)])")))
+      (check-string= "partially applied Tuple retains named form"
+                     "forall (:F ((Type -> Type) -> Type)) :A. :F (Tuple :A) -> :F (Tuple :A)"
+                     (render-type
+                      (parse-lisp-type-test-scheme
+                       "(forall ((:f ((Type -> Type) -> Type)) :a) (:f (Tuple :a) -> :f (Tuple :a)))")))
+      (check-string= "partially applied Tuple3 retains named form"
+                     "forall (:F ((Type -> Type) -> Type)) :A :B. :F (Tuple3 :A :B) -> :F (Tuple3 :A :B)"
+                     (render-type
+                      (parse-lisp-type-test-scheme
+                       "(forall ((:f ((Type -> Type) -> Type)) :a :b) (:f (Tuple3 :a :b) -> :f (Tuple3 :a :b)))")))
       (check-string= "documentation generator preserves explicit forall order"
                      "&forall; :RESULT :INPUT. :INPUT * :RESULT &rarr; :INPUT"
                      (coalton/doc/markdown::to-markdown

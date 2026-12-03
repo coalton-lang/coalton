@@ -116,13 +116,19 @@
    #:snd
    #:Tuple3
    #:Tuple4
-   #:Tuple5)
+   #:Tuple5
+   #:Tuple6
+   #:Tuple7
+   #:Tuple8)
   (:export
    #:fst
    #:snd
    #:Tuple3
    #:Tuple4
-   #:Tuple5)
+   #:Tuple5
+   #:Tuple6
+   #:Tuple7
+   #:Tuple8)
 
   (:import-from
    #:coalton/optional

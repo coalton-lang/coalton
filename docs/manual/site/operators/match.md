@@ -19,6 +19,7 @@ weight: 150
 ;;            | _
 ;;            | (= ⟨var⟩ ⟨pattern⟩)
 ;;            | (⟨ctor-name⟩ ⟨pattern⟩*)
+;;            | #[⟨pattern⟩ ⟨pattern⟩+]
 ```
 
 ## Semantics
@@ -27,6 +28,7 @@ weight: 150
 - Branches are tested top-to-bottom. The first branch whose `⟨pattern⟩` matches the scrutinee is selected, its pattern variables are bound, and its body is evaluated.
 - **Pattern forms**:
   - **Constructor patterns**: `(⟨ctor-name⟩ ⟨pattern⟩*)` matches a constructor of an algebraic data type or struct. Constructor patterns must **always** be parenthesized, including nullary constructors such as `(None)` or `(Nil)`. Writing an unparenthesized `None` or `Nil` creates a variable pattern that matches anything and binds the variable `None` or `Nil`!
+  - **Tuple patterns**: `#[⟨pattern⟩ ...]` matches `Tuple` through `Tuple8` values by arity (2 to 8 elements); see [`#[]`](/manual/operators/tuple-syntax/).
   - **Variable patterns**: A bare identifier `⟨var⟩` (not `_` and not `*...*`) matches any value and binds `⟨var⟩` across the branch body. All variables bound within a single pattern must be distinct.
   - **Wildcard pattern**: [`_`](/manual/operators/wildcard/) matches any value without binding a variable.
   - **Alias (`=`) patterns**: `(= ⟨var⟩ ⟨pattern⟩)` matches `⟨pattern⟩` and also binds `⟨var⟩` to the entire subvalue matched by `⟨pattern⟩` (see [`=`](/manual/operators/pattern-bind/)).

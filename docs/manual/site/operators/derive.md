@@ -46,7 +46,7 @@ weight: 45
 ; => COMMON-LISP:T
 ```
 
-The standard library derives `Ord` for `Tuple3`, `Tuple4`, and `Tuple5`. Like pairs, they compare lexicographically and can be used as `OrdMap` keys when all their components implement `Ord`.
+The standard library derives `Ord` for `Tuple3` through `Tuple8`. Like pairs, they compare lexicographically and can be used as `OrdMap` keys when all their components implement `Ord`.
 
 ## Other notes
 

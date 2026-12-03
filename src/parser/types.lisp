@@ -7,6 +7,7 @@
    #:parse-error)
   (:local-nicknames
    (#:cst #:concrete-syntax-tree)
+   (#:reader #:coalton-impl/parser/reader)
    (#:source #:coalton-impl/source)
    (#:util #:coalton-impl/util))
   (:export
@@ -305,6 +306,7 @@ the list (T1 T2 T3 T4 ...). Otherwise, return (LIST TYPE)."
 
 (defun star-separated-type-form-p (form)
   (and (cst:proper-list-p form)
+       (not (reader:tuple-syntax-form-p form))
        (let ((forms (cst:listify form)))
          (and (find-if #'star-marker-p forms)
               (not (find-if #'arrow-marker-p forms))))))
@@ -603,8 +605,53 @@ the list (T1 T2 T3 T4 ...). Otherwise, return (LIST TYPE)."
      :type (qualified-ty-type body)
      :location location)))
 
+(defun parse-tuple-type (form source)
+  (declare (type cst:cst form)
+           (values ty &optional))
+  (let ((elements (reader:parse-tuple-syntax-elements form source
+                                                      :dotted-error-title "Malformed tuple type")))
+    (dolist (elem elements)
+      (cond
+        ((arrow-marker-p elem)
+         (parse-error "Malformed tuple type"
+                      (note source elem
+                            "unexpected `->` in tuple type; parenthesize function types like `#[(A -> B) C]`")))
+        ((qualified-type-marker-p elem)
+         (parse-error "Malformed tuple type"
+                      (note source elem
+                            "unexpected `=>` in tuple type; wrap qualified types in `forall`")))
+        ((star-marker-p elem)
+         (parse-error "Malformed tuple type"
+                      (note source elem
+                            "unexpected `*` in tuple type; tuple elements are separated by spaces")))
+        ((keyword-marker-p elem)
+         (parse-error "Malformed tuple type"
+                      (note source elem
+                            "unexpected `&key` in tuple type; keyword parameters are only valid in function types")))))
+    (let* ((ctor-sym (reader:resolve-tuple-syntax-arity (length elements)
+                                                        :form form
+                                                        :source source))
+           (location (form-location source form))
+           (head (make-tycon :name ctor-sym
+                             :location (form-location source (cst:first form)))))
+      (loop :with acc := head
+            :for elem :in elements
+            :do (setf acc (make-tapp :from acc
+                                     :to (parse-type elem source)
+                                     :location location))
+            :finally (return acc)))))
+
 (defun parse-qualified-type (form source)
   (declare (type cst:cst form))
+
+  (when (reader:tuple-syntax-form-p form)
+    (return-from parse-qualified-type
+      (make-qualified-ty
+       :explicit-p nil
+       :explicit-variables nil
+       :predicates nil
+       :type (parse-tuple-type form source)
+       :location (form-location source form))))
 
   (when (and (cst:consp form)
              (forall-marker-p (cst:first form)))
@@ -676,6 +723,10 @@ the list (T1 T2 T3 T4 ...). Otherwise, return (LIST TYPE)."
                                                                      (cdr (cst:source (car (last left)))))))))
 
                  (loop :for pred :in left
+                       :when (reader:tuple-syntax-form-p pred)
+                         :do (parse-error "Malformed type predicate"
+                                          (note source pred
+                                                "expected class name, not tuple syntax `#[...]`"))
                        :unless (cst:consp pred)
                          :do (parse-error "Malformed type predicate"
                                           (note source (cst:second form)
@@ -703,6 +754,13 @@ the list (T1 T2 T3 T4 ...). Otherwise, return (LIST TYPE)."
   (assert forms)
   (let ((source (source:location-source location)))
     (cond
+      ((or (reader:tuple-syntax-form-p (first forms))
+           (and (cst:atom (first forms))
+                (eq (reader:tuple-syntax-marker) (cst:raw (first forms)))))
+       (parse-error "Malformed type predicate"
+                    (source:note location
+                                 "expected class name, not tuple syntax `#[...]`")))
+
       ;; (T) ... => ....
       ((not (cst:atom (first forms)))
        (parse-error "Malformed type predicate"
@@ -739,6 +797,9 @@ the list (T1 T2 T3 T4 ...). Otherwise, return (LIST TYPE)."
            (values ty &optional))
 
   (cond
+    ((reader:tuple-syntax-form-p form)
+     (parse-tuple-type form source))
+
     ((empty-input-set-form-p form)
      (parse-error "Malformed type"
                   (note source form

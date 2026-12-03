@@ -47,14 +47,14 @@ weight: 145
 
 ;; Comprehension with multiple generators, `:with`, and `:when`
 (coalton
-  (the (Vector (Tuple UFix UFix))
-    [(Tuple x y)
+  (the (Vector #[UFix UFix])
+    [#[x y]
      :for x :below 4
      :for y :below 4
      :with sum = (+ x y)
      :when (even? sum)]))
-; => #(#.(TUPLE 0 0) #.(TUPLE 0 2) #.(TUPLE 1 1) #.(TUPLE 1 3)
-;      #.(TUPLE 2 0) #.(TUPLE 2 2) #.(TUPLE 3 1) #.(TUPLE 3 3))
+; => #(#[0 0] #[0 2] #[1 1] #[1 3]
+;      #[2 0] #[2 2] #[3 1] #[3 3])
 
 ;; Defaulting to `Seq` when consumed by a generic `Foldable` operation
 (coalton (fold + 0 [10 20 30]))
@@ -63,6 +63,6 @@ weight: 145
 
 ## Other notes
 
-- Standard library types supporting `[]` are `Seq`, `List`, `Vector`, `Queue`, and `LispArray`. (For key-value maps and associations, use [`[=>]`](/manual/operators/association-builder/).)
+- Standard library types supporting `[]` are `Seq`, `List`, `Vector`, `Queue`, and `LispArray`. (For key-value maps and associations, use [`[=>]`](/manual/operators/association-builder/); for fixed-arity tuples, use [`#[]`](/manual/operators/tuple-syntax/).)
 - User-defined collection types can opt into `[]` syntax by implementing `FromItemizedCollection` and `FromCollectionComprehension` from `coalton/classes`.
 

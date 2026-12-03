@@ -50,9 +50,9 @@ weight: 146
 
 ;; Association comprehension building a table of squares
 (coalton
-  (the (List (Tuple UFix UFix))
+  (the (List #[UFix UFix])
     [x => (* x x) :for x :below 5 :when (odd? x)]))
-; => (#.(TUPLE 1 1) #.(TUPLE 3 9))
+; => (#[1 1] #[3 9])
 
 ;; Empty association builder with explicit type
 (coalton

@@ -410,6 +410,8 @@ At the surface syntax level, keep these everyday differences in mind:
 * Lists in Coalton must be homogeneous.
 * To denote anonymous functions, Coalton uses `fn` (*not* `lambda`), with
   `ƒ` available as short `fn` syntax in Coalton source.
+* Fixed-arity heterogeneous tuples (`Tuple` through `Tuple8`) can be written
+  with `#[...]` for construction, pattern matching, and types.
 * Numerical operators like `+`, `-`, `*`, and `/` are binary (fixed 2-argument functions).
 * Negation is done with `negate`; `-` is always binary subtraction.
 
