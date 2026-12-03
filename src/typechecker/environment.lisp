@@ -269,7 +269,8 @@
    #:*given-superclass-expansions*          ; VARIABLE
    #:update-instance-fundeps                ; FUNCTION
    #:check-instance-fundep-consistency      ; FUNCTION
-   #:match-given-fundeps                    ; FUNCTION
+   #:scoped-fundep-substitutions            ; FUNCTION
+   #:improve-instance-parameters            ; FUNCTION
    #:solve-fundeps                          ; FUNCTION
    #:synchronize-type-variable-counter      ; FUNCTION
    ))
@@ -2744,11 +2745,25 @@ This function will return the single functional dependency
           :for new-subs := (improve-predicate-fundeps env expanded subs unify-outputs)
           :when (equalp subs new-subs) :return subs)))
 
+(defun context-has-fundeps-p (env preds)
+  "Does any class reachable from PREDS through superclasses declare an FD?"
+  (when preds
+    (let ((seen (make-hash-table :test #'eq)))
+      (labels ((visit (pred)
+                 (let ((name (ty-predicate-class pred)))
+                   (unless (gethash name seen)
+                     (setf (gethash name seen) t)
+                     (let ((class (lookup-class env name)))
+                       (or (consp (ty-class-fundeps class))
+                           (some #'visit (ty-class-superclasses class))))))))
+        (some #'visit preds)))))
+
 (defun refine-given-superclasses (env preds)
   "Keep the actual dictionary fields in scope for this pattern's proof lookups."
   (declare (type environment env) (type ty-predicate-list preds)
            (values ty-predicate-list &optional))
-  (unless (some #'ty-predicate-superclass-evidence preds)
+  (unless (or (some #'ty-predicate-superclass-evidence preds)
+              (context-has-fundeps-p env preds))
     (return-from refine-given-superclasses preds))
   (loop :for p :in (instantiate-context-superclasses env preds)
         :collect (if (pattern-given-p p) p
@@ -3208,42 +3223,55 @@ that variable, so this falls back to the full instance list."
                              :second-pred (apply-substitution subs other)))))))
   subs)
 
-(defun match-given-fundeps (env preds givens subs watermark)
-  "Return improvements to fresh wanted outputs justified by supplied dictionaries.
-Neither their determinants nor variables belonging to the enclosing scope may be solved."
-  (unless (and preds givens) (return-from match-given-fundeps nil))
-  (let* ((wanted (apply-substitution subs preds))
-         (givens (apply-substitution subs givens))
-         (visible (type-variables givens))
-         (available (loop :for given :in givens :append (superclass-closure env given)))
-         ;; Unification in the operand may have renamed an older variable to
-         ;; a fresh representative, or exposed fresh components of its type.
-         (fixed (type-variables
-                 (append available
-                         (loop :for sub :in subs :when (< (tyvar-id (substitution-from sub)) watermark)
-                                 :collect (substitution-to sub)))))
-         (local (remove-if-not (lambda (var)
-                                 (and (>= (tyvar-id var) watermark)
-                                      (not (tyvar-rigid-p var))
-                                      (not (member var fixed :test #'ty=))))
-                               (type-variables wanted))))
-    (when local
-      (flet ((match-outputs (improved left right)
-               (loop :for w :in left :for g :in right
-                     :for match := (try-unify nil (apply-substitution improved w) g)
-                     ;; An unnamed superclass field is evidence, not a type
-                     ;; that reflection can expose as a new universal variable.
-                     :when (and match
-                                (every (lambda (sub)
-                                         (and (member (substitution-from sub) local :test #'ty=)
-                                              (subsetp (type-variables (substitution-to sub)) visible :test #'ty=)))
-                                       match))
-                       :do (setf improved (compose-substitution-lists match improved))
-                     :finally (return improved))))
-        (improve-predicate-fundeps env (loop :for pred :in wanted :append (superclass-closure env pred))
-                                   nil #'match-outputs available)))))
+(defun scoped-fundep-substitutions (env preds givens subs watermark &key private-parameters)
+  "Improve fresh variables in PREDS without specializing the enclosing scope.
+A private instance parameter may name a dictionary's hidden field; a reflected type may not."
+  (unless preds (return-from scoped-fundep-substitutions nil))
+  (let* ((wanted (if subs (apply-substitution subs preds) preds))
+         (vars (type-variables wanted)))
+    (when (and private-parameters (notany (lambda (v) (>= (tyvar-id v) watermark)) vars))
+      (return-from scoped-fundep-substitutions nil))
+    (let* ((givens (instantiate-context-superclasses env (apply-substitution subs givens)))
+           (available (loop :for given :in givens :append (superclass-closure env given)))
+           (field-vars (type-variables available))
+           ;; An older variable may now be represented by a fresh variable or a type containing one.
+           (outer (type-variables
+                   (loop :for s :in subs :when (< (tyvar-id (substitution-from s)) watermark)
+                           :collect (substitution-to s))))
+           (local (remove-if (lambda (v)
+                               (or (< (tyvar-id v) watermark) (tyvar-rigid-p v)
+                                   (member v field-vars :test #'ty=) (member v outer :test #'ty=)))
+                             vars))
+           ;; Protect inputs during solving, not by filtering a completed
+           ;; substitution: a local improvement might rely on changing an input.
+           (fixed (set-difference (union-tys vars field-vars) local :test #'ty=))
+           (freeze (loop :for v :in fixed :unless (tyvar-rigid-p v)
+                           :collect (make-substitution
+                                     :from v :to (make-skolem :kind (kind-of v) :source-name (tyvar-source-name v)
+                                                              :allow-result-p (tyvar-allow-result-p v)))))
+           (names (loop :for s :in freeze :collect (make-substitution :from (substitution-to s) :to (substitution-from s))))
+           (improved (nth-value 1 (solve-fundeps env (apply-substitution freeze wanted) nil
+                                                :available (apply-substitution freeze available)
+                                                :untouchables (mapcar #'substitution-to freeze))))
+           (hidden (unless private-parameters
+                     (set-difference field-vars (type-variables (append wanted givens)) :test #'ty=))))
+      ;; Keep determined structure such as List b. If b is only a fresh name
+      ;; for a wanted variable, use that variable rather than exporting a renaming.
+      (dolist (v local)
+        (let ((rep (apply-substitution improved v)))
+          (when (and (tyvar-p rep) (not (tyvar-rigid-p rep)) (not (member rep vars :test #'ty=))
+                     (not (find rep names :key #'substitution-from :test #'ty=)))
+            (push (make-substitution :from rep :to v) names))))
+      (loop :for v :in local :for ty := (apply-substitution names (apply-substitution improved v))
+            :unless (or (ty= v ty) (intersection (type-variables ty) hidden :test #'ty=))
+              :collect (make-substitution :from v :to ty)))))
 
-(defun solve-fundeps (env preds subs &key given-expansions)
+(defun improve-instance-parameters (env parameters givens watermark)
+  "Instantiate context-only variables of a selected dictionary without changing its head."
+  (apply-substitution (scoped-fundep-substitutions env parameters givens nil watermark :private-parameters t)
+                      parameters))
+
+(defun solve-fundeps (env preds subs &key given-expansions available untouchables)
   "First, this function creates and applies substitutions to preds based
 on functional dependencies that constrain them with respect to one
 another, and then this function creates and applies substitutions to
@@ -3251,7 +3279,10 @@ preds based on functional dependencies that constrain them with
 respect to defined type class instances. The values returned are the
 predicates with all substitutions applied and the new substitutions.
 GIVEN-EXPANSIONS, if supplied, fixes the identities of the hidden
-variables in dictionaries already in scope.
+variables in dictionaries already in scope. AVAILABLE contains supplied
+dictionary fields with fixed variables: their FDs can improve a wanted
+output, including one introduced by reducing an instance prerequisite.
+UNTOUCHABLES are temporary skolems whose possible equality remains a constraint.
 
 Signal FUNDEP-NONTERMINATION if improvement keeps specializing PREDS
 without reaching a fixed point within +FUNDEP-MAX-DEPTH+ rounds."
@@ -3263,7 +3294,6 @@ without reaching a fixed point within +FUNDEP-MAX-DEPTH+ rounds."
   (let ((input-preds preds)
         (input-subs subs)
         (class-cache (make-hash-table :test #'eq))
-        (fundepsp-cache (make-hash-table :test #'eq))
         (instance-index-cache (make-hash-table :test #'eq)))
     (labels ((class-for (class-name)
                (multiple-value-bind (class foundp)
@@ -3272,22 +3302,6 @@ without reaching a fixed point within +FUNDEP-MAX-DEPTH+ rounds."
                      class
                      (setf (gethash class-name class-cache)
                            (lookup-class env class-name)))))
-             (class-fundepsp (class-name)
-               "Does CLASS-NAME or any superclass have functional dependencies?"
-               (multiple-value-bind (fundepsp foundp)
-                   (gethash class-name fundepsp-cache)
-                 (if foundp
-                     fundepsp
-                     (let ((class (class-for class-name)))
-                       (setf (gethash class-name fundepsp-cache)
-                             (or (consp (ty-class-fundeps class))
-                                 (loop :for superclass :in (ty-class-superclasses class)
-                                       :thereis (class-fundepsp
-                                                 (ty-predicate-class superclass)))))))))
-             (fundepsp (preds)
-               "Are any of PREDS constrained by functional dependencies?"
-               (loop :for pred :in preds
-                     :thereis (class-fundepsp (ty-predicate-class pred))))
              (instance-index-for (class-name)
                (multiple-value-bind (index foundp)
                    (gethash class-name instance-index-cache)
@@ -3317,7 +3331,8 @@ without reaching a fixed point within +FUNDEP-MAX-DEPTH+ rounds."
 
       ;; If no predicates have fundeps or instance-head improvements,
       ;; then exit early.
-      (unless (or (fundepsp preds) (instance-improvementp preds))
+      (unless (or (context-has-fundeps-p env preds) (context-has-fundeps-p env available)
+                  (instance-improvementp preds))
         (return-from solve-fundeps (values preds subs)))
 
       ;; Expand PREDS into the superclasses.
@@ -3338,7 +3353,19 @@ without reaching a fixed point within +FUNDEP-MAX-DEPTH+ rounds."
       ;; environment which constrain them by functional dependencies or by
       ;; repeated variables in an instance head.
       (let ((pred-histories (make-hash-table :test #'eq)))
-        (labels ((substitute-preds (preds subs)
+        (labels ((check-scoped-outputs (subs left right)
+                   (loop :for l :in left :for r :in right
+                         :do (multiple-value-bind (next ok) (try-unify subs l r)
+                               (if ok (setf subs next)
+                                   ;; Keep the constraint if opening a protected input would suffice.
+                                   ;; Otherwise this is a real FD conflict, even in a reflected operand.
+                                   (unify-given nil (apply-substitution subs l) (apply-substitution subs r) untouchables)))
+                         :finally (return subs)))
+                 (match-outputs (subs left right)
+                   (loop :for l :in left :for r :in right
+                         :do (setf subs (try-unify subs l r))
+                         :finally (return subs)))
+                 (substitute-preds (preds subs)
                    (loop :for pred :in preds
                          :for applied := (apply-substitution subs pred)
                          :do (unless (eq applied pred)
@@ -3358,15 +3385,18 @@ without reaching a fixed point within +FUNDEP-MAX-DEPTH+ rounds."
 
                    ;; Repeat pairwise improvement after instance improvement too:
                    ;; either may expose equal determinants for the next pass.
-                   (setf new-subs (improve-predicate-fundeps env preds subs))
+                   (setf new-subs (improve-predicate-fundeps env preds subs (if untouchables #'check-scoped-outputs #'unify-list)))
+                   (when available
+                     (setf new-subs (improve-predicate-fundeps env preds new-subs #'match-outputs available)))
                    (setf preds (substitute-preds preds new-subs))
 
-                   (loop :with applied-inputs := (apply-substitution new-subs input-preds)
+                   (loop :with applied-inputs := (append available (apply-substitution new-subs input-preds))
                          :with fixed-vars := (type-variables applied-inputs)
                          :with height-cache := (make-hash-table :test #'eq)
                          :with max-given-height := (loop :for p :in applied-inputs
                                                          :maximize (predicate-height p height-cache))
                          :for pred :in preds
+                         :for supplied := (member pred available :test #'type-predicate=)
                          :for class-name := (ty-predicate-class pred)
                          :for class := (class-for class-name)
                          :for index := (instance-index-for class-name)
@@ -3380,10 +3410,8 @@ without reaching a fixed point within +FUNDEP-MAX-DEPTH+ rounds."
                          ;; are examined in the next round, so every round
                          ;; reduces each predicate that an instance matches
                          ;; and rounds measure the depth of the reductions.
-                         :for instance := (lookup-class-instance-in-list
-                                           pred
-                                           instance-candidates
-                                           :no-error t)
+                         :for instance := (unless supplied
+                                            (lookup-class-instance-in-list pred instance-candidates :no-error t))
                          :for applied-pred := (apply-substitution new-subs pred)
                          :for history := (gethash pred pred-histories)
                          :for substituted-history
@@ -3427,7 +3455,7 @@ without reaching a fixed point within +FUNDEP-MAX-DEPTH+ rounds."
                                  (setf preds (remove pred preds :test #'eq))
                                  (setf preds-generated t))
 
-                         :else
+                         :when (and (not supplied) (or (not instance) blocked-p))
                            :do (multiple-value-bind (improved-subs improvedp)
                                    (improve-predicate-with-index pred new-subs index)
                                  (when improvedp

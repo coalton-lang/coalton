@@ -776,14 +776,16 @@ speaking, the following kinds of transformations happen:
                     ;; Match the class's predicate against the instance
                     (subs (tc:predicate-match (tc:ty-class-predicate class) pred))
 
-                    (superclass-pred (tc:apply-substitution subs superclass-pred)))
+                    (field (tc:apply-substitution subs superclass-pred)))
 
                ;; A superclass field carries the evidence chosen when its
-               ;; enclosing dictionary was built. Overlap makes that choice
-               ;; observable, so it cannot be reconstructed from its type.
-               (unless (or (tc:class-has-overlap-p env (tc:ty-predicate-class pred))
+               ;; dictionary was built. Neither a hidden witness nor an
+               ;; overlapping choice can be reconstructed from the head.
+               (unless (or (not (subsetp (tc:type-variables superclass-pred)
+                                         (tc:ty-predicate-types (tc:ty-class-predicate class)) :test #'tc:ty=))
+                           (tc:class-has-overlap-p env (tc:ty-predicate-class pred))
                            (tc:class-has-overlap-p env (tc:ty-predicate-class superclass-pred)))
-                 (resolve-static-dict superclass-pred nil env)))))
+                 (resolve-static-dict field nil env)))))
 
     (traverse-with-binding-list
      node

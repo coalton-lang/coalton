@@ -75,19 +75,19 @@ Returns (PREDS FOUNDP INSTANCE)"
                                  :maximize (predicate-height p height-cache))))
     (labels ((entail-pred (pred stack)
                (or (some (lambda (given) (given-predicate= pred given equations)) super)
-                   (multiple-value-bind (inst-preds found inst)
-                       (by-inst env pred)
-                     (and found
-                          (not (instance-recursion-blocked-p
-                                env inst pred stack fixed-vars max-given-height height-cache))
-                          (let ((next-stack (acons inst pred stack))
-                                (obligations
-                                  (if (and check-superclasses-p (not (symbolp inst)))
-                                      (append inst-preds
-                                              (instance-superclass-obligations env pred inst-preds))
-                                      inst-preds)))
-                            (every (lambda (p) (entail-pred p next-stack))
-                                   obligations)))))))
+                   (let ((watermark *next-variable-id*))
+                     (multiple-value-bind (inst-preds found inst)
+                         (by-inst env pred)
+                       (and found
+                            (not (instance-recursion-blocked-p
+                                  env inst pred stack fixed-vars max-given-height height-cache))
+                            (let* ((next-stack (acons inst pred stack))
+                                   (parameters (improve-instance-parameters env inst-preds preds watermark))
+                                   (obligations
+                                     (if (and check-superclasses-p (not (symbolp inst)))
+                                         (append parameters (instance-superclass-obligations env pred parameters))
+                                         parameters)))
+                              (every (lambda (p) (entail-pred p next-stack)) obligations))))))))
       (true (entail-pred pred initial-stack)))))
 
 (defun super-entail (env preds pred)

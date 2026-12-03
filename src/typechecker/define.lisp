@@ -1245,21 +1245,18 @@ the operator of the expression, used in error messages."
     (t
       1)))
 
-(defun solve-reflected-constraints (predicates accessors subs watermark env &key solve-instances)
+(defun solve-reflected-constraints (predicates accessors subs watermark env)
   "Alternate FD improvement and field resolution: either can expose the next determinant or receiver."
   (loop
-    (let ((wanted (funcall predicates subs)))
-      (when solve-instances
-        (setf subs (nth-value 1 (tc:solve-fundeps env wanted subs))))
-      (let ((improved (tc:match-given-fundeps env wanted *enclosing-predicates* subs watermark)))
-        (when improved
-          (setf subs (tc:compose-substitution-lists improved subs)))
-        (multiple-value-bind (remaining field-subs)
-            (solve-accessors (tc:apply-substitution subs accessors) env)
-          (setf accessors remaining)
-          (unless (or improved field-subs) (return (values accessors subs)))
-          (when field-subs
-            (setf subs (tc:compose-substitution-lists field-subs subs))))))))
+    (let ((improved (tc:scoped-fundep-substitutions env (funcall predicates subs) *enclosing-predicates* subs watermark)))
+      (when improved
+        (setf subs (tc:compose-substitution-lists improved subs)))
+      (multiple-value-bind (remaining field-subs)
+          (solve-accessors (tc:apply-substitution subs accessors) env)
+        (setf accessors remaining)
+        (unless (or improved field-subs) (return (values accessors subs)))
+        (when field-subs
+          (setf subs (tc:compose-substitution-lists field-subs subs)))))))
 
 (defun reflect-expression-type-scheme (node subs env)
   (declare (type parser:node node)
@@ -1279,7 +1276,7 @@ the operator of the expression, used in error messages."
            ;; A scheme may describe an already-open skolem. Only openings
            ;; inside the operand must be discharged before capturing it.
            (*enclosing-pattern-existentials* nil)
-           (*retain-unproved-branch-result-predicates* nil)
+           (*retain-unproved-branch-result-predicates* t)
            (*branch-result-scope* (make-branch-result-scope))
            (*return-result-contexts* nil))
       (multiple-value-bind (ty preds accessors operand subs)
@@ -1296,18 +1293,17 @@ the operator of the expression, used in error messages."
                      (if deferred (append ordinary deferred) ordinary)))
                  (solve-fields ()
                    (multiple-value-setq (accessors subs)
-                     (solve-reflected-constraints #'wanted accessors subs watermark global :solve-instances t))))
+                     (solve-reflected-constraints #'wanted accessors subs watermark global))))
           ;; A field can determine which spelling of a projected result is
           ;; needed; conversely a completed choice can expose a receiver.
           (solve-fields)
           (when (branch-result-scope-choices *branch-result-scope*)
-            (setf subs (solve-branch-result-choices *branch-result-scope* subs))
+            (setf subs (solve-branch-result-choices *branch-result-scope* subs proofs global))
             (solve-fields))
           (when accessors
             (tc:tc-error "Ambiguous accessor"
                          (source:note (first accessors) "accessor is ambiguous")))
-          (let* ((residual (remove-if (lambda (p) (null (tc:solve-fundeps global (list p) subs)))
-                                      (tc:reduce-context global (wanted subs :final t) subs)))
+          (let* ((residual (tc:reduce-context global (wanted subs :final t) subs))
                  (qual-ty (tc:qualify residual (tc:apply-substitution subs ty))))
             (values (tc:remove-source-info (tc:quantify (tc:type-variables qual-ty) qual-ty))
                     (finalize-branch-result-node operand proofs subs)
@@ -2249,7 +2245,7 @@ Returns (VALUES PREDS ACCESSORS SUBS)."
            (type accessor-list accessors)
            (type tc:substitution-list subs)
            (type tc-env env))
-  (when (and *reflecting-type-p* watermark preds *enclosing-predicates*)
+  (when (and *reflecting-type-p* watermark preds)
     ;; After projection the result may be shared by sibling arms with
     ;; different indices. Only improve this arm's own variables here.
     (multiple-value-setq (accessors subs)
@@ -2389,23 +2385,23 @@ Returns (VALUES PREDS ACCESSORS SUBS)."
               (return-from rebase-branch-result-evidence
                 (tc:compose-substitution-lists subs evidence)))))))))
 
+(defun unproved-branch-predicate (obligation subs env &key defer-hidden)
+  (let ((local (rebase-branch-result-evidence (branch-predicate-obligation-evidence obligation) subs)))
+    (flet ((refine (thing) (tc:apply-substitution local (tc:apply-substitution subs thing))))
+      (let ((pred (refine (branch-predicate-obligation-predicate obligation)))
+            (givens (tc:refine-given-superclasses env (refine (branch-predicate-obligation-givens obligation))))
+            (hidden (branch-predicate-obligation-hidden obligation)))
+        (unless (or (and defer-hidden hidden (intersection (tc:type-variables pred) hidden :test #'tc:ty=))
+                    (tc:entail env givens pred))
+          pred)))))
+
 (defun resolve-branch-result-predicates (scope subs env &key defer-hidden)
   "Return unproved predicates and their obligations. During improvement, leave
 predicates mentioning a hidden type pending: they cannot drive outward inference.
 The final call must discharge them from the saved evidence or report an escape."
   (loop :for obligation :in (reverse (branch-predicate-scope-obligations scope))
-        :for evidence := (rebase-branch-result-evidence
-                          (branch-predicate-obligation-evidence obligation) subs)
-        :for pred := (tc:apply-substitution evidence
-                                           (tc:apply-substitution subs (branch-predicate-obligation-predicate obligation)))
-        :for givens := (tc:refine-given-superclasses
-                        env (tc:apply-substitution evidence
-                                                   (tc:apply-substitution subs
-                                                                          (branch-predicate-obligation-givens obligation))))
-        :unless (or (and defer-hidden (branch-predicate-obligation-hidden obligation)
-                         (intersection (tc:type-variables pred) (branch-predicate-obligation-hidden obligation)
-                                       :test #'tc:ty=))
-                    (tc:entail env givens pred))
+        :for pred := (unproved-branch-predicate obligation subs env :defer-hidden defer-hidden)
+        :when pred
           :do (check-pattern-scope (branch-predicate-obligation-hidden obligation) nil tc:*unit-type*
                                    (list pred) nil nil (source:location pred))
           :and :collect pred :into preds
@@ -2637,7 +2633,23 @@ several ways, keep the choice monomorphic until its uses are known."
     (tc:coalton-internal-type-error ()
       (standard-expression-type-mismatch-error node subs expected actual))))
 
-(defun solve-branch-result-choices (scope subs)
+(defun proved-result-spelling (wanted candidates subs proofs env)
+  "Prefer a common spelling that discharges the reflected result's overloaded uses in their own arms."
+  (when (and proofs (rest candidates) (tc:tyvar-p wanted))
+    (let ((obligations (remove-if-not
+                        (lambda (o)
+                          (member wanted (tc:type-variables (tc:apply-substitution subs (branch-predicate-obligation-predicate o)))
+                                  :test #'tc:ty=))
+                        (branch-predicate-scope-obligations proofs)))
+          ;; Only the chosen spelling's final evidence check records dependencies.
+          (tc:*instance-selection-hook* nil))
+      (when obligations
+        (find-if (lambda (ty)
+                   (multiple-value-bind (trial ok) (tc:try-unify subs wanted ty)
+                     (and ok (notany (lambda (o) (unproved-branch-predicate o trial env)) obligations))))
+                 candidates)))))
+
+(defun solve-branch-result-choices (scope subs &optional proofs env)
   (labels ((result (choice)
              (tc:apply-substitution subs (branch-result-choice-type choice)))
            (candidates (choice)
@@ -2649,11 +2661,12 @@ several ways, keep the choice monomorphic until its uses are known."
             :do (let* ((others (remove-if-not (lambda (other) (tc:ty= wanted (result other))) later))
                        ;; Prefer a common spelling across all branches to
                        ;; specializing an input to make the first arm fit.
-                       (common (find-if (lambda (ty)
-                                          (every (lambda (other) (member ty (candidates other) :test #'tc:ty=))
-                                                 others))
-                                        options))
-                       (chosen (or (and common (nth-value 1 (tc:try-unify subs wanted common)) common)
+                       (common (remove-if-not (lambda (ty)
+                                                (every (lambda (other) (member ty (candidates other) :test #'tc:ty=))
+                                                       others))
+                                              options))
+                       (chosen (or (proved-result-spelling wanted common subs proofs env)
+                                   (find-if (lambda (ty) (nth-value 1 (tc:try-unify subs wanted ty))) common)
                                    (find-if (lambda (ty) (nth-value 1 (tc:try-unify subs wanted ty))) options)
                                    (first options))))
                   (setf subs (unify-branch-result subs wanted chosen (branch-result-choice-node choice)))))

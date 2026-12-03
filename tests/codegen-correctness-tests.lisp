@@ -31,7 +31,8 @@
 
 (deftest nested-patterns-share-dictionary-views ()
   (with-codegen-test-environment
-    (codegen-test-inspect "(define-type (Tag :a) (declare IntTag (Tag Integer)))")
+    (codegen-test-inspect "(define-type (Tag :a) (declare IntTag (Tag Integer)))
+                           (define-class (Wide :a :b :c :d :e :f :g :h :i :j :k :l))")
     (let* ((env entry:*global-environment*)
            (tag (tc:type-entry-type (tc:lookup-type env (intern "TAG"))))
            (a (tc:make-variable))
@@ -49,6 +50,13 @@
           (dotimes (depth 12)
             (setf ctx (refine ctx (tc:make-variable))))
           (is (= 1 (length ctx)) "Twelve unrelated refinements produced ~D dictionary views" (length ctx)))
+        (let* ((indices (loop :repeat 12 :collect (tc:make-variable)))
+               (wide (tc:make-ty-predicate :class (intern "WIDE") :types indices))
+               (ctx (list (cons wide 'wide-dict))))
+          (dolist (index indices) (setf ctx (refine ctx index)))
+          (is (= 13 (length ctx)) "Twelve independent refinements produced ~D dictionary views" (length ctx))
+          (is (every (lambda (ty) (tc:ty= tc:*integer-type* ty)) (tc:ty-predicate-types (caar ctx))))
+          (is (eq 'wide-dict (dictionary wide ctx))))
         ;; The second dictionary acquires a concrete view but must not take
         ;; precedence over the first. Its original spelling is still usable.
         (let* ((ctx (list (cons concrete 'first-dict) (cons generic 'second-dict)))

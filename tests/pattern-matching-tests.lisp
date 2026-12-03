@@ -609,6 +609,71 @@
      "(define-instance (Probes Integer Probe) (define (get-probe _) (error \"evaluated a reflected operand\")))")
     (is (tc:ty-scheme= (tc:to-scheme tc:*string-type*) (codegen-test-eval "(inside L (Holder 1))")))))
 
+(deftest reflected-global-and-lexical-fundeps-agree-across-arms ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-type KI KI) (define-type KS KS)
+      (define-class (ToKey :a :k (:a -> :k)) (to-key (:a -> :k)) (agrees (:a * :k -> Boolean)))
+      (define-class (ReadKey :k :v (:k -> :v)) (read-key (:k -> :v)))
+      (define-type (Which :a) (declare IsInt (Which Integer)) (declare IsStr (Which String)))")
+    (let ((basis entry:*global-environment*)
+          (int "((IsInt) (Tuple 1 (read-key (to-key (the Integer 1)))))")
+          (str "((IsStr) (Tuple \"x\" (read-key (to-key \"x\"))))"))
+      (codegen-test-compile
+       "(define-instance (ToKey Integer KI) (define (to-key _) KI) (define (agrees _ _) False))
+        (define-instance (ToKey String KS) (define (to-key _) KS) (define (agrees _ _) True))
+        (declare fixed (:k -> coalton/types:TypeScheme))
+        (define (fixed _k) (type-of (agrees (the Integer 1) _k)))")
+      (signals tc:tc-error
+        (codegen-test-eval "(type-of (Tuple (agrees (the Integer 1) KI) (agrees (the Integer 1) KS)))"))
+      (dolist (order `(("forward" ,int ,str) ("backward" ,str ,int)))
+        (destructuring-bind (name first second) order
+          (codegen-test-compile
+           (format nil "(declare ~A ((ReadKey KI Integer) (ReadKey KS String) => Which :a -> coalton/types:TypeScheme))
+                        (define (~A _w) (type-of (match _w ~A ~A)))" name name first second))))
+      (codegen-test-compile
+       "(define-instance (ReadKey KI Integer) (define (read-key _) (error \"evaluated operand\")))
+        (define-instance (ReadKey KS String) (define (read-key _) (error \"evaluated operand\")))")
+      (dolist (case '(("(forward IsInt)" "(Tuple :a :a)") ("(backward IsStr)" "(Tuple :a :a)")
+                      ("(fixed False)" "(ToKey Integer :k => Boolean)")))
+        (let ((expected (tc:parse-ty-scheme (parse-form (second case) #'parser:parse-qualified-type) basis))
+              (got (codegen-test-eval (first case))))
+          (is (tc:ty-scheme= expected got) "Reflected ~A as ~A, expected ~A" (first case) got expected))))))
+
+(deftest reflection-follows-instance-prerequisites ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-type (Wrap :a) (Wrap :a))
+      (define-class (FirstStep :k :m (:k -> :m)) (first-step (:k -> :m)))
+      (define-class (BaseStep :m :v (:m -> :v)) (finish (:m -> :v)))
+      (define-class ((FirstStep :k (Wrap :m)) (BaseStep :m :v) => BigGiven :k :v (:k -> :v)))
+      (define-class (NextStep :m :v (:m -> :v)))
+      (define-instance (BaseStep :m :v => NextStep (Wrap :m) :v))
+      (define-class (ViaField :k :v (:k -> :v)) (via-field (:k -> :v)))
+      (define-instance ((FirstStep :k (Wrap :m)) (BaseStep :m :v) => ViaField (Wrap :k) :v)
+        (define (via-field (Wrap k)) (let (Wrap m) = (first-step k)) (finish m)))
+      (define-class (ViaInstance :k :v (:k -> :v)) (via-instance (:k -> :v)))
+      (define-instance ((FirstStep :k :m) (NextStep :m :v) => ViaInstance (Wrap :k) :v)
+        (define (via-instance _) (error \"evaluated operand\")))
+      (declare hidden (BigGiven :k Integer => :k -> coalton/types:TypeScheme))
+      (define (hidden _k) (type-of (via-field (Wrap _k))))
+      (inline)
+      (declare run-hidden (BigGiven :k Integer => :k -> Integer))
+      (define (run-hidden k) (via-field (Wrap k)))
+      (declare two-step ((FirstStep :k (Wrap :x)) (BaseStep :x String) => :k -> coalton/types:TypeScheme))
+      (define (two-step _k) (type-of (via-instance (Wrap _k))))")
+    (codegen-test-compile
+     "(define-instance (FirstStep Integer (Wrap Boolean)) (define (first-step _) (Wrap True)))
+      (define-instance (BaseStep Boolean Integer) (define (finish x) (if x 71 42)))
+      (define-instance (BigGiven Integer Integer))
+      (define-instance (FirstStep String (Wrap String)) (define (first-step x) (Wrap x)))
+      (define-instance (BaseStep String String) (define (finish x) x))")
+    (is (= 71 (codegen-test-eval "(run-hidden (the Integer 1))")))
+    (dolist (case `(("(hidden (the Integer 1))" ,tc:*integer-type*) ("(two-step \"key\")" ,tc:*string-type*)))
+      (let ((got (codegen-test-eval (first case))))
+        (is (tc:ty-scheme= (tc:to-scheme (second case)) got)
+            "Reflected ~A as ~A, expected ~A" (first case) got (second case))))))
+
 (deftest gadt-binder-evidence-cannot-escape ()
   (dolist (body '("(let (Pack x) = p) x"
                   "(coalton/monad/identity:run-identity (do ((Pack x) <- (pure p)) (pure x)))"

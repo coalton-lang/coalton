@@ -102,9 +102,9 @@
                   env instance pred *static-dict-resolution-stack* fixed-vars max-given-height)))
        ;; The provider fixes the parameters; the caller supplies evidence.
        (let* ((*static-dict-resolution-stack* (acons instance pred *static-dict-resolution-stack*))
+              (watermark tc:*next-variable-id*)
               (constraints (tc:instantiate-instance-context instance pred))
-              (subs (nth-value 1 (tc:solve-fundeps env constraints nil)))
-              (parameters (tc:apply-substitution subs constraints)))
+              (parameters (tc:improve-instance-parameters env constraints (mapcar #'car context) watermark)))
          (if (null parameters)
              (make-node-global-variable
               :type (pred-type pred env)

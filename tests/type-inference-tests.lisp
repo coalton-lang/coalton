@@ -725,6 +725,30 @@
     (is (codegen-test-eval "(== (noinline (by-crossed-views KeysMatch Green 0 0)) (Tuple 31 37))"))
     (is (codegen-test-eval "(== (noinline (by-reader Green)) (Tuple 31 37))"))))
 
+(deftest gadt-equality-uses-visible-fundeps ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-class (Keyed :k :v (:k -> :v)))
+      (define-class (Keyed :k :v => View :k :v))
+      (define-class (View :k :v => DeepView :k :v))
+      (define-class (Other :x) (other-op (:x -> String)))
+      (define-type (Link :a :b) (declare Refl (Link :i :i)) (declare Unknown (Link :a :b)))
+      (declare direct ((Keyed :a :x) (Keyed :b :y) (Other :y) => Link :a :b * :x -> String))
+      (define (direct s x) (match s ((Refl) (other-op x)) ((Unknown) \"unknown\")))
+      (declare inherited ((DeepView :a :x) (DeepView :b :y) (Other :y) => Link :a :b * :x -> String))
+      (define (inherited s x) (match s ((Refl) (other-op x)) ((Unknown) \"unknown\")))")
+    (signals tc:tc-error
+      (codegen-test-inspect
+       "(declare leak ((View :a :x) (View :b :y) (Other :y) => Link :a :b * :x -> String))
+        (define (leak s x) (match s ((Refl) \"matched\") ((Unknown) (other-op x))))"))
+    (codegen-test-compile
+     "(define-instance (Keyed Integer String))
+      (define-instance (View Integer String))
+      (define-instance (DeepView Integer String))
+      (define-instance (Other String) (define (other-op x) x))")
+    (is (equal "direct" (codegen-test-eval "(noinline (direct (the (Link Integer Integer) Refl) \"direct\"))")))
+    (is (equal "inherited" (codegen-test-eval "(noinline (inherited (the (Link Integer Integer) Refl) \"inherited\"))")))))
+
 (deftest test-gadt-result-proofs-specialize-the-elaborated-arm ()
   (with-codegen-test-environment
     (codegen-test-compile

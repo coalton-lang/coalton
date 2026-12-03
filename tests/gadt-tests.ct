@@ -671,8 +671,8 @@
 (define-test gadt-ordinary-branches-check-nested-results ()
   (is (match (noinline (pass-nested-optional-witness (the (Optional (SameIndex String String)) (Some SameRefl))))
         ((Some (SameRefl)) True) ((None) False)))
-  (is (match (pass-nested-optional-witness (the (Optional (SameIndex Integer String)) None))
-        ((None) True) (_ False)))
+  (is (coalton/optional:none?
+       (pass-nested-optional-witness (the (Optional (SameIndex Integer String)) None))))
   (is (match (noinline (pass-conditional-witness True (the (SameIndex String String) SameRefl)))
         ((Some (SameRefl)) True) ((None) False)))
   (is (match (pass-conditional-witness False (the (SameIndex Integer Integer) SameRefl))

@@ -434,16 +434,25 @@ needs to synthesize those trailing parameters explicitly."
                 :do (setf indexed t
                           subs (tc:unify-pattern-result subs input
                                                        (tc:qualified-ty-type (tc:pattern-type pat)) ':all)))
-        (when (or subs (and indexed (find-if #'tc:ty-predicate-superclass-evidence ctx :key #'car)))
-          (let ((seen (make-hash-table :test #'equalp))
-                (views (mapcar #'cons
-                               (tc:refine-given-superclasses env (tc:apply-substitution subs (mapcar #'car ctx)))
-                               (mapcar #'cdr ctx))))
-            ;; Lookup takes the first applicable dictionary. Keep that order
-            ;; and compare whole views, including their superclass evidence.
-            (setf ctx (loop :for view :in (nconc views ctx)
-                            :unless (gethash view seen)
-                              :collect view :and :do (setf (gethash view seen) t))))))))
+        (when indexed
+          ;; The first view of each dictionary already incorporates all
+          ;; preceding refinements. Keep older views, but do not branch them.
+          (let* ((names (make-hash-table :test #'eq))
+                 (current (loop :for entry :in ctx :for name := (cdr entry)
+                                :unless (gethash name names)
+                                  :collect entry :and :do (setf (gethash name names) t)))
+                 (preds (tc:apply-substitution subs (mapcar #'car current)))
+                 (refined (tc:refine-given-superclasses env preds)))
+            (when (or subs (not (eq preds refined)))
+              (let ((seen (make-hash-table :test #'equalp))
+                    (views (mapcar #'cons refined (mapcar #'cdr current))))
+                ;; Prefer the refined view, even when only its proof marker
+                ;; changed. Distinct names and superclass fields still matter.
+                (setf ctx (loop :for view :in (nconc views ctx) :for pred := (car view)
+                                :for key := (list (cdr view) (tc:ty-predicate-class pred)
+                                                  (tc:ty-predicate-types pred) (tc:ty-predicate-superclass-evidence pred))
+                                :unless (gethash key seen)
+                                  :collect view :and :do (setf (gethash key seen) t))))))))))
   ctx)
 
 (defun positional-pattern-bindings (params inputs)
