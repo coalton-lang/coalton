@@ -47,7 +47,7 @@
 
 \title{The type system of Coalton}
 \author{}
-\date{Source revision \texttt{40158c6d2dad}, based on \texttt{fd01c1db}}
+\date{Source revision \texttt{b66ba425c951}, based on \texttt{fd01c1db}}
 \begin{document}
 \maketitle
 
@@ -759,9 +759,18 @@ given expansions when supplied). \src{solve-fundeps} iterates:
       other components of the same output can still improve. For example,
       comparing pairs $(p,x)$ and $(\Int,\mathsf{Point})$ can fix
       $x$ to $\mathsf{Point}$ without assigning $\Int$ to a protected $p$.
+      Compare independent components before relating a flexible output to
+      a protected one. A wanted alone leaves such an alias in its
+      predicates: a later call cannot assign the caller's type through it.
+      A compound output can retain its constructor and repeated positions
+      with fresh variables for its protected components. An actual supplied
+      field can fix a local output to its own type; first use any independent
+      component information in the supplied fields.
       If any equation was deferred, check the compared facts again under
       one hypothetical substitution, opening only the temporarily protected
-      variables. Repeat until no new determinants coincide. A contradiction
+      variables once for the whole trial. Thus a result variable identified
+      with an ordinary value cannot later stand for zero or multiple values.
+      Repeat until no new determinants coincide. A contradiction
       rejects the context; neither the trial assignments nor the equalities
       exposed only by them are exported. Pairwise satisfiability is not
       sufficient. In a pattern scope, compare arguments under the equations of the supplied dictionaries.
@@ -852,8 +861,11 @@ closes those positions under the class FDs, finds a same-class given with
 the same known arguments, and one-way matches all determined wanted arguments
 to the corresponding given arguments with one substitution. A variable
 repeated within or across outputs must match the same type each time;
-a failed match contributes no equations. The checker iterates this with a
-growing known-variable set and checks entailment afterwards.
+a failed match contributes no equations. A substitution whose range
+contains a witness named only by the supplied superclass fields does not
+escape this comparison. If a use of that type is not proved, keep its
+determining predicate as well. The checker iterates this with a growing
+known-variable set and checks entailment afterwards.
 
 \begin{lemma}[When pairwise improvement is sound]\label{lem:fd}
 Use the trees of Theorem~\ref{thm:mgu} and assume relations satisfying
@@ -1214,8 +1226,9 @@ intervening local binding is not such a boundary. With no dictionaries
 in ordinary code, the usual instance-based improvement still applies.
 Thus an FD may determine an enclosing flexible receiver before checking its accessor.
 In an ordinary indexed arm, a block binding can also pass a pending field
-lookup on a captured receiver to the enclosing check. Hold its field type
-fixed for generalization, transitively for a chain of fields. A receiver
+lookup on a captured receiver to the enclosing check, with or without a
+lexical dictionary. The same applies to a \code{rec} initializer and its
+body. Hold the field type fixed for generalization, transitively for a chain of fields. A receiver
 local to the initializer and not so determined is still ambiguous.
 The initializer's own boundary still limits private choices to proved
 uses that do not determine its outward interface.
@@ -1320,10 +1333,16 @@ constructors or all foreign operations are safe.
 \end{proof}
 
 \paragraph{Declared bindings.}
-For $\sigma$ freshen the declared binders, check the binding at the
+For $\sigma$ freshen the declared binders, align any freshly opened
+private fields by the declared FDs before inferring nested bindings, and check the binding at the
 instantiated body with its declared predicates available, solve its result
 proofs, FDs and accessors, align determined arguments, and remove
-entailed wanteds. Default and split the remainder. Requantify the
+entailed wanteds. A discarded private result can be used when the
+supplied fields prove every linked use. Do not default the field's
+hidden type to satisfy an unproved use. In an instance method the
+physical dictionary arguments keep their original order; projecting a
+field uses the witness from checking that method. Default and split
+the remaining public constraints. Requantify the
 \emph{final} declared instance, excluding variables fixed to a structure,
 identified with one another, or free in the outer environment. For explicit
 binders use their declared order on the eligible survivors. The resulting
@@ -1367,8 +1386,9 @@ names to $\bar s$, and check with a private result-proof scope. Resolve its
 saved branch predicates before relaxing any skolem. Improve wanteds
 before and after accessor solving with the quantified and enclosing
 dictionaries; an unresolved receiver involving a local skolem is ambiguous.
-The quantified predicates are supplied hypotheses. Compare their own FDs
-using the actual superclass fields: two dictionaries can name different
+The quantified predicates are supplied hypotheses. Before checking the
+body, compare their FDs using the actual superclass fields, so a nested
+initializer can use those equations. Two dictionaries can name different
 outputs of the same dependency and so determine each other's fresh hidden
 types. This requires neither selecting instances nor assigning variables
 from before the rank check.
@@ -1376,8 +1396,9 @@ The rank check and its builder-defaulting pass respect the same protected
 inputs and arm guards as a local declaration. For every substitution
 whose domain was allocated before $m$, inspect the substituted range; also
 inspect substituted outer environment variables. Neither may contain a
-local skolem. Discharge entailed predicates; after builder defaulting and
-context reduction no remaining wanted may mention a local skolem.
+local skolem or private witness opened by this rank. Discharge entailed
+predicates; after builder defaulting and context reduction no remaining
+wanted may mention either.
 If the quantified type has no predicates, the expression is expansive and there
 are skolems, every local skolem must be covariant or absent in the checked
 body type. If the quantified type has predicates, the elaborated expression instead
