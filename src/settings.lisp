@@ -20,6 +20,7 @@
    #:*print-optimization-passes*        ; VARIABLE
    #:*auto-continue-redefinition*       ; VARIABLE
    #:*coalton-deprecation-warnings-as-errors* ; VARIABLE
+   #:*coalton-recover-from-type-errors* ; VARIABLE
    ))
 
 (in-package #:coalton-impl/settings)
@@ -53,6 +54,7 @@
       :print-rewrites                   ; [boolean] print rewriting that occurs (specialization/inlining)?
       :auto-continue-redefinition       ; [boolean] auto continue incompatible redefinitions?
       :deprecation-warnings-as-errors   ; [boolean] signal deprecations as errors?
+      :recover-from-type-errors         ; [boolean] keep compiling after toplevel type errors?
       )
     "Valid configuration keys that can be (SETF GET) on the user configuration variable :COALTON-CONFIG.")
 
@@ -76,7 +78,7 @@ found, return DEFAULT instead."
 
 (declaim (type (member :types :aliases :types-and-aliases) *coalton-type-printing-mode*))
 (defvar *coalton-type-printing-mode* (config ':type-printing-mode :default :types)
-  "Whether to display types, aliases, or both, when displaying the type associated with a symbol. 
+  "Whether to display types, aliases, or both, when displaying the type associated with a symbol.
 Must be one of (:TYPES :ALIASES :TYPES-AND-ALIASES).")
 
 (defun coalton-release-p ()
@@ -144,6 +146,13 @@ A warning will still be issued showing the affected functions.")
 (declaim (type boolean *coalton-deprecation-warnings-as-errors*))
 (defvar *coalton-deprecation-warnings-as-errors* (config ':deprecation-warnings-as-errors :default nil)
   "When non-NIL, signal Coalton deprecations as errors instead of warnings.")
+
+(declaim (type boolean *coalton-recover-from-type-errors*))
+(defvar *coalton-recover-from-type-errors* (config ':recover-from-type-errors :default nil)
+  "When non-NIL, a type error in a toplevel definition is reported as a warning and compilation continues.
+The definition is still registered in the environment, and its
+generated code signals an error at runtime instead of aborting the
+compilation unit.")
 
 (defvar *coalton-optimize* '(optimize (speed 3) (safety 0)))
 

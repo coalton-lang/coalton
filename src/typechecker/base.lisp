@@ -15,6 +15,7 @@
    #:*pprint-variable-symbol-suffix*
    #:tc-error                           ; CONDITION, FUNCTION
    #:tc-cerror                          ; FUNCTION
+   #:*defer-tc-error-diagnostic*        ; VARIABLE
    #:tc-location
    #:tc-secondary-location
    #:tc-note
@@ -110,11 +111,18 @@ This requires a valid PPRINT-VARIABLE-CONTEXT")
 (define-condition tc-error (source:source-error)
   ())
 
+(defvar *defer-tc-error-diagnostic* nil
+  "When true, TC-ERROR signals its condition without emitting a diagnostic.
+
+A handler that recovers from the error is then responsible for reporting it,
+so that external diagnostic collectors do not see the same problem twice.")
+
 (defun tc-error (message &rest notes)
   "Signal a typechecker error with MESSAGE, and optional NOTES that label source locations."
   (declare (type string message))
   (let ((condition (make-condition 'tc-error :message message :notes notes)))
-    (source:emit-source-diagnostic condition)
+    (unless *defer-tc-error-diagnostic*
+      (source:emit-source-diagnostic condition))
     (cl:error condition)))
 
 (defun tc-cerror (message &rest notes)
