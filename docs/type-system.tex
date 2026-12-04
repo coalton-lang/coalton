@@ -47,7 +47,7 @@
 
 \title{The type system of Coalton}
 \author{}
-\date{Source revision \texttt{5fd5462fc01e}, based on \texttt{fd01c1db}}
+\date{Source revision \texttt{071ab0a098fa}, based on \texttt{fd01c1db}}
 \begin{document}
 \maketitle
 
@@ -795,12 +795,19 @@ given expansions when supplied). \src{solve-fundeps} iterates:
       If several supplied names remain useful, release upstream determinants
       before dependent outputs, then compare again. Test which names would
       make two same-class keys equal while leaving their outputs different.
+      Compare wanteds with each other and with the actual fields in scope,
+      not with hypothetical suppliers. For matching compound outputs, only
+      differing components contribute edges: comparing $(d,u)$ with
+      $(d,\Bool)$ does not determine $d$. Align corresponding binders
+      before comparing polymorphic callback types; bound positions are
+      not candidate aliases.
       Such an output may be an intermediate key rather than a candidate
       alias. Follow its possible influence through FD positions to the next
       candidate; do not follow a competing alias around the cycle.
-      Prefer a key enabling an actual comparison to a merely possible
-      dependency in the opposite direction. Otherwise use the ordinary
-      dependency order, leaving indistinguishable cycles together.
+      Order the strongly connected components of the combined dependency
+      graph before releasing aliases. Within a ready component prefer keys
+      that enable comparisons; this cannot bypass a predecessor outside the
+      component. Leave indistinguishable cycles together.
       Influence through one position of a compound key only schedules work:
       equality still requires the \emph{whole} determinant, and the test
       itself provides neither an output substitution nor evidence.
@@ -1252,7 +1259,11 @@ an unprotected unknown collection head, by unifying the \emph{whole}
 collection type, solving FDs and exposing the builder's prerequisites.
 \item Start the fixed variables $F$ with variables free in substituted
 pre-group environment bindings, scoped type variables and relevant open
-origins. Enclosing dictionary heads and their stored superclass fields
+origins. Use the substitution \emph{after} field and builder improvement:
+if a captured $x$ now has type $\mathsf{Optional}\,a$, then $a$ is fixed
+even if it did not occur in the initial environment. Independent argument
+types of a local function can still be generalized. Enclosing dictionary
+heads and their stored superclass fields
 also belong to this environment: a nested binding cannot quantify the
 type chosen by its caller's dictionary. Unresolved branch result choices
 and retained proof obligations likewise protect variables from local
@@ -1270,8 +1281,12 @@ of another FD. Alternate improvement and field resolution before deciding
 which lookups to defer at a local generalization boundary. If a lookup
 remains, apply at most one eligible collection default before improving
 again. Its unifier covers the whole collection application, including its
-element type. Prefer a literal that can expose a receiver to one whose
-representation the field may determine. For example, a fold can default its
+element type. Each proposed head choice can therefore settle other variables
+of its unifier. Order the choices by those variables' dependencies on fields
+and FDs: a choice that determines another head precedes that head, even
+when both expose receivers. Among ready choices prefer one that exposes a
+receiver to one whose representation a field may determine.
+For example, a fold can default its
 input to a sequence of rows without defaulting a separate literal constrained
 to the list stored in a row. Do not default heads fixed by the environment
 or an explicit signature, including those determined through FDs and fields.
