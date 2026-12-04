@@ -47,7 +47,7 @@
 
 \title{The type system of Coalton}
 \author{}
-\date{Source revision \texttt{9ed66d4b9922}, based on \texttt{fd01c1db}}
+\date{Source revision \texttt{0b0eeffefa95}, based on \texttt{fd01c1db}}
 \begin{document}
 \maketitle
 
@@ -756,8 +756,9 @@ given expansions when supplied). \src{solve-fundeps} iterates:
       \emph{equal} determinant vectors, unify its dependent vectors,
       signalling a conflict on failure. In scoped improvement, a comparison
       that would require changing a protected input stays a constraint;
-      incompatible concrete outputs still conflict. In a pattern scope,
-      compare arguments under the equations of the supplied dictionaries.
+      incompatible concrete outputs still conflict. Even a hypothetical
+      assignment must satisfy the whole dependent vector at once. In a
+      pattern scope, compare arguments under the equations of the supplied dictionaries.
       This lets a fresh intermediate type use a proved output equality;
       the equations are not substitutions on the caller or on a candidate
       instance head.
@@ -809,6 +810,12 @@ given expansions when supplied). \src{solve-fundeps} iterates:
       inference substitution. Variables fixed before the reflected
       operand, their current representatives, and dictionary witnesses
       remain fixed even in these matches.
+      Determine caller ownership before opening the pattern: an index
+      equated by this arm to a type containing a lambda parameter does
+      not make that parameter caller-owned. Ordinary equations in the
+      body can still extend a caller alias established before the pattern. If the
+      wanted and candidate share a flexible variable, test one consistent
+      assignment on both sides, keeping target-only variables fixed.
       Outside the arm, its saved heads participate only in hypothetical
       comparisons for inputs that are still unknown. Only dictionaries
       available at the current site contribute evidence or FD equations.
@@ -1194,13 +1201,16 @@ quantification (Section~\ref{sec:patterns}). A local declaration checks
 generality against the outer obligations, not the declaration's own
 just-checked obligations. A dynamic initializer uses the same fixed types.
 Before defaulting a local initializer, improve its wanteds with the
-lexical dictionaries, including its own declared context. The start of
-an indexed arm or a reflected operand bounds which variables may improve;
-an intervening local binding is not such a boundary. Thus an FD may
-determine an enclosing flexible receiver before checking its accessor.
+lexical dictionaries, including its own declared context. When solving
+under lexical dictionaries or inside reflection, the start of the indexed
+arm or reflected operand bounds which variables may improve; an
+intervening local binding is not such a boundary. With no dictionaries
+in ordinary code, the usual instance-based improvement still applies.
+Thus an FD may determine an enclosing flexible receiver before checking its accessor.
 The initializer's own boundary still limits private choices to proved
 uses that do not determine its outward interface.
-If collection defaulting exposes another FD, solve it in the same scope.
+If collection defaulting exposes another prerequisite, it inherits the
+builder occurrence's guards, and its FDs are solved in the same scope.
 Let $L$ be variables/origins of the inferred types outside $F$. Under the
 relevant substitutions enlarge $L$ by FD closure minus $F$, then $F$ by
 FD closure minus the enlarged $L$. In the reduced context split off
@@ -1344,17 +1354,19 @@ nodes. The logical introduction rule is
 \]
 Specifically, snapshot the next fresh ID $m$ and outer bindings, scope the
 names to $\bar s$, and check with a private result-proof scope. Resolve its
-saved branch predicates before relaxing any skolem. Solve given and wanted
-FDs, attempt accessor solving (an unresolved source involving a local
-skolem is ambiguous), and align FDs from the givens. For every substitution
+saved branch predicates before relaxing any skolem. Improve wanteds
+before and after accessor solving with the quantified and enclosing
+dictionaries; an unresolved receiver involving a local skolem is ambiguous.
+The rank check and its builder-defaulting pass respect the same protected
+inputs and arm guards as a local declaration. For every substitution
 whose domain was allocated before $m$, inspect the substituted range; also
 inspect substituted outer environment variables. Neither may contain a
 local skolem. Discharge entailed predicates; after builder defaulting and
 context reduction no remaining wanted may mention a local skolem.
-If there are no given predicates, the expression is expansive and there
+If the quantified type has no predicates, the expression is expansive and there
 are skolems, every local skolem must be covariant or absent in the checked
-body type. If there are givens, the elaborated expression instead accepts
-dictionaries: attach them to an abstraction or insert a dictionary-binding
+body type. If the quantified type has predicates, the elaborated expression instead
+accepts their dictionaries: attach them to an abstraction or insert a dictionary-binding
 wrapper. Finally replace the local skolems by fresh flexible names inside
 the elaborated object; the exported type is the substituted \emph{original}
 $\forall$. This administrative relaxation is not an equation on caller types.
@@ -1754,15 +1766,26 @@ therefore agree about repeated occurrences, including beneath constructors.
 The public parameter does not itself prove the wanted predicate.
 Materializing superclass fields does not
 give an ordinary dictionary the authority of a pattern proof.
-If an unresolved predicate mentions a function input from outside an
-indexed arm, record that input and the possible supplier heads. Local
-instantiation substitutes into both the predicate and its recorded types.
+If an unresolved predicate depends on a function input from outside an
+indexed arm, record that input and the possible supplier heads. A fresh
+intermediate shared by two requirements can carry the dependency on to
+the second; unrelated requirements do not inherit it. If that
+intermediate later becomes concrete, the path through it no longer
+guards a fallback, even if the original input is still unknown. Local
+instantiation substitutes into both the predicate and its recorded types. Each use opens
+its own hidden superclass fields rather than reusing a witness from the
+definition or a previous call.
 After the arm, a saved head may prevent choosing a fallback for an
 unknown key; it cannot prove the predicate or determine its output.
 Once the input is concrete, use the evidence or instance available at
 the application site. Keep distinct occurrences while their guards
 differ, then coalesce redundant requirements in the final scheme. In
 particular, changing arm order cannot make a missing dictionary appear.
+While occurrences are kept apart for proof selection, compare the public
+wanted predicates and their inherited FDs together, without instance
+selection or arm equations. Equal determinants require equal outputs.
+Repeat this comparison with scoped improvement until stable before
+resolving accessors: one step can expose the key needed by the next.
 A monomorphic local value forwards these uses to reflection rather than
 defaulting a guarded argument merely because its type occurs only in a
 predicate. This does not generalize the value or choose a numeric type.
