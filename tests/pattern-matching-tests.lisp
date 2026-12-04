@@ -1880,6 +1880,117 @@
         (let ((got (codegen-test-eval (format nil "(~A #\\a \"unrelated\" True)" name))))
           (is (tc:ty-scheme= expected got) "~A reflected ~A instead of ~A" name got expected))))))
 
+(deftest late-field-types-remain-owned-by-captured-bindings ()
+  (with-codegen-test-environment
+    (codegen-test-inspect
+     "(define-struct (Bin :a) (item :a))
+      (define (keep-integers x)
+        (let ((f (fn (_) (fold (fn (acc row) (if True acc (.item row))) x [(Bin None)]))))
+          (the (Optional Integer) (f Unit))))
+      (define (keep-independent x)
+        (let ((f (fn (y) (Tuple (fold (fn (acc row) (if True acc (.item row))) x [(Bin None)]) y))))
+          (Tuple (f True) (f \"independent\"))))")
+    (dolist (entry '(("KEEP-INTEGERS" "(Optional Integer -> Optional Integer)")
+                     ("KEEP-INDEPENDENT" "(Optional :a -> Tuple (Tuple (Optional :a) Boolean) (Tuple (Optional :a) String))")))
+      (let ((want (tc:parse-ty-scheme (parse-form (second entry) #'parser:parse-qualified-type) entry:*global-environment*))
+            (got (tc:lookup-value-type entry:*global-environment* (intern (first entry)))))
+        (is (tc:ty-scheme= want got) "~A inferred ~A instead of ~A" (first entry) got want)))
+    (codegen-test-inspect "(declare *supply* (forall (:h) (Unit -> Optional :h))) (define *supply* (fn (_) None))")
+    (handler-case
+        (progn (codegen-test-inspect
+                "(define (rebind x)
+                   (dynamic-bind ((*supply* (fn (_) (fold (fn (acc row) (if True acc (.item row))) x [(Bin None)]))))
+                     Unit))")
+               (is nil "A captured element type is not universally quantified"))
+      (tc:tc-error (e) (is (string= "Dynamic binding does not preserve variable type" (source:message e)))))))
+
+(deftest unchanged-output-components-do-not-order-aliases ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-struct Point (px Integer))
+      (define-class (Route :a :b (:a -> :b)) (route (:a * :b -> Unit)))
+      (define-class (Link :a :b (:a -> :b)) (link-at (:a * :b -> Unit)))
+      (declare poly-consumer (forall (:d :u) (:d * :u -> ((forall (:q) (:q -> Tuple :d :u)) -> Unit))))
+      (define (poly-consumer _ _) (fn (_) Unit))")
+    (let ((cases '(("describe-links" "Tuple" "(Tuple :j ~A)")
+                   ("describe-callbacks" "poly-consumer" "((forall (:q) (:q -> Tuple :j ~A)) -> Unit)"))))
+      (loop :for (name make-type) :in cases :do
+        (codegen-test-compile
+         (format nil "(declare ~A ((Route :k :p) (Route Unit :j) => :k * :p * :j -> coalton/types:TypeScheme))
+                      (define (~A _k _p _j) (type-of (fn (x d u) (route _k x) (route Unit d) (route d x) (route _j (Point 1))
+                          (link-at x (~A d u)) (link-at _p (~A d True)) (.px x))))" name name make-type make-type)))
+      (codegen-test-compile "(define-instance (Route Char String) (define (route _ _) Unit))
+                             (define-instance (Route Unit Boolean) (define (route _ _) Unit))")
+      (loop :for (name nil type) :in cases :do
+        (let* ((expected (format nil "((Route :k Point) (Route :j Point) (Link Point ~A) (Link :p ~A) => Point * :j * :u -> Integer)"
+                                 (format nil type ":u") (format nil type "Boolean")))
+               (qual (tc:parse-qualified-type-info (parse-form expected #'parser:parse-qualified-type) entry:*global-environment* nil nil))
+               (got (codegen-test-eval (format nil "(~A #\\a \"unrelated\" True)" name))))
+          (is (tc:ty-scheme= (tc:quantify (tc:type-variables qual) qual) got) "Lost a component or a residual lookup: ~A" got))))))
+
+(deftest enabled-comparisons-wait-for-upstream-keys ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-struct Point (px Integer))
+      (define-class (Alternate :a :b (:a -> :b)) (alternate-at (:a * :b -> Unit)))
+      (define-class (Start :a :b (:a -> :b)) (start-at (:a * :b -> Unit)))
+      (define-class (NextKey :a :b (:a -> :b)) (next-at (:a * :b -> Unit)))
+      (define-class (Route :a :b (:a -> :b)) (route (:a * :b -> Unit)))
+      (declare describe-path ((Start :u :i) (NextKey :i Char) (Alternate :v :j) (Route :k :p)
+                               => :u * :i * :v * :j * :k * :p -> coalton/types:TypeScheme))
+      (define (describe-path _u _i _v _j _k _p)
+        (type-of (fn (a d e x w) (start-at _u a) (next-at a d) (alternate-at _v d)
+                    (route _j w) (route d e) (route e x) (route #\\c True) (route True (Point 1)) (route _k x) (.px x))))")
+    (let* ((qual (tc:parse-qualified-type-info
+                  (parse-form "((Alternate :v Char) (Route :j :w) (Route Char Boolean) (Route Boolean Point) (Route :k Point)
+                                => :i * Char * Boolean * Point * :w -> Integer)" #'parser:parse-qualified-type)
+                  entry:*global-environment* nil nil))
+           (expected (tc:quantify (tc:type-variables qual) qual)))
+      (codegen-test-compile "(define-instance (Start Char Boolean) (define (start-at _ _) Unit))
+                             (define-instance (NextKey Boolean Char) (define (next-at _ _) Unit))
+                             (define-instance (Alternate Char String) (define (alternate-at _ _) Unit))
+                             (define-instance (Route Unit String) (define (route _ _) Unit))")
+      (let ((got (codegen-test-eval "(describe-path #\\u True #\\v \"j\" Unit \"p\")")))
+        (is (tc:ty-scheme= expected got) "Reflected the downstream name too early: ~A" got)))))
+
+(deftest supplied-fields-can-break-an-alias-cycle ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-struct Point (px Integer))
+      (define-class (FindKey :u :i (:u -> :i)) (find-at (:u * :i -> Unit)))
+      (define-class (ReadKey :i :d (:i -> :d)) (read-at (:i * :d -> Unit)))
+      (define-class (OtherKey :v :j (:v -> :j)) (other-at (:v * :j -> Unit)))
+      (define-class (Noise :d :a (:d -> :a)) (noise (:d * :a -> Unit)))
+      (declare supplied ((FindKey :u :i) (ReadKey :i Point) (OtherKey :v :j) => :u * :i * :v * :j -> coalton/types:TypeScheme))
+      (define (supplied _u _i _v _j)
+        (type-of (fn (a d) (find-at _u a) (read-at a d) (other-at _v d) (noise d a) (.px d))))")
+    (let* ((qual (tc:parse-qualified-type-info
+                  (parse-form "((OtherKey :v Point) (Noise Point :i) => :i * Point -> Integer)" #'parser:parse-qualified-type)
+                  entry:*global-environment* nil nil))
+           (expected (tc:quantify (tc:type-variables qual) qual)))
+      (codegen-test-compile "(define-instance (FindKey Char Boolean) (define (find-at _ _) Unit))
+                             (define-instance (ReadKey Boolean Point) (define (read-at _ _) Unit))
+                             (define-instance (OtherKey Char String) (define (other-at _ _) Unit))")
+      (let ((got (codegen-test-eval "(supplied #\\u True #\\v \"other\")")))
+        (is (tc:ty-scheme= expected got) "Lost an unproved requirement: ~A" got)))))
+
+(deftest builder-defaults-respect-dependencies-between-receivers ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-struct ARow (av Integer))
+      (define-struct BRow (bv Integer))
+      (define-class (ChooseRows :a :c (:a -> :c)) (select-rows (:a * :c -> :c)))
+      (define-instance (ChooseRows ARow (List BRow)) (define (select-rows _ c) c))
+      (declare fold-first (Foldable :t => :t :a * (:b * :a -> :b) * :b -> :b))
+      (define (fold-first xs f init) (fold f init xs))
+      (define (rows-first)
+        (fold-first [(ARow 1)] (fn (n a) (+ n (fold-first (select-rows a [(BRow 5)])
+                                                   (fn (m b) (+ m (.bv b))) (.av a)))) 0))
+      (define (rows-last)
+        (fold (fn (n a) (+ n (fold (fn (m b) (+ m (.bv b))) (.av a) (select-rows a [(BRow 5)])))) 0 [(ARow 1)]))")
+    (is (= 6 (codegen-test-eval "(rows-first)")))
+    (is (= 6 (codegen-test-eval "(noinline (rows-last))")))))
+
 (deftest field-results-determine-nested-builder-representations ()
   (with-codegen-test-environment
     (codegen-test-compile

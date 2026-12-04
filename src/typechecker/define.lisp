@@ -1390,7 +1390,8 @@ the operator of the expression, used in error messages."
                       ;; Order domains across all public requirements; only the
                       ;; originating group may supply or commit an alias's type.
                       (let* ((aliases (loop :for (nil . choices) :in pending :append choices))
-                             (ready (tc:ready-alias-variables env (tc:apply-substitution subs preds) aliases)))
+                             (ready (tc:ready-alias-variables env (tc:apply-substitution subs preds) aliases
+                                                             :givens (tc:apply-substitution subs givens))))
                         (loop :for (group . choices) :in pending
                               :when (some (lambda (s) (member (tc:substitution-from s) ready :test #'tc:ty=)) choices)
                               :do (improve group alias-watermark (constantly ready) nil)
@@ -1532,8 +1533,15 @@ the operator of the expression, used in error messages."
       (lambda (choices)
         (if (not (rest choices))
             (cdar choices)
-            (let* ((waiting (field-input-closure (loop :for (nil . results) :in links :append results) deps))
-                   (upstream (or (remove-if (lambda (c) (member (car c) waiting :test #'tc:ty=)) choices) choices))
+            (let* (;; Choosing a head also fixes the other domains of its unifier.
+                   ;; One of those types may determine another literal's head.
+                   (heads (tc:ready-dependency-variables
+                           (mapcar #'car choices)
+                           (append deps (loop :for (head . step) :in choices
+                                              :collect (cons (list head) (mapcar #'tc:substitution-from step))))))
+                   (ready (remove-if-not (lambda (c) (member (car c) heads :test #'tc:ty=)) choices))
+                   (waiting (field-input-closure (loop :for (nil . results) :in links :append results) deps))
+                   (upstream (or (remove-if (lambda (c) (member (car c) waiting :test #'tc:ty=)) ready) ready))
                    (receivers (loop :for (inputs) :in links :append inputs))
                    (needed (field-input-closure receivers
                              (loop :for (from . to) :in fds :append (loop :for v :in to :collect (cons (list v) from))))))
@@ -3120,8 +3128,11 @@ several ways, keep the choice monomorphic until its uses are known."
     (set-difference (predicate-and-evidence-variables predicates) (tc:type-variables predicates) :test #'tc:ty=)))
 
 (defun branch-result-environment-variables (env-vars subs &optional (scopes *branch-predicate-scopes*))
-  ;; A local binding may generalize independent components, but not a type
-  ;; owned by an enclosing dictionary or an outstanding result choice.
+  ;; A field can expose new variables inside an old binding's type. They
+  ;; are just as fixed as the enclosing dictionaries and result choices.
+  (when (and subs env-vars)
+    (let ((types (tc:apply-substitution subs env-vars)))
+      (setf env-vars (tc:union-tys (tc:type-variables types) (tc:open-function-origins types)))))
   (let ((choices (and *branch-result-scope* (branch-result-scope-choices *branch-result-scope*)))
         (fixed
           (predicate-and-evidence-variables
@@ -6374,7 +6385,7 @@ as a recursive function rather than a recursive value."
         (setf preds (tc:apply-substitution subs preds))
         (multiple-value-setq (preds subs)
           (prepare-local-predicates preds subs watermark (list fresh-type fresh-preds accessors) (tc-env-env env) givens))
-        (tc:apply-substitution subs body-env)
+        (tc:apply-substitution subs env)
 
         (let* ((expr-type (tc:apply-substitution subs fresh-type))
                (expr-preds (tc:apply-substitution subs fresh-preds))
@@ -6612,11 +6623,10 @@ value-restriction and variance logic used for implicit bindings."
       (multiple-value-bind (preds accessors binding-node subs_)
           (infer-binding-type synthetic-binding expr-ty subs env)
         (setf subs subs_)
-        (tc:apply-substitution subs env)
-
         (multiple-value-bind (preds accessors subs)
             (prepare-local-fields preds accessors subs watermark expr-ty (tc-env-env env) *enclosing-predicates*
                                   (when accessors (branch-result-environment-variables (tc-env-bindings-variables env bound-variables) subs)))
+          (tc:apply-substitution subs env)
           (when accessors
             (tc-error "Ambiguous accessor"
                       (tc-note (first accessors) "accessor is ambiguous")))
@@ -6953,11 +6963,10 @@ as a recursive function rather than a recursive value."
                              (loop :for p :in preds :when (live-reflected-inputs (tc:predicate-context p) subs)
                                      :append (tc:type-variables p)))))
 
-        (tc:apply-substitution subs env)
-
         (multiple-value-bind (preds accessors subs)
             (prepare-local-fields preds accessors subs watermark expr-tys (tc-env-env env) *enclosing-predicates*
                                   (when accessors (branch-result-environment-variables (tc-env-bindings-variables env bound-variables) subs)))
+          (tc:apply-substitution subs env)
           (let* ((expr-tys
                    (tc:apply-substitution subs expr-tys))
                  (env-tvars (local-accessor-fixed-variables
