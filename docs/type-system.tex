@@ -47,7 +47,7 @@
 
 \title{The type system of Coalton}
 \author{}
-\date{Source revision \texttt{77573a63302c}, based on \texttt{fd01c1db}}
+\date{Source revision \texttt{136777f29d48}, based on \texttt{fd01c1db}}
 \begin{document}
 \maketitle
 
@@ -482,9 +482,12 @@ larger parameter can retain a field constraint.
 Write $\Sigma;G\vdash p\leadsto d$ when the available dictionaries
 $G=[x_i:p_i]$ supply a proof term $d$. Its meaning is $d:\Dict(p)$. For
 an ordered path $\pi$ of superclass fields, $\pi(x)$ projects them in
-order (the empty path returns $x$). In \textsf{Given}, $E_G$ is the
-identity except for local equations proved by supplied pattern dictionaries
-(Section~\ref{sec:patterns}); it is not obtained by matching the request.
+order (the empty path returns $x$). In \textsf{Given}, $E_G$ compares
+types under equations proved by supplied pattern dictionaries
+(Section~\ref{sec:patterns}) and functional dependencies of actual fields in
+$G$. For the latter, hold all variables of the given heads fixed: a private
+field can acquire a name, but a request cannot assign a caller's type.
+These conversions are local to $G$; none is inferred by matching the request.
 In \textsf{Instance}, $(h;q_1,\ldots,q_n)$ is one fresh copy of the
 selected instance's stored interface. The rules behind \src{entail} and
 \src{resolve-dict} are
@@ -600,8 +603,10 @@ the implementation to narrow the public head. Required superclass
 dictionaries must be available without further specializing the variables
 fixed by the instance and its givens. First align fresh witnesses of the
 supplied context, keeping the instance parameters fixed. Solving a required
-superclass can introduce a new representative for a parameter; a pure
-renaming can be written back using the parameter's original name. Keep the
+superclass can introduce a new representative for a parameter. For a pure
+renaming prefer the original head and context parameters, then the private
+witnesses of their actual fields, to a name from the required superclass.
+The method thus uses the supplied witness regardless of the path length. Keep the
 substitution used to construct the required dictionaries separate from
 the specialization of a method signature to the instance head. A method
 may use the chosen type for an exposed superclass variable determined by
@@ -1247,7 +1252,9 @@ under lexical dictionaries or inside reflection, the start of the indexed
 arm or reflected operand bounds which variables may improve; an
 intervening local binding is not such a boundary. With no dictionaries
 in ordinary code, the usual instance-based improvement still applies.
-Thus an FD may determine an enclosing flexible receiver before checking its accessor.
+An FD can determine a flexible receiver, and its field can expose the key
+of another FD. Alternate improvement and field resolution before deciding
+which lookups to defer at a local generalization boundary.
 In an ordinary indexed arm, a block binding can also pass a pending field
 lookup on a captured receiver to the enclosing check, with or without a
 lexical dictionary. The same applies to a \code{rec} initializer and its
@@ -1407,10 +1414,12 @@ nodes. The logical introduction rule is
 \]
 Specifically, snapshot the next fresh ID $m$ and outer bindings, scope the
 names to $\bar s$, and check with a private result-proof scope. Resolve its
-saved branch predicates before relaxing any skolem. Improve wanteds
-before and after accessor solving with the quantified and enclosing
-dictionaries. After improvement and builder defaulting, retry pending
-lookups before checking escape. A lookup can leave the rank only if
+saved branch predicates before relaxing any skolem. Alternate improvement
+from the quantified and enclosing dictionaries with accessor resolution
+until neither exposes another equation. Even the last field can expose the
+determinant of a pending predicate. Default builders on the residual
+constraints, then settle them by the same procedure before checking escape.
+A lookup can leave the rank only if
 both its receiver and its result are independent of rank-local types.
 The quantified predicates are supplied hypotheses. Before checking the
 body, compare their FDs with the enclosing givens using the actual
@@ -1418,8 +1427,11 @@ superclass fields, so a nested initializer can use those equations.
 In an indexed arm compare determinants under the arm's established
 equations, without substituting them into the caller. Two dictionaries can name different
 outputs of the same dependency and so determine each other's fresh hidden
-types. This requires neither selecting instances nor assigning variables
-from before the rank check.
+types. Conversely, suppose an enclosing dictionary has fields
+$\mathsf{Key}\,q\,h$ and $\mathsf{Get}\,h\,\mathsf{Point}$, with
+$q\to h$ in $\mathsf{Key}$. A callback given $\mathsf{Key}\,q\,p$
+can project the second field at $\mathsf{Get}\,p\,\mathsf{Point}$.
+The comparison does not assign $h$ in the enclosing substitution.
 The rank check and its builder-defaulting pass respect the same protected
 inputs and arm guards as a local declaration. For every substitution
 whose domain was allocated before $m$, inspect the substituted range; also
@@ -1631,7 +1643,7 @@ stored superclass fields at the local types. When a supplied class or
 any superclass declares an FD, or a dictionary has hidden field evidence,
 it materializes missing projections and marks the available dictionaries
 for use on this edge. From these predicates and their actual
-fields, \src{pattern-given-equations} computes $E_G$ by pairwise FD
+fields, \src{pattern-given-equations} computes the pattern part of $E_G$ by pairwise FD
 improvement to a fixed point. Identical predicate views reached through
 a superclass diamond contribute once; views with different stored
 fields remain distinct. Materialization reuses a traversal that introduced
@@ -1853,8 +1865,12 @@ wanted predicates and their inherited FDs together, without instance
 selection or arm equations. Equal determinants require equal outputs.
 Repeat this comparison with scoped improvement until stable before
 resolving accessors: one step can expose the key needed by the next. A
-protected output alias from one guard group waits for independent work
-in the other groups. An initializer does not use such an alias to fix
+protected output alias waits for independent work in every guard group.
+Order candidate aliases by the dependencies of all public wanteds: a
+key can be supplied in one group and used as a determinant in another.
+Release an alias only from its own evidence, then repeat public comparison.
+A dictionary still in scope can determine a guarded occurrence's output;
+a saved arm head alone cannot. An initializer does not use such an alias to fix
 an input of the surrounding reflected function before its other uses.
 A monomorphic local value forwards these uses to reflection rather than
 defaulting a guarded argument merely because its type occurs only in a
