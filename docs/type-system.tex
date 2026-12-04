@@ -47,7 +47,7 @@
 
 \title{The type system of Coalton}
 \author{}
-\date{Source revision \texttt{b66ba425c951}, based on \texttt{fd01c1db}}
+\date{Source revision \texttt{77573a63302c}, based on \texttt{fd01c1db}}
 \begin{document}
 \maketitle
 
@@ -369,7 +369,14 @@ principal types.
 A class $C\,\bar a$ declares superclass fields $P$, method signatures,
 and dependencies between positions of $\bar a$. A method with signature
 $Q\Rightarrow t$ is available as a value with context
-$[C\,\bar a]\mathbin{+\!\!+} Q$. Class parameters and method-local binders
+$[C\,\bar a]\mathbin{+\!\!+} Q\mathbin{+\!\!+} P_m$. Usually $P_m$ is
+empty. If the signature mentions variables of $P$ absent from $\bar a$,
+include the direct superclass predicates connected through those variables
+and any further hidden variables they share, in declaration order, omitting
+predicates already in $Q$. For example, a method returning $h$ from
+$A\,a\,h\Rightarrow C\,a$ requires both $C\,a$ and $A\,a\,h$.
+The method and its dispatcher take these named dictionaries; this does not
+change the instance constructor's ordered context. Class parameters and method-local binders
 are distinct. Superclass hierarchies are acyclic. A superclass field may
 mention an extra variable absent from the subclass head: two occurrences of
 the class do not thereby share the same hidden witness. At an explicit
@@ -591,7 +598,17 @@ Methods of an instance are checked at the class signatures specialized to
 its head; the instance context supplies dictionaries but does not permit
 the implementation to narrow the public head. Required superclass
 dictionaries must be available without further specializing the variables
-fixed by the instance and its givens. The resulting dictionary holds the
+fixed by the instance and its givens. First align fresh witnesses of the
+supplied context, keeping the instance parameters fixed. Solving a required
+superclass can introduce a new representative for a parameter; a pure
+renaming can be written back using the parameter's original name. Keep the
+substitution used to construct the required dictionaries separate from
+the specialization of a method signature to the instance head. A method
+may use the chosen type for an exposed superclass variable determined by
+that head: its public method context names the same dependency. Other
+exposed superclass variables and explicit method binders must remain
+general under the method's own stated evidence.
+The resulting dictionary holds the
 superclass fields and method implementations. \src{typecheck-instance}
 uses $Q_i$ as the method context, and \src{translate-instance} emits the
 corresponding parameters. A later client can choose \emph{how to supply}
@@ -764,8 +781,12 @@ given expansions when supplied). \src{solve-fundeps} iterates:
       predicates: a later call cannot assign the caller's type through it.
       A compound output can retain its constructor and repeated positions
       with fresh variables for its protected components. An actual supplied
-      field can fix a local output to its own type; first use any independent
-      component information in the supplied fields.
+      field can fix a local output to its own type. First exhaust independent
+      information from wanteds, supplied fields and instance prerequisites;
+      an intermediate output can expose a new determinant on the next pass.
+      If several supplied names remain useful, release upstream determinants
+      before dependent outputs, treating a cycle as one group, then compare
+      again. The dependency order schedules equations; it does not prove them.
       If any equation was deferred, check the compared facts again under
       one hypothetical substitution, opening only the temporarily protected
       variables once for the whole trial. Thus a result variable identified
@@ -808,7 +829,9 @@ given expansions when supplied). \src{solve-fundeps} iterates:
       to the worklist. Another goal can settle the argument even in a later
       round of instance reductions. If no other work improves the types,
       try the static alternative in isolation, preserving its recursion
-      path and without opening nested trials. A refinement can leave the
+      path and without opening nested trials. The trial's root cannot take its
+      output from the supplier it is competing with; its prerequisites may
+      use their own supplied fields. A refinement can leave the
       trial only if it holds for every possible supplier as well; the
       trial does not supply evidence. If all alternatives return applications
       of the same constructor, retain the common structure. Within its
@@ -1334,7 +1357,8 @@ constructors or all foreign operations are safe.
 
 \paragraph{Declared bindings.}
 For $\sigma$ freshen the declared binders, align any freshly opened
-private fields by the declared FDs before inferring nested bindings, and check the binding at the
+private fields with the declared and enclosing dictionaries before
+inferring nested bindings, and check the binding at the
 instantiated body with its declared predicates available, solve its result
 proofs, FDs and accessors, align determined arguments, and remove
 entailed wanteds. A discarded private result can be used when the
@@ -1385,10 +1409,14 @@ Specifically, snapshot the next fresh ID $m$ and outer bindings, scope the
 names to $\bar s$, and check with a private result-proof scope. Resolve its
 saved branch predicates before relaxing any skolem. Improve wanteds
 before and after accessor solving with the quantified and enclosing
-dictionaries; an unresolved receiver involving a local skolem is ambiguous.
+dictionaries. After improvement and builder defaulting, retry pending
+lookups before checking escape. A lookup can leave the rank only if
+both its receiver and its result are independent of rank-local types.
 The quantified predicates are supplied hypotheses. Before checking the
-body, compare their FDs using the actual superclass fields, so a nested
-initializer can use those equations. Two dictionaries can name different
+body, compare their FDs with the enclosing givens using the actual
+superclass fields, so a nested initializer can use those equations.
+In an indexed arm compare determinants under the arm's established
+equations, without substituting them into the caller. Two dictionaries can name different
 outputs of the same dependency and so determine each other's fresh hidden
 types. This requires neither selecting instances nor assigning variables
 from before the rank check.
@@ -1824,7 +1852,10 @@ While occurrences are kept apart for proof selection, compare the public
 wanted predicates and their inherited FDs together, without instance
 selection or arm equations. Equal determinants require equal outputs.
 Repeat this comparison with scoped improvement until stable before
-resolving accessors: one step can expose the key needed by the next.
+resolving accessors: one step can expose the key needed by the next. A
+protected output alias from one guard group waits for independent work
+in the other groups. An initializer does not use such an alias to fix
+an input of the surrounding reflected function before its other uses.
 A monomorphic local value forwards these uses to reflection rather than
 defaulting a guarded argument merely because its type occurs only in a
 predicate. This does not generalize the value or choose a numeric type.
