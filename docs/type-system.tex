@@ -47,7 +47,7 @@
 
 \title{The type system of Coalton}
 \author{}
-\date{Source revision \texttt{136777f29d48}, based on \texttt{fd01c1db}}
+\date{Source revision \texttt{a0e614883d37}, based on \texttt{fd01c1db}}
 \begin{document}
 \maketitle
 
@@ -483,11 +483,14 @@ Write $\Sigma;G\vdash p\leadsto d$ when the available dictionaries
 $G=[x_i:p_i]$ supply a proof term $d$. Its meaning is $d:\Dict(p)$. For
 an ordered path $\pi$ of superclass fields, $\pi(x)$ projects them in
 order (the empty path returns $x$). In \textsf{Given}, $E_G$ compares
-types under equations proved by supplied pattern dictionaries
-(Section~\ref{sec:patterns}) and functional dependencies of actual fields in
-$G$. For the latter, hold all variables of the given heads fixed: a private
-field can acquire a name, but a request cannot assign a caller's type.
-These conversions are local to $G$; none is inferred by matching the request.
+types under functional dependencies of actual fields in $G$. Within an
+ordinary declaration, hold the public names fixed: a private field can
+acquire a name, but a request cannot assign a caller's type. A successful
+pattern or a nested dictionary abstraction introduces local hypotheses.
+Compare pattern views together, and newly supplied dictionaries with the
+enclosing givens. If a resulting equality identifies previously distinct
+keys of outer fields, compare their outputs too. None of these conversions
+is inferred by matching the request or exported to the enclosing scope.
 In \textsf{Instance}, $(h;q_1,\ldots,q_n)$ is one fresh copy of the
 selected instance's stored interface. The rules behind \src{entail} and
 \src{resolve-dict} are
@@ -790,11 +793,16 @@ given expansions when supplied). \src{solve-fundeps} iterates:
       information from wanteds, supplied fields and instance prerequisites;
       an intermediate output can expose a new determinant on the next pass.
       If several supplied names remain useful, release upstream determinants
-      before dependent outputs, treating a cycle as one group, then compare
-      again. The dependency order schedules equations; it does not prove them.
+      before dependent outputs, then compare again. In a cycle, test which
+      available names would actually make two same-class keys equal while
+      leaving their outputs different. Prefer the names needed by these
+      keys to the competing output names. A cycle that this test cannot
+      distinguish stays a group. The test schedules existing equations;
+      it is neither an output substitution nor evidence.
       If any equation was deferred, check the compared facts again under
-      one hypothetical substitution, opening only the temporarily protected
-      variables once for the whole trial. Thus a result variable identified
+      one hypothetical substitution, opening the protected variables once
+      for the whole trial. These include already rigid quantified or existential
+      types as well as flexible inputs frozen for this solve. Thus a result variable identified
       with an ordinary value cannot later stand for zero or multiple values.
       Repeat until no new determinants coincide. A contradiction
       rejects the context; neither the trial assignments nor the equalities
@@ -1254,7 +1262,10 @@ intervening local binding is not such a boundary. With no dictionaries
 in ordinary code, the usual instance-based improvement still applies.
 An FD can determine a flexible receiver, and its field can expose the key
 of another FD. Alternate improvement and field resolution before deciding
-which lookups to defer at a local generalization boundary.
+which lookups to defer at a local generalization boundary. If a lookup
+remains, an eligible collection-builder default may reveal its element type.
+Retry the requirements and fields under that choice; do not default heads
+fixed by the environment, its captured fields, or an explicit signature.
 In an ordinary indexed arm, a block binding can also pass a pending field
 lookup on a captured receiver to the enclosing check, with or without a
 lexical dictionary. The same applies to a \code{rec} initializer and its
@@ -1430,8 +1441,11 @@ outputs of the same dependency and so determine each other's fresh hidden
 types. Conversely, suppose an enclosing dictionary has fields
 $\mathsf{Key}\,q\,h$ and $\mathsf{Get}\,h\,\mathsf{Point}$, with
 $q\to h$ in $\mathsf{Key}$. A callback given $\mathsf{Key}\,q\,p$
-can project the second field at $\mathsf{Get}\,p\,\mathsf{Point}$.
-The comparison does not assign $h$ in the enclosing substitution.
+can project the second field at $\mathsf{Get}\,p\,\mathsf{Point}$, whether
+$h$ is private or already named by the enclosing declaration. A pattern
+outside the callback and one inside it both contribute their equations
+where the pattern has succeeded. The comparison does not assign $h$ in
+the enclosing substitution or identify unrelated ordinary instance parameters.
 The rank check and its builder-defaulting pass respect the same protected
 inputs and arm guards as a local declaration. For every substitution
 whose domain was allocated before $m$, inspect the substituted range; also
