@@ -25,24 +25,28 @@
 
 (defvar *global-environment* (tc:make-default-environment))
 
-(defun warn-ineffective-inline-attributes (program env)
+(defun warn-ineffective-inline-attributes (program env &optional poisoned-names)
   (declare (type parser:program program)
            (type tc:environment env))
-  (dolist (form (append (parser:program-defines program)
-                       (parser:program-declares program)))
-    (multiple-value-bind (attribute name)
-        (etypecase form
-          (parser:toplevel-define
-           (values (parser:toplevel-define-inline form)
-                   (parser:node-variable-name (parser:toplevel-define-name form))))
-          (parser:toplevel-declare
-           (values (parser:toplevel-declare-inline form)
-                   (parser:identifier-src-name (parser:toplevel-declare-name form)))))
-      (when (and attribute
-                 (not (tc:lookup-function env name :no-error t)))
-        (source:style-warn "Ineffective inline attribute"
-                           (source:note attribute
-                                        "inline has no effect on the value ~A" name))))))
+  (let ((poisoned-table (make-hash-table :test #'eq)))
+    (dolist (name poisoned-names)
+      (setf (gethash name poisoned-table) t))
+    (dolist (form (append (parser:program-defines program)
+                          (parser:program-declares program)))
+      (multiple-value-bind (attribute name)
+          (etypecase form
+            (parser:toplevel-define
+             (values (parser:toplevel-define-inline form)
+                     (parser:node-variable-name (parser:toplevel-define-name form))))
+            (parser:toplevel-declare
+             (values (parser:toplevel-declare-inline form)
+                     (parser:identifier-src-name (parser:toplevel-declare-name form)))))
+        (when (and (not (gethash name poisoned-table))
+                   (not (tc:lookup-function env name :no-error t))
+                   attribute)
+          (source:style-warn "Ineffective inline attribute"
+                             (source:note attribute
+                                          "inline has no effect on the value ~A" name)))))))
 
 (defun entry-point (program)
   (let* ((selections nil)
@@ -51,7 +55,7 @@
          (tc:*instance-selection-hook*
            (lambda (pred instance)
              (push (list pred instance (or *compile-file-truename* *load-truename*
-                                          (package-name *package*))) selections))))
+                                           (package-name *package*))) selections))))
     (multiple-value-bind (code env) (%entry-point program)
       (setf env (tc:register-instance-selections env selections))
       (dolist (class tc:*changed-instance-classes*) (tc:validate-instance-selections env class))
@@ -87,13 +91,13 @@
                         (parser:program-instances program)
                         (tc:derive-class-instances (parser:program-types program)
                                                    (parser:program-structs program)
-                                                   env)))) 
+                                                   env))))
 
           (multiple-value-bind (ty-instances env)
               (tc:toplevel-define-instance all-instances env)
 
 
-            (multiple-value-bind (toplevel-definitions env)
+            (multiple-value-bind (toplevel-definitions env poisoned)
                 (tc:toplevel-define (parser:program-defines program)
                                     (parser:program-declares program)
                                     env)
@@ -172,11 +176,12 @@
 
                   (multiple-value-bind (code env)
                       (codegen:compile-translation-unit translation-unit
-                                                       monomorphize-table
-                                                       inline-p-table
-                                                       env
-                                                       calling-convention-table)
-                    (warn-ineffective-inline-attributes program env)
+                                                        monomorphize-table
+                                                        inline-p-table
+                                                        env
+                                                        calling-convention-table
+                                                        poisoned)
+                    (warn-ineffective-inline-attributes program env (mapcar #'car poisoned))
                     (values code env)))))))))))
 
 
@@ -185,7 +190,7 @@
          (tc:*instance-selection-hook*
            (lambda (pred instance)
              (push (list pred instance (or *compile-file-truename* *load-truename*
-                                          (package-name *package*))) selections)))
+                                           (package-name *package*))) selections)))
          (code (tc:with-fundep-errors ((source:location node) *global-environment*)
                  (%expression-entry-point node))))
     (setf *global-environment* (tc:register-instance-selections *global-environment* selections))
@@ -355,17 +360,17 @@ contexts mention variables determined only by functional dependencies."
     (compile-to-lisp source output)))
 
 (defun compile (source &key (load t) (output-file nil))
-   "Compile Coalton code in SOURCE, returning the pathname of the generated .fasl file. If OUTPUT-FILE is nil, the built-in compiler default output location will be used."
-   (uiop:with-temporary-file (:stream lisp-stream
-                              :pathname lisp-file
-                              :type "lisp"
-                              :direction ':output)
-     (compile-to-lisp source lisp-stream)
-     :close-stream
-     (cond ((null output-file)
-            (setf output-file (compile-file lisp-file)))
-           (t
-            (compile-file lisp-file :output-file output-file)))
-     (when load
-       (load output-file))
-     output-file))
+  "Compile Coalton code in SOURCE, returning the pathname of the generated .fasl file. If OUTPUT-FILE is nil, the built-in compiler default output location will be used."
+  (uiop:with-temporary-file (:stream lisp-stream
+                             :pathname lisp-file
+                             :type "lisp"
+                             :direction ':output)
+    (compile-to-lisp source lisp-stream)
+    :close-stream
+    (cond ((null output-file)
+           (setf output-file (compile-file lisp-file)))
+          (t
+           (compile-file lisp-file :output-file output-file)))
+    (when load
+      (load output-file))
+    output-file))
