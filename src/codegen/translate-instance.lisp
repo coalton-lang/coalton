@@ -44,25 +44,27 @@
          :rands dict-nodes
          :keyword-rands nil))))
 
-(defun strip-bound-context-predicates (qual-ty context-preds)
+(defun split-method-context (qual-ty context)
   (declare (type tc:qualified-ty qual-ty)
-           (type tc:ty-predicate-list context-preds)
-           (values tc:qualified-ty &optional))
+           (type pred-context context)
+           (values tc:qualified-ty pred-context &optional))
   (let ((preds (tc:qualified-ty-predicates qual-ty)))
-    (unless (<= (length context-preds) (length preds))
+    (unless (<= (length context) (length preds))
       (util:coalton-bug "Cannot strip ~S from qualified type ~S"
-                        context-preds
+                        context
                         qual-ty))
-    (loop :for expected :in context-preds
+    (loop :for (expected . var) :in context
           :for actual :in preds
           :unless (tc:type-predicate= actual expected)
             :do (util:coalton-bug
                  "Expected instance context predicate ~S at the front of ~S"
                  expected
-                 qual-ty))
-    (tc:make-qualified-ty
-     :predicates (nthcdr (length context-preds) preds)
-     :type (tc:qualified-ty-type qual-ty))))
+                 qual-ty)
+          ;; The instance supplies the value; the method's typed occurrence
+          ;; names the private fields opened while checking its body.
+          :collect (cons actual var) :into method-context
+          :finally (return (values (tc:qualify (nthcdr (length context) preds) (tc:qualified-ty-type qual-ty))
+                                   method-context)))))
 
 (defun translate-instance (instance env)
   (declare (type tc:toplevel-define-instance instance)
@@ -111,13 +113,10 @@
            (loop :for method :in (tc:ty-class-unqualified-methods class)
                  :for method-name := (tc:ty-class-method-name method)
                  :for binding := (gethash method-name (tc:toplevel-define-instance-methods instance))
-                 :for method-type := (strip-bound-context-predicates
-                                      (tc:binding-type binding)
-                                      (mapcar #'car ctx))
-                 :collect (translate-toplevel (tc:attach-explicit-binding-type binding method-type)
-                                              env
-                                              method-name
-                                              :extra-context ctx)))
+                 :collect (multiple-value-bind (method-type method-context)
+                              (split-method-context (tc:binding-type binding) ctx)
+                            (translate-toplevel (tc:attach-explicit-binding-type binding method-type)
+                                                env method-name :extra-context method-context))))
 
          (method-ty (mapcar #'node-type unqualified-method-definitions))
 

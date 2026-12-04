@@ -2749,9 +2749,10 @@ This function will return the single functional dependency
   (loop :for (from . to) :in (collect-fundeps env preds scope)
         :collect (cons (type-variables from) (type-variables to))))
 
-(defun close-predicate-fundeps (env facts unify-outputs &optional untouchables)
+(defun close-predicate-fundeps (env facts unify-outputs &optional untouchables supplied-p)
   (loop :for subs := nil :then new-subs
-        :for new-subs := (improve-predicate-fundeps env facts subs :unify-outputs unify-outputs :untouchables untouchables)
+        :for new-subs := (improve-predicate-fundeps env facts subs :unify-outputs unify-outputs
+                                                   :untouchables untouchables :supplied-p supplied-p)
         :when (equalp subs new-subs) :return subs))
 
 (defun context-fundep-substitutions (env preds &key (superclasses #'instantiate-superclasses)
@@ -3244,25 +3245,32 @@ that variable, so this falls back to the full instance list."
                                :second-pred (apply-substitution subs other))))))))
   subs)
 
-(defun improve-predicate-fundeps (env preds subs &key (unify-outputs #'unify-list) against equations untouchables)
+(defun improve-independent-outputs (compare subs unify-outputs)
+  "Prefer independent equations before using any protected alias. Return whether one was deferred."
+  (let ((blocked nil))
+    (flet ((relate (s left right)
+             (multiple-value-bind (next deferred) (funcall unify-outputs s left right)
+               (when deferred (setf blocked t))
+               next)))
+      (loop :for next := (funcall compare subs #'relate)
+            :when (or (not blocked) (equalp subs next)) :return (values next blocked)
+            :do (setf subs next)))))
+
+(defun improve-predicate-fundeps (env preds subs &key (unify-outputs #'unify-list) against equations untouchables supplied-p)
   (flet ((compare (s unify) (compare-predicate-fundeps env preds s against equations unify)))
     (unless untouchables (return-from improve-predicate-fundeps (compare subs unify-outputs)))
-    (let ((blocked nil))
-      (flet ((improve (s left right)
-               (multiple-value-bind (next deferred) (unify-scoped-outputs s left right untouchables)
-                 (when deferred (setf blocked t))
-                 next))
-             (trial-outputs (s left right)
-               (loop :for l :in left :for r :in right
-                     :do (setf s (unify-given s l r untouchables))
-                     :finally (return s))))
-        (let ((improved (compare subs #'improve)))
-          ;; Recheck all facts under one assignment, including determinants
-          ;; that become equal only in the trial. Never export that assignment.
-          (when blocked
-            (loop :for trial := improved :then next :for next := (compare trial #'trial-outputs)
-                  :until (equalp trial next)))
-          improved)))))
+    (multiple-value-bind (improved blocked)
+        (improve-independent-outputs #'compare subs (lambda (s l r) (unify-scoped-outputs s l r untouchables :independent t)))
+      (unless blocked (return-from improve-predicate-fundeps improved))
+      ;; Keep the same flexible openings for the entire trial, including
+      ;; result variables that a single-value occurrence makes stricter.
+      (let* ((open (loop :for v :in untouchables :collect (make-substitution :from v :to (fresh-type-renamer v))))
+             (trial (compose-substitution-lists open (compose-substitution-lists equations improved))))
+        (loop :for next := (compare-predicate-fundeps env preds trial against nil #'unify-list)
+              :until (equalp trial next) :do (setf trial next)))
+      (if supplied-p
+          (compare improved (lambda (s l r) (unify-scoped-outputs s l r untouchables)))
+          improved))))
 
 (defun enclosing-variable-representatives (subs watermark &optional pattern-scope)
   (let ((bound (car pattern-scope)) (outer (cdr pattern-scope)))
@@ -3334,7 +3342,7 @@ The second value lists frozen operand variables opened only for hypothetical sup
                          :collect s))))
            (untouchables (mapcar #'substitution-to freeze))
            (improved (if facts-only
-                         (close-predicate-fundeps env (apply-substitution freeze facts) #'unify-list untouchables)
+                         (close-predicate-fundeps env (apply-substitution freeze facts) #'unify-list untouchables given-facts-p)
                          (nth-value 1 (solve-fundeps env (apply-substitution freeze wanted) nil
                                        :available (apply-substitution freeze available)
                                        :possible-fields (apply-substitution freeze possible-fields)
@@ -3571,10 +3579,25 @@ without reaching a fixed point within +FUNDEP-MAX-DEPTH+ rounds."
                (when (or fields fallback-trial)
                  (setf (gethash pred origins) (cons (cdr fallback-trial) fields))))))
           (t (setf preds (with-superclasses preds subs given-expansions))))
-        (labels ((match-outputs (subs left right)
-                   (loop :for l :in left :for r :in right
-                         :do (setf subs (try-unify subs l r))
-                         :finally (return subs)))
+        (labels ((match-outputs (subs left right &optional independent)
+                   (loop :with blocked := nil :for l :in left :for r :in right
+                         :do (cond
+                               ((not untouchables) (setf subs (try-unify subs l r)))
+                               (t (handler-case
+                                      (multiple-value-bind (next deferred)
+                                          (unify-scoped-outputs subs (list l) (list r) untouchables :independent independent)
+                                        (setf subs next)
+                                        (when deferred (setf blocked t)))
+                                    ;; A different supplied output does not prove this wanted.
+                                    (coalton-internal-type-error () nil))))
+                         :finally (return (values subs blocked))))
+                 (match-available (facts subs)
+                   (flet ((compare (s unify)
+                            (compare-predicate-fundeps env facts s available given-equations unify)))
+                     (unless untouchables (return-from match-available (compare subs #'match-outputs)))
+                     (multiple-value-bind (improved blocked)
+                         (improve-independent-outputs #'compare subs (lambda (s l r) (match-outputs s l r t)))
+                       (if blocked (compare improved #'match-outputs) improved))))
                  (relate (facts subs &optional against)
                    (improve-predicate-fundeps env facts subs :against against :equations given-equations
                                               :untouchables untouchables))
@@ -3621,8 +3644,7 @@ without reaching a fixed point within +FUNDEP-MAX-DEPTH+ rounds."
                      (when (and passive-fields (not revisit-fields-p))
                        (setf new-subs (relate facts new-subs passive-fields)))
                      (when available
-                       (setf new-subs (improve-predicate-fundeps env facts new-subs :against available
-                                                                :equations given-equations :unify-outputs #'match-outputs))))
+                       (setf new-subs (match-available facts new-subs))))
                    (setf preds (substitute-preds preds new-subs))
 
                    (loop :with applied-inputs := (append available (apply-substitution new-subs input-preds))

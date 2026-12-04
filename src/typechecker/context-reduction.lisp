@@ -418,9 +418,12 @@ dependencies, the class definition for D itself would not have passed
 through the typechecker, because the method M does not contain all of
 the type variables of the class D.
 "
+  (unless (and expr-preds preds) (return-from fundep-entail nil))
   (flet ((expand (context)
            (alexandria:mappend (alexandria:curry #'superclass-closure env) context)))
-    (loop :with expr-preds := (expand expr-preds)
+    (loop :with visible := (type-variables (append expr-preds preds))
+          :with expr-preds := (expand expr-preds)
+          :with private := (set-difference (type-variables expr-preds) visible :test #'ty=)
           :with preds      := (expand preds)
           :with subs       := nil
           :for pred :in preds
@@ -429,7 +432,11 @@ the type variables of the class D.
           :for new-subs :=
             (if (entail env applied-expr-preds applied-pred)
                 '()
-                (fundep-entail% env applied-expr-preds applied-pred known-tyvars))
+                ;; A hidden output can prove a use in its dictionary's scope;
+                ;; it is not a public name to export from this comparison.
+                (remove-if (lambda (s)
+                             (and private (intersection private (type-variables (substitution-to s)) :test #'ty=)))
+                           (fundep-entail% env applied-expr-preds applied-pred known-tyvars)))
           :do (setf subs (compose-substitution-lists new-subs subs))
           :finally (return subs))))
 

@@ -309,15 +309,35 @@ including zero outputs (Void). Ordinary value variables cannot do so."
 (defvar *defer-rigid-equation* nil
   "During scoped FD comparison only, accept a protected leaf provisionally without binding it.")
 
-(defun unify-scoped-outputs (subs left right protected)
+(defvar *project-output-binding* nil
+  "Project a flexible variable's binding before it can carry a protected input into another equation.")
+
+(defun unify-scoped-outputs (subs left right protected &key independent)
   "Unify independent components normally. The second value requests a joint consistency check."
   (let ((blocked nil))
     (let ((*defer-rigid-equation*
             (lambda (var other)
               (when (or (member var protected :test #'ty=)
                         (and (tyvar-p other) (member other protected :test #'ty=)))
-                (setf blocked t)))))
+                (setf blocked t))))
+          (*project-output-binding*
+            (when independent
+              (lambda (ty)
+                (let ((shared (intersection (type-variables ty) protected :test #'ty=)))
+                  (cond
+                    ((null shared) ty)
+                    (t (setf blocked t)
+                       ;; The constructor and repeated positions are known, but
+                       ;; a later application may not assign a caller variable.
+                       (unless (tyvar-p ty)
+                         (apply-substitution (loop :for v :in shared
+                                                   :collect (make-substitution :from v :to (fresh-type-renamer v)))
+                                             ty)))))))))
       (values (unify-list subs left right) blocked))))
+
+(defun output-binding (var ty)
+  (let ((ty (if *project-output-binding* (funcall *project-output-binding* ty) ty)))
+    (when ty (list (make-substitution :from var :to ty)))))
 
 (defun rigid-binding-conflict (var other)
   (unless (and *defer-rigid-equation* (funcall *defer-rigid-equation* var other))
@@ -353,7 +373,7 @@ including zero outputs (Void). Ordinary value variables cannot do so."
      ;; Rigid variables must always remain the target, never the source.
      (cond
        ((tyvar-rigid-p type)
-        (list (make-substitution :from tyvar :to type)))
+        (output-binding tyvar type))
        ((and (not (tyvar-allow-result-p tyvar))
              (tyvar-allow-result-p type))
         (list (make-substitution :from type :to tyvar)))
@@ -369,7 +389,7 @@ including zero outputs (Void). Ordinary value variables cannot do so."
      (error 'kind-mismatch-error
             :type tyvar
             :kind (kind-of type)))
-    (t (list (make-substitution :from tyvar :to type)))))
+    (t (output-binding tyvar type))))
 
 (defgeneric match (type1 type2)
   (:documentation "Returns a SUBSTITUTION-LIST which unifies TYPE1 to TYPE2

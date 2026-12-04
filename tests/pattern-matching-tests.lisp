@@ -1486,6 +1486,158 @@
     (let ((expected (tc:parse-ty-scheme (parse-form "(:p -> Unit)" #'parser:parse-qualified-type) entry:*global-environment*)))
       (is (tc:ty-scheme= expected (codegen-test-eval "(type-of (fn (x) (accept x (fn (_q) Unit))))"))))))
 
+(deftest evidence-only-fields-do-not-default-to-numbers ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-class (Keyed :k :v (:k -> :v)) (get-val (:k -> :v)))
+      (define-class (Keyed :k :v => HiddenKeyed :k))
+      (define-type (Wrap :a) (Wrap :a))
+      (define-class (Inspect :a) (inspect-key (:a -> Boolean)))
+      (declare accept-q ((forall (:q) (HiddenKeyed :q => :q -> Boolean)) -> Boolean))
+      (define (accept-q _) True)
+      (define-instance (Keyed Integer String) (define (get-val _) \"text\"))
+      (define-instance (HiddenKeyed Integer))")
+    (dolist (template '("(declare bad (HiddenKeyed :k => :k -> Boolean)) (define (bad k) ~A)"
+                        "(define (bad-local) (let ((declare f (HiddenKeyed :k => :k -> Boolean)) (f (fn (k) ~A)))
+                                               (f (the Integer 0))))"
+                        "(define-instance (HiddenKeyed :k => Inspect (Wrap :k))
+                           (define (inspect-key (Wrap k)) ~A))"
+                        "(define (bad-rank) (accept-q (fn (k) ~A)))"))
+      (signals tc:tc-error (codegen-test-inspect (format nil template "(> (+ (get-val k) 1) 0)"))))))
+
+(deftest private-rank-results-keep-their-determining-predicate ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-class (Keyed :k :v (:k -> :v)) (get-val (:k -> :v)))
+      (define-class (Keyed :k :v => HiddenKeyed :k))
+      (define-class (UseVal :v) (use-val (:v -> Unit)))
+      (define-class ((Keyed :k :v) (UseVal :v) => Ready :k))
+      (declare consume ((forall (:q) (:q -> Unit)) -> Unit)) (define (consume f) (f Unit))
+      (declare reflect-outer (HiddenKeyed :k => :k -> coalton/types:TypeScheme))
+      (define (reflect-outer _k) (type-of (consume (fn (_q) (use-val (get-val _k))))))")
+    (let* ((qual (tc:parse-qualified-type-info
+                  (parse-form "((Keyed :k :v) (UseVal :v) => Unit)" #'parser:parse-qualified-type)
+                  entry:*global-environment* nil nil))
+           (expected (tc:quantify (tc:type-variables qual) qual)))
+      (codegen-test-compile
+       "(define-instance (Keyed Integer String) (define (get-val _) \"text\"))
+        (define-instance (HiddenKeyed Integer))")
+      (let ((got (codegen-test-eval "(reflect-outer (the Integer 1))")))
+        (is (tc:ty-scheme= expected got) "Lost the link to the caller's dictionary: ~A" got)))
+    (codegen-test-compile
+     "(declare discard (Ready :k => :k -> Unit)) (define (discard k) (use-val (get-val k)))
+      (define-class (RunReady :k) (run-ready (:k -> Unit)))
+      (define-instance (Ready :k => RunReady :k) (define (run-ready k) (use-val (get-val k))))
+      (define-instance (UseVal String) (define (use-val _) Unit))
+      (define-instance (Ready Integer))")
+    (dolist (name '("discard" "run-ready"))
+      (is (equal (codegen-test-eval (format nil "(noinline (~A (the Integer 1)))" name)) (codegen-test-eval "Unit"))))))
+
+(deftest rank-callback-initializers-see-supplied-field-equalities ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-struct Point (px Integer))
+      (define-class (Key :q :p (:q -> :p)))
+      (define-class (GetR :h :r (:h -> :r)) (get-r (:h -> :r)))
+      (define-class ((Key :q :h) (GetR :h Point) => Hide :q))
+      (declare run-cb ((forall (:q :p) ((Hide :q) (Key :q :p) => :q * :p -> Integer)) -> Integer))
+      (define (run-cb _) 5)
+      (define (let-cb) (type-of (run-cb (fn (_q p) (let ((x (.px (get-r p)))) x)))))
+      (declare read-field ((Hide :q) (Key :q :p) => :q * :p -> Integer))
+      (define (read-field _q p) (let ((x (.px (get-r p)))) x))")
+    (is (tc:ty-scheme= (tc:to-scheme tc:*integer-type*) (codegen-test-eval "(let-cb)")))
+    (codegen-test-compile "(define-instance (Key Char Boolean))
+                           (define-instance (GetR Boolean Point) (define (get-r _) (Point 7)))
+                           (define-instance (Hide Char))")
+    (is (= 7 (codegen-test-eval "(noinline (read-field #\\a True))")))))
+
+(deftest scoped-fundeps-do-not-depend-on-occurrence-order ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-struct Point (px Integer)) (define-type (Wrap :a) (Wrap :a))
+      (define-class (Keyed :k :v (:k -> :v)) (get-val (:k -> :v)))
+      (define-class (Sup :k :v (:k -> :v)) (supply (:k -> :v)))
+      (define-instance (Sup Boolean Point) (define (supply _) (Point 1)))")
+    (let* ((qual (tc:parse-qualified-type-info
+                  (parse-form "((Keyed :k :p) (Keyed :k Point) => :k * Point -> Integer)" #'parser:parse-qualified-type)
+                  entry:*global-environment* nil nil))
+           (expected (tc:quantify (tc:type-variables qual) qual))
+           (i 0))
+      (alexandria:map-permutations
+       (lambda (uses)
+         (let ((name (format nil "field~D" (incf i))))
+           (codegen-test-compile (format nil "(declare ~A (:p -> coalton/types:TypeScheme))
+                                 (define (~A _p) (type-of (fn (k x) ~{~A ~} (.px x))))" name name uses))
+           (let ((got (codegen-test-eval (format nil "(~A True)" name))))
+             (is (tc:ty-scheme= expected got) "Order ~S gave ~A" uses got))))
+       '("(if True (get-val k) _p)" "(if True (get-val k) x)" "(the Point (get-val k))")))
+    (dolist (entry '(("late" "(let ((f (fn (k x) (if True (get-val k) x) (if True (get-val k) _p)
+                                      (the Integer (get-val k)) x))) (f True (the Integer 0)))"
+                      "((Keyed Boolean :p) (Keyed Boolean Integer) => Integer)")
+                     ("wrapped" "(let ((f (fn (k x) (if True (get-val k) x) (if True (get-val k) (Wrap _p)) x)))
+                                   (f True (Wrap (Point 1))))"
+                      "((Keyed Boolean (Wrap :p)) (Keyed Boolean (Wrap Point)) => Wrap Point)")
+                     ("sibling" "(fn (x) (if True (get-val True) x) (if True (get-val True) _p)
+                                    (if True (supply True) x) (.px x))"
+                      "((Keyed Boolean :p) (Keyed Boolean Point) => Point -> Integer)")))
+      (destructuring-bind (name body signature) entry
+        (codegen-test-compile (format nil "(declare ~A (:p -> coalton/types:TypeScheme)) (define (~A _p) (type-of ~A))"
+                                      name name body))
+        (let* ((qual (tc:parse-qualified-type-info (parse-form signature #'parser:parse-qualified-type)
+                                                   entry:*global-environment* nil nil))
+               (got (codegen-test-eval (format nil "(~A \"opaque\")" name))))
+          (is (tc:ty-scheme= (tc:quantify (tc:type-variables qual) qual) got) "Reflected ~A as ~A" name got))))))
+
+(deftest protected-result-trials-respect-value-arity ()
+  (with-codegen-test-environment
+    (codegen-test-compile "(define-class (Two :k :a :b (:k -> :a :b)) (use-two (:k * :a * :b -> Unit)))")
+    (let ((given "(use-two Unit _f _f)")
+          (other "(use-two Unit (fn () x) (fn () (values)))"))
+      (dolist (uses (list (list given other) (list other given)))
+        (handler-case
+            (progn (codegen-test-inspect
+                    (format nil "(declare bad (forall ((:r Values)) ((Void -> :r) -> coalton/types:TypeScheme)))
+                                 (define (bad _f) (type-of (fn (x) ~{~A~^ ~})))" uses))
+                   (is nil "Accepted one value and zero values for the same result in ~S" uses))
+          (tc:tc-error (e) (is (string= "Context conflicts with functional dependencies" (source:message e)))))))))
+
+(deftest supplied-fundeps-improve-independent-output-components ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-struct Point (px Integer))
+      (define-class (Keyed :k :v (:k -> :v)) (get-val (:k -> :v)))
+      (declare given-field (Keyed :k (Tuple Integer Point) => :k * :p -> coalton/types:TypeScheme))
+      (define (given-field _k _p) (type-of (fn (x) (if True (get-val _k) (Tuple _p x)) (.px x))))")
+    (let* ((qual (tc:parse-qualified-type-info
+                  (parse-form "(Keyed :k (Tuple :p Point) => Point -> Integer)" #'parser:parse-qualified-type)
+                  entry:*global-environment* nil nil))
+           (want (tc:quantify (tc:type-variables qual) qual)))
+      (codegen-test-compile "(define-instance (Keyed Boolean (Tuple Integer Point))
+                               (define (get-val _) (Tuple 0 (Point 1))))")
+      (let ((got (codegen-test-eval "(given-field True \"p\")")))
+        (is (tc:ty-scheme= want got) "Lost the independent field or specialized the caller: ~A" got)))))
+
+(deftest indexed-accessors-can-wait-without-an-enclosing-dictionary ()
+  (with-codegen-test-environment
+    (codegen-test-compile "(define-type (Tag :a) (declare I (Tag Integer)) (declare O (Tag :a)))
+                           (define-struct Point (px Integer))")
+    (dolist (entry '(("block" "(let ((v (.px p))) v)") ("sequential" "(let* ((v (.px p))) v)")
+                     ("declared" "(let ((declare v Integer) (v (.px p))) v)")
+                     ("loop-init" "(rec again ((v (.px p))) v)") ("loop-body" "(rec again ((v p)) (.px v))")
+                     ("declared-init" "(rec again ((declare v Integer) (v (.px p))) v)")
+                     ("dependent" "(rec again ((v (.px p)) (w v)) w)")))
+      (destructuring-bind (name body) entry
+        (codegen-test-compile (format nil "(declare ~A (Tag :a -> Integer))
+                               (define (~A tag) ((fn (p) (match tag ((I) ~A) ((O) 0))) (Point 5)))" name name body))
+        (is (= 5 (codegen-test-eval (format nil "(~A I)" name))))
+        (is (= 0 (codegen-test-eval (format nil "(noinline (~A O))" name))))))
+    (handler-case
+        (progn (codegen-test-inspect
+                "(declare bad (Tag :a -> Integer))
+                 (define (bad tag) (match tag ((I) (rec again ((f (fn (u) (.px u)))) (f (Point 5)))) ((O) 0)))")
+               (is nil "A parameter introduced by the initializer is not a captured receiver"))
+      (tc:tc-error (e) (is (string= "Ambiguous accessor" (source:message e)))))))
+
 (deftest evidence-free-handler-patterns-do-not-freeze-inputs ()
   (with-codegen-test-environment
     (codegen-test-compile
