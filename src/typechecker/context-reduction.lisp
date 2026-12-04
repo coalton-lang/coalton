@@ -319,7 +319,7 @@ Returns (VALUES deferred-preds retained-preds defaultable-preds)"
           :append (multiple-value-bind (inst-preds foundp)
                       (by-inst env pred)
                     (if foundp
-                        inst-preds
+                        (loop :for p :in inst-preds :collect (inherit-predicate-context pred p))
                         (list pred)))
         :else
           :collect pred))

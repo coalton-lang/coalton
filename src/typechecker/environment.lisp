@@ -270,6 +270,7 @@
    #:update-instance-fundeps                ; FUNCTION
    #:check-instance-fundep-consistency      ; FUNCTION
    #:scoped-fundep-substitutions            ; FUNCTION
+   #:pattern-input-scope                    ; FUNCTION
    #:improve-instance-parameters            ; FUNCTION
    #:solve-fundeps                          ; FUNCTION
    #:synchronize-type-variable-counter      ; FUNCTION
@@ -3242,23 +3243,54 @@ that variable, so this falls back to the full instance list."
                                :second-pred (apply-substitution subs other))))))))
   subs)
 
+(defun enclosing-variable-representatives (subs watermark &optional pattern-scope)
+  (let ((bound (car pattern-scope)) (outer (cdr pattern-scope)))
+    (type-variables
+     (append outer (loop :for s :in subs :for v := (substitution-from s)
+                         :when (and (or (< (tyvar-id v) watermark) (member v outer :test #'ty=))
+                                    (not (and bound (gethash (tyvar-id v) bound))))
+                           :collect (substitution-to s))))))
+
+(defun pattern-input-scope (watermark before after parent)
+  "Snapshot caller representatives before the pattern. Only later body equations can extend them."
+  (when (or (not watermark) (eq before after)) (return-from pattern-input-scope parent))
+  (let ((bound (make-hash-table :test #'eql)))
+    (dolist (s after) (setf (gethash (tyvar-id (substitution-from s)) bound) t))
+    (cons bound (enclosing-variable-representatives before watermark parent))))
+
+(defun unify-scoped-outputs (subs left right untouchables)
+  (let ((blocked nil))
+    (loop :for l :in left :for r :in right
+          :do (multiple-value-bind (next ok) (try-unify subs l r)
+                (if ok (setf subs next) (setf blocked t))))
+    ;; A protected input may remain a constraint, but one assignment must
+    ;; satisfy the entire output vector. Never commit that trial.
+    (when blocked
+      (loop :with trial := subs :for l :in left :for r :in right
+            :do (setf trial (unify-given trial l r untouchables))))
+    subs))
+
 (defun scoped-fundep-substitutions (env preds givens subs watermark
-                                    &key private-parameters fixed-variables scope-watermark protected-inputs possible-fields)
+                                    &key private-parameters fixed-variables scope-watermark protected-inputs possible-fields
+                                      pattern-scope facts-only)
   "Improve fresh variables in PREDS without specializing the enclosing scope.
 A private instance parameter may name a dictionary's hidden field; a reflected type may not.
+FACTS-ONLY compares the wanteds and inherited FDs without using any givens as proof or selecting instances.
 The second value lists frozen operand variables opened only for hypothetical supplier matches."
   (unless preds (return-from scoped-fundep-substitutions nil))
+  (when (and facts-only (not (context-has-fundeps-p env preds)))
+    (return-from scoped-fundep-substitutions nil))
   (let* ((wanted (if subs (apply-substitution subs preds) preds))
          (vars (type-variables wanted)))
     (when (and private-parameters (notany (lambda (v) (>= (tyvar-id v) watermark)) vars))
       (return-from scoped-fundep-substitutions nil))
     (let* ((givens (instantiate-context-superclasses env (apply-substitution subs givens)))
            (available (loop :for given :in givens :append (superclass-closure env given)))
+           (possible-fields (when possible-fields (apply-substitution subs possible-fields)))
            (field-vars (type-variables available))
+           (private-field-vars (set-difference field-vars (type-variables givens) :test #'ty=))
            ;; An older variable may now be represented by a fresh variable or a type containing one.
-           (outer (type-variables
-                   (loop :for s :in subs :when (< (tyvar-id (substitution-from s)) watermark)
-                           :collect (substitution-to s))))
+           (outer (enclosing-variable-representatives subs watermark))
            (local (remove-if (lambda (v)
                                (or (< (tyvar-id v) watermark) (tyvar-rigid-p v)
                                    (member v field-vars :test #'ty=) (member v outer :test #'ty=)
@@ -3267,36 +3299,39 @@ The second value lists frozen operand variables opened only for hypothetical sup
                              vars))
            ;; Protect inputs during solving, not by filtering a completed
            ;; substitution: a local improvement might rely on changing an input.
-           (fixed (set-difference (union-tys vars field-vars) local :test #'ty=))
+           (fixed (set-difference (union-tys vars field-vars (type-variables possible-fields)) local :test #'ty=))
            (freeze (loop :for v :in fixed :unless (tyvar-rigid-p v)
                            :collect (make-substitution
                                      :from v :to (make-skolem :kind (kind-of v) :source-name (tyvar-source-name v)
                                                               :allow-result-p (tyvar-allow-result-p v)))))
            (names (loop :for s :in freeze :collect (make-substitution :from (substitution-to s) :to (substitution-from s))))
-           (equations (when (some #'pattern-given-p givens)
+           (equations (when (and (not facts-only) (some #'pattern-given-p givens))
                         (pattern-given-equations env (apply-substitution freeze givens))))
            ;; An input allocated inside the operand can still coincide with a
            ;; supplier after the arm. It remains rigid for the actual FD solve.
            (matchable
-             (when (and scope-watermark (or protected-inputs (< scope-watermark watermark)))
-               (let ((captured (type-variables
-                                (loop :for s :in subs :when (< (tyvar-id (substitution-from s)) scope-watermark)
-                                        :collect (substitution-to s)))))
+             (when (and (not facts-only) scope-watermark (or protected-inputs (< scope-watermark watermark)))
+               (let ((captured (enclosing-variable-representatives subs scope-watermark pattern-scope)))
                  (loop :for s :in names :for v := (substitution-to s)
                        :when (and (>= (tyvar-id v) scope-watermark)
-                                  (not (member v field-vars :test #'ty=))
+                                  (member v vars :test #'ty=)
+                                  (not (member v private-field-vars :test #'ty=))
                                   (not (member v captured :test #'ty=))
                                   (not (member v fixed-variables :test #'ty=)))
                          :collect s))))
-           (improved (nth-value 1 (solve-fundeps env (apply-substitution freeze wanted) nil
-                                                :available (apply-substitution freeze available)
-                                                :possible-fields (when possible-fields
-                                                                   (apply-substitution freeze (apply-substitution subs possible-fields)))
-                                                :given-equations equations
-                                                :supplier-equations (if matchable
-                                                                        (compose-substitution-lists matchable equations)
-                                                                        equations)
-                                                :untouchables (mapcar #'substitution-to freeze))))
+           (frozen-wanted (apply-substitution freeze wanted))
+           (untouchables (mapcar #'substitution-to freeze))
+           (improved (if facts-only
+                         (context-fundep-substitutions
+                          env frozen-wanted :unify-outputs (lambda (s l r) (unify-scoped-outputs s l r untouchables)))
+                         (nth-value 1 (solve-fundeps env frozen-wanted nil
+                                       :available (apply-substitution freeze available)
+                                       :possible-fields (apply-substitution freeze possible-fields)
+                                       :given-equations equations
+                                       :supplier-equations (if matchable
+                                                               (compose-substitution-lists matchable equations)
+                                                               equations)
+                                       :untouchables untouchables))))
            (visible (unless private-parameters (union-tys vars (type-variables givens))))
            (hidden (unless private-parameters
                      (set-difference field-vars visible :test #'ty=)))
@@ -3341,6 +3376,23 @@ The second value lists frozen operand variables opened only for hypothetical sup
   (apply-substitution (scoped-fundep-substitutions env parameters givens nil watermark :private-parameters t)
                       parameters))
 
+(defun match-supplier (pattern given)
+  ;; A variable shared with the target denotes the same unknown on both
+  ;; sides. Matching each occurrence independently can demand both p=k and p=p.
+  (let* ((flexible (remove-if #'tyvar-rigid-p (type-variables given)))
+         (vars (when flexible (type-variables pattern))))
+    (unless (intersection vars flexible :test #'ty=)
+      (return-from match-supplier (predicate-match pattern given)))
+    (let* ((freeze (loop :for v :in flexible :unless (member v vars :test #'ty=)
+                           :collect (make-substitution :from v :to (make-skolem :kind (kind-of v)
+                                                                                :allow-result-p (tyvar-allow-result-p v)))))
+           (restore (loop :for s :in freeze :collect (make-substitution :from (substitution-to s) :to (substitution-from s))))
+           (match (predicate-mgu pattern (apply-substitution freeze given))))
+      (if restore
+          (loop :for s :in match :collect (make-substitution :from (substitution-from s)
+                                                             :to (apply-substitution restore (substitution-to s))))
+          match))))
+
 (defun possible-suppliers (goal available equations)
   "Return (GIVEN . MATCH) alternatives for a still-undecided GOAL. A match is not evidence."
   (when available
@@ -3348,7 +3400,8 @@ The second value lists frozen operand variables opened only for hypothetical sup
       (loop :for given :in available
             :when (eq (ty-predicate-class pattern) (ty-predicate-class given))
               :append (let ((given (if equations (apply-substitution equations given) given)))
-                        (handler-case (list (cons given (predicate-match pattern given)))
+                        (handler-case (let ((match (match-supplier pattern given)))
+                                        (list (cons (apply-substitution match given) match)))
                           (predicate-unification-error () nil)))))))
 
 (defun shared-fallback-bindings (goal improved trial suppliers equations)
@@ -3385,7 +3438,7 @@ The second value lists frozen operand variables opened only for hypothetical sup
                  ((every #'ty= others (images ty)) ty))))
       (let* ((pattern (local improved))
              (whole-p (every (lambda (entry)
-                               (handler-case (progn (predicate-match pattern (car entry)) t)
+                               (handler-case (progn (predicate-match (apply-substitution (cdr entry) pattern) (car entry)) t)
                                  (predicate-unification-error () nil)))
                              suppliers)))
         (loop :for v :in vars :for ty := (apply-substitution trial v)
@@ -3507,21 +3560,15 @@ without reaching a fixed point within +FUNDEP-MAX-DEPTH+ rounds."
                (when (or fields fallback-trial)
                  (setf (gethash pred origins) (cons (cdr fallback-trial) fields))))))
           (t (setf preds (with-superclasses preds subs given-expansions))))
-        (labels ((check-scoped-outputs (subs left right)
-                   (loop :for l :in left :for r :in right
-                         :do (multiple-value-bind (next ok) (try-unify subs l r)
-                               (if ok (setf subs next)
-                                   ;; Keep the constraint if opening a protected input would suffice.
-                                   ;; Otherwise this is a real FD conflict, even in a reflected operand.
-                                   (unify-given nil (apply-substitution subs l) (apply-substitution subs r) untouchables)))
-                         :finally (return subs)))
-                 (match-outputs (subs left right)
+        (labels ((match-outputs (subs left right)
                    (loop :for l :in left :for r :in right
                          :do (setf subs (try-unify subs l r))
                          :finally (return subs)))
                  (relate (facts subs &optional against)
                    (improve-predicate-fundeps env facts subs :against against :equations given-equations
-                                              :unify-outputs (if untouchables #'check-scoped-outputs #'unify-list)))
+                                              :unify-outputs (if untouchables
+                                                                 (lambda (s l r) (unify-scoped-outputs s l r untouchables))
+                                                                 #'unify-list)))
                  (improve-field (field subs)
                    ;; A saved field is a type fact, not a second instance request.
                    ;; Its table entry cannot override a possible lexical supplier.
