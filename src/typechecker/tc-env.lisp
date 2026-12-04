@@ -127,7 +127,9 @@
 
 (defgeneric predicate-at-use (pred location)
   (:method ((pred tc:ty-predicate) location)
-    (tc:make-ty-predicate :class (tc:ty-predicate-class pred) :types (tc:ty-predicate-types pred) :location location)))
+    (tc:inherit-predicate-context
+     pred (tc:make-ty-predicate :class (tc:ty-predicate-class pred) :types (tc:ty-predicate-types pred)
+                                :superclass-evidence (tc:ty-predicate-superclass-evidence pred) :location location))))
 
 (defun tc-env-lookup-value (env var)
   "Lookup the type of a variable named VAR in ENV."

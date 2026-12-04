@@ -1008,7 +1008,8 @@
       (define-class (Pick :k :v (:k -> :v)))
       (define-class (Pick :k :v => View :k :v (:k -> :v)) (view (:k -> :v)))
       (define-instance (Pick (Wrap :k) :v => View (Wrap :k) :v) (define (view _) (error \"unevaluated\")))")
-    (let ((expected (tc:parse-ty-scheme
+    (let ((basis entry:*global-environment*)
+          (expected (tc:parse-ty-scheme
                      (parse-form "(View (Wrap :x) :r => :x -> Tuple :r :v)" #'parser:parse-qualified-type)
                      entry:*global-environment*)))
       (codegen-test-compile
@@ -1036,9 +1037,12 @@
                                   (Tuple _v (Tuple (f _k) (f True)))))))")))
         (unwind-protect
              (let ((got (codegen-test-eval "(applied (the (Tag (Wrap Integer) Integer) AtWrap) (the Integer 0) \"outer\")"))
-                   (expected (tc:parse-ty-scheme (parse-form "(Tuple :v (Tuple :v String))" #'parser:parse-qualified-type)
-                                                 entry:*global-environment*)))
-               (is (tc:ty-scheme= expected got) "Only the first application can use the supplied dictionary; got ~A" got))
+                   ;; Unlike a callable declaration, a reflected scheme may describe a predicate-only key.
+                   (qual (tc:parse-qualified-type-info
+                          (parse-form "(View (Wrap :k) :r => Tuple :v (Tuple :r String))" #'parser:parse-qualified-type)
+                          basis nil nil)))
+               (is (tc:ty-scheme= (tc:quantify (tc:type-variables qual) qual) got)
+                   "An earlier arm is not evidence at the application site; got ~A" got))
           (delete-file source)
           (delete-file fasl))))
     (is (tc:ty-scheme= (codegen-test-eval "(type-of (fn (x) (view (Wrap x))))")
@@ -1122,21 +1126,165 @@
       (define-class (ReadKey :k :v (:k -> :v)) (read-key (:k -> :v)))
       (define-type (Tag :a) (declare IntTag (Tag Integer)) (declare OtherTag (Tag :a)))")
     (let ((basis entry:*global-environment*)
-          (body "(match _tag ((IntTag) (progn (need-step _a k) (read-key k))) ((OtherTag) (read-key k)))"))
+          (use "(progn (need-step _a k) (read-key k))"))
       (codegen-test-compile
        "(define-instance (Step Integer Integer) (define (need-step _ _) Unit))
         (define-instance (ReadKey Integer String) (define (read-key _) \"unused\"))
         (define-instance (ReadKey Boolean Integer) (define (read-key _) 99))")
+      (dolist (init (list use (format nil "(let ((v ~A)) v)" use)))
+        (let ((body (format nil "(match _tag ((IntTag) ~A) ((OtherTag) (read-key k)))" init)))
+          (codegen-test-compile
+           (format nil "(declare applied (Step :a Integer => Tag :a * :a -> coalton/types:TypeScheme))
+                        (define (applied _tag _a) (type-of ((fn (k) ~A) True)))
+                        (declare unapplied (Step :a Integer => Tag :a * :a -> coalton/types:TypeScheme))
+                        (define (unapplied _tag _a) (type-of (fn (k) ~A)))" body body)))
+        (dolist (case '(("applied" "(Step Integer Boolean => Integer)")
+                        ("unapplied" "((Step Integer :k) (ReadKey :k :v) => :k -> :v)")))
+          (let ((got (codegen-test-eval (format nil "(~A OtherTag (the Integer 1))" (first case))))
+                (expected (tc:parse-ty-scheme (parse-form (second case) #'parser:parse-qualified-type) basis)))
+            (is (tc:ty-scheme= expected got) "Reflected ~A with ~A as ~A, expected ~A" (first case) init got expected)))))))
+
+(deftest local-fundeps-can-determine-an-enclosing-function-input ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-class (Conv :a :b (:a -> :b)))
+      (define-struct Point (px Integer))
+      (define-instance (Conv Integer Point))
+      (declare same-conv (Conv :a :b => :a * :b -> Unit))
+      (define (same-conv _ _) Unit)
+      (define *coordinate* (the Integer 0))")
+    (let ((expected (tc:parse-ty-scheme (parse-form "(Point -> Integer)" #'parser:parse-qualified-type)
+                                        entry:*global-environment*)))
+      (dolist (case '(("implicit" "(let ((v ~A)) v)") ("declared" "(let ((declare v Integer) (v ~A)) v)")
+                      ("initial" "(rec again ((v ~A)) v)") ("dynamic" "(dynamic-bind ((*coordinate* ~A)) *coordinate*)")))
+        (let ((fn (format nil "(fn (p) ~A)" (format nil (second case) "(progn (same-conv (the Integer 1) p) (.px p))"))))
+          (codegen-test-compile (format nil "(declare ~A (Num :n => :n -> Integer))
+                                             (define (~A _n) (~A (Point 5)))" (first case) (first case) fn))
+          (is (= 5 (codegen-test-eval (format nil "(~A (the Integer 0))" (first case)))))
+          (let ((got (codegen-test-eval (format nil "(type-of ~A)" fn))))
+            (is (tc:ty-scheme= expected got) "Reflected ~A initializer as ~A" (first case) got)))))
+    (signals tc:tc-error
+      (codegen-test-inspect
+       "(declare captured (:a -> coalton/types:TypeScheme))
+        (define (captured _p) (type-of (let ((v (progn (same-conv (the Integer 1) _p) (.px _p)))) v)))"))))
+
+(deftest a-local-declaration-supplies-its-own-superclasses ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-class (Visit :a :b))
+      (define-class (Visit Integer Boolean => Ready :v))
+      (define-class (Mark :a))
+      (declare visit (Visit Integer Boolean => Unit -> Unit))
+      (define (visit _) Unit)")
+    (codegen-test-compile
+     "(overlap) (define-instance (Visit Integer :b))
+      (overlap) (define-instance (Visit :a Boolean))")
+    (codegen-test-compile
+     "(declare outer (Mark :a => :a -> Unit))
+      (define (outer _) (let ((declare _local (Ready :v => :v -> Unit)) (_local (fn (_) (visit Unit)))) Unit))
+      (define-instance (Mark Boolean))")
+    (is (equal (codegen-test-eval "(outer True)") (codegen-test-eval "Unit")))
+    (signals tc:ambiguous-instance-error
+      (codegen-test-inspect
+       "(declare missing (Mark :a => :a -> Unit))
+        (define (missing _) (let ((declare _local (:v -> Unit)) (_local (fn (_) (visit Unit)))) Unit))"))))
+
+(deftest late-applications-cannot-use-a-past-arm-as-evidence ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-type (Tag :a) (declare B (Tag Boolean)) (declare O (Tag :a)))
+      (define-class (ReadKey :k :v (:k -> :v)) (read-key (:k -> :v)))
+      (define-class (Touch :a) (act (:a -> Unit)))")
+    (let ((basis entry:*global-environment*)
+          (fn "(fn (k) (match _tag ((B) (read-key k)) ((O) \"other\")))"))
       (codegen-test-compile
-       (format nil "(declare applied (Step :a Integer => Tag :a * :a -> coalton/types:TypeScheme))
-                    (define (applied _tag _a) (type-of ((fn (k) ~A) True)))
-                    (declare unapplied (Step :a Integer => Tag :a * :a -> coalton/types:TypeScheme))
-                    (define (unapplied _tag _a) (type-of (fn (k) ~A)))" body body))
-      (dolist (case '(("applied" "(Step Integer Boolean => Integer)")
-                      ("unapplied" "((Step Integer :k) (ReadKey :k :v) => :k -> :v)")))
-        (let ((got (codegen-test-eval (format nil "(~A OtherTag (the Integer 1))" (first case))))
+       (format nil "(declare late (ReadKey :a String => Tag :a -> coalton/types:TypeScheme))
+                    (define (late _tag) (type-of (~A True)))
+                    (declare within (ReadKey :a String => Tag :a -> coalton/types:TypeScheme))
+                    (define (within _tag) (type-of (match _tag ((B) ((fn (k) (read-key k)) True)) ((O) \"other\"))))" fn))
+      (handler-case
+          (progn (codegen-test-inspect
+                  (format nil "(declare ordinary (ReadKey :a String => Tag :a -> String))
+                               (define (ordinary _tag) (~A True))" fn))
+                 (is nil "Accepted a late application without the required ReadKey dictionary"))
+        (tc:tc-error (c)
+          (is (search "ReadKey Boolean String" (source:message (first (source:notes c)))))))
+      (dolist (order '(("bo" "((B) (act x)) ((O) (act x))") ("ob" "((O) (act x)) ((B) (act x))")))
+        (codegen-test-compile
+         (format nil "(declare ~A (Touch :a => Tag :a -> coalton/types:TypeScheme))
+                      (define (~A _tag) (type-of (let ((f (fn (x) (match _tag ~A)))) (f True))))"
+                 (first order) (first order) (second order))))
+      (codegen-test-compile
+       "(define-instance (ReadKey Boolean Integer) (define (read-key _) (error \"unevaluated\")))
+        (declare late-global (ReadKey :a :r => Tag :a -> coalton/types:TypeScheme))
+        (define (late-global _tag) (type-of ((fn (k) (match _tag ((B) (read-key k)) ((O) 0))) True)))
+        (declare independent (ReadKey :a :r => Tag :a -> coalton/types:TypeScheme))
+        (define (independent _tag)
+          (type-of (fn (y) ((fn (k) (match _tag ((B) (progn (act y) (read-key k))) ((O) 0))) True))))
+        (define-instance (ReadKey Integer String) (define (read-key _) \"unused\"))
+        (define-instance (Touch Integer) (define (act _) Unit))")
+      (dolist (case '(("late" "(ReadKey Boolean String => String)") ("within" "String") ("late-global" "Integer")
+                      ("independent" "(Touch :y => :y -> Integer)")
+                      ("bo" "(Touch Boolean => Unit)") ("ob" "(Touch Boolean => Unit)")))
+        (let ((got (codegen-test-eval (format nil "(~A (the (Tag Integer) O))" (first case))))
               (expected (tc:parse-ty-scheme (parse-form (second case) #'parser:parse-qualified-type) basis)))
           (is (tc:ty-scheme= expected got) "Reflected ~A as ~A, expected ~A" (first case) got expected))))))
+
+(deftest a-local-scheme-instantiates-its-possible-suppliers ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-type (Wrap :k) (Wrap :k)) (define-type (Base :i) Base)
+      (define-type (Tag :i :k :p) (declare P (Tag (Wrap (Tuple :k :p)) :k :p)))
+      (declare attach (Base :i * :k * :p -> Tag :i :k :p))
+      (define (attach _ _ _) (error \"unevaluated\"))
+      (define-class (Pick :k :v (:k -> :v)))
+      (define-class (Pick :k :v => View :k :v (:k -> :v)) (view (:k -> :v)))
+      (define-instance (Pick (Wrap :k) :v => View (Wrap :k) :v) (define (view _) (error \"unevaluated\")))")
+    (let ((basis entry:*global-environment*)
+          (fn "(fn (p x) (match (attach _base _k p) ((P) (view (Wrap (Tuple x p))))))"))
+      (codegen-test-compile "(define-instance (Pick (Wrap :k) String))")
+      (dolist (args '(("typed" "(the Integer 1)" "(View (Wrap (Tuple :k Integer)) :r => Tuple :v (Tuple :r String))")
+                      ("numeric" "1" "((Num :p) (Num :q) (View (Wrap (Tuple :k :p)) :r) => Tuple :v (Tuple :r String))")))
+        (destructuring-bind (label arg signature) args
+          (let* ((qual (tc:parse-qualified-type-info (parse-form signature #'parser:parse-qualified-type) basis nil nil))
+                 (expected (tc:quantify (tc:type-variables qual) qual)))
+            (dolist (case `(("inline" ,(format nil "(let ((a (~A ~A _k)) (b (~A ~A True))) (Tuple a b))" fn arg fn arg))
+                            ("local" ,(format nil "(let ((f ~A)) (Tuple (f ~A _k) (f ~A True)))" fn arg arg))))
+              (let ((name (format nil "~A-~A" (first case) label)))
+                (codegen-test-compile
+                 (format nil "(declare ~A (Pick :i :v => Base :i * :k * :v -> coalton/types:TypeScheme))
+                              (define (~A _base _k _v) (type-of (Tuple _v ~A)))" name name (second case)))
+                (let ((got (codegen-test-eval (format nil "(~A (the (Base (Wrap Boolean)) Base) (the Integer 1) \"s\")" name))))
+                  (is (tc:ty-scheme= expected got) "Reflected ~A as ~A, expected ~A" name got expected))))))))))
+
+(deftest reflected-inputs-survive-superclass-and-existential-reduction ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-class (Field :a :h (:a -> :h)))
+      (define-class (Field :a :h => Step :a :k (:a -> :k)) (step (:a * :k -> Unit)))
+      (define-class (Via :h :a :k) (via (:h * :a * :k -> Unit)))
+      (define-instance (Step :a :k => Via :h :a :k) (define (via _ a k) (step a k)))
+      (define-class (ReadKey :k :v (:k -> :v)) (read-key (:k -> :v)))
+      (define-type (Tag :a) (declare I (Tag Integer)) (declare O (Tag :a)))
+      (define-type (Box :a) (declare Pack (:h -> Box Integer)) (declare Other (Box :a)))")
+    (let ((expected (tc:parse-ty-scheme (parse-form "(Step Integer Boolean => Integer)" #'parser:parse-qualified-type)
+                                        entry:*global-environment*)))
+      (codegen-test-compile
+       "(define-instance (Field Integer Integer))
+        (define-instance (Step Integer Integer) (define (step _ _) Unit))
+        (define-instance (ReadKey Integer String) (define (read-key _) \"s\"))
+        (define-instance (ReadKey Boolean Integer) (define (read-key _) 99))
+        (declare by-field (Tag :a * :a -> coalton/types:TypeScheme))
+        (define (by-field _tag _a)
+          (type-of (let ((f (fn (k) (let ((declare u Unit) (u (match _tag ((I) (step _a k)) ((O) Unit))))
+                                      (progn u (read-key k)))))) (f True))))
+        (declare by-instance (Box :a * :a -> coalton/types:TypeScheme))
+        (define (by-instance _box _a)
+          (type-of (let ((f (fn (k) (match _box ((Pack h) (progn (via h _a k) (read-key k)))
+                                                ((Other) (read-key k)))))) (f True))))")
+      (dolist (call '("(by-field O (the Integer 0))" "(by-instance Other (the Integer 0))"))
+        (let ((got (codegen-test-eval call)))
+          (is (tc:ty-scheme= expected got) "Reflected ~A as ~A, expected ~A" call got expected))))))
 
 (deftest reflected-accessors-use-the-common-output-constructor ()
   (with-codegen-test-environment

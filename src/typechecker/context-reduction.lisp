@@ -116,13 +116,18 @@ Returns (PREDS FOUNDP INSTANCE)"
                      (simp-loop (append (list (first ps)) rs) (rest ps))))))
     (simp-loop nil preds)))
 
-(defun reduce-context (env preds subs)
+(defun reduce-context (env preds subs &key (preserve-context t))
   (when (endp preds)
     (return-from reduce-context nil))
-  (let ((preds (apply-substitution subs preds)))
+  (let* ((preds (apply-substitution subs preds))
+         (scoped (and preserve-context (some #'predicate-context preds))))
     (simplify-context
      (lambda (preds pred)
-       (super-entail env preds pred))
+       ;; Equal heads from different arms can still carry different guards
+       ;; against instance improvement. Coalesce them only in the public scheme.
+       (let ((context (when scoped (predicate-context pred))))
+         (super-entail env (if scoped (remove-if-not (lambda (p) (equalp context (predicate-context p))) preds) preds)
+                       pred)))
      (loop :for pred :in preds
           :unless (entail env nil pred)
             :collect pred))))

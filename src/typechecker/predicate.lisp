@@ -16,6 +16,8 @@
    #:ty-predicate-superclass-evidence   ; ACCESSOR
    #:ty-predicate-p                     ; FUNCTION
    #:ty-predicate-list                  ; TYPE
+   #:predicate-context                  ; FUNCTION
+   #:inherit-predicate-context          ; FUNCTION
    #:pattern-given                      ; STRUCT
    #:make-pattern-given                 ; CONSTRUCTOR
    #:pattern-given-p                    ; FUNCTION
@@ -59,6 +61,14 @@
 
 (defstruct (pattern-given (:include ty-predicate))
   "A supplied dictionary in the local types of a successful pattern edge.")
+
+(defgeneric predicate-context (pred)
+  (:documentation "Transient inference context of a wanted occurrence, or NIL for an ordinary predicate.")
+  (:method ((pred ty-predicate)) nil))
+
+(defgeneric inherit-predicate-context (from to)
+  (:documentation "Retain the inference context of FROM when rebuilding or reducing it to TO.")
+  (:method ((from ty-predicate) (to ty-predicate)) to))
 
 (defmethod make-load-form ((self ty-predicate) &optional env)
   (make-load-form-saving-slots self :environment env))

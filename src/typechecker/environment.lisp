@@ -2682,9 +2682,10 @@ Improvement, entailment and dictionary selection must all see the same fields."
                                               (context-superclasses class pred)))))
                      (cond
                        ((or hidden (some #'ty-predicate-superclass-evidence fields))
-                        (funcall (if (pattern-given-p pred) #'make-pattern-given #'make-ty-predicate)
-                                 :class (ty-predicate-class pred) :types (ty-predicate-types pred)
-                                 :location (source:location pred) :superclass-evidence fields))
+                        (inherit-predicate-context
+                         pred (funcall (if (pattern-given-p pred) #'make-pattern-given #'make-ty-predicate)
+                                       :class (ty-predicate-class pred) :types (ty-predicate-types pred)
+                                       :location (source:location pred) :superclass-evidence fields)))
                        ;; Cache only a no-op. Two dictionary paths can open different
                        ;; hidden witnesses even when their heads are identical.
                        (t (setf (gethash key plain) t) pred)))))))
@@ -3242,7 +3243,7 @@ that variable, so this falls back to the full instance list."
   subs)
 
 (defun scoped-fundep-substitutions (env preds givens subs watermark
-                                    &key private-parameters fixed-variables scope-watermark protected-inputs)
+                                    &key private-parameters fixed-variables scope-watermark protected-inputs possible-fields)
   "Improve fresh variables in PREDS without specializing the enclosing scope.
 A private instance parameter may name a dictionary's hidden field; a reflected type may not.
 The second value lists frozen operand variables opened only for hypothetical supplier matches."
@@ -3289,6 +3290,8 @@ The second value lists frozen operand variables opened only for hypothetical sup
                          :collect s))))
            (improved (nth-value 1 (solve-fundeps env (apply-substitution freeze wanted) nil
                                                 :available (apply-substitution freeze available)
+                                                :possible-fields (when possible-fields
+                                                                   (apply-substitution freeze (apply-substitution subs possible-fields)))
                                                 :given-equations equations
                                                 :supplier-equations (if matchable
                                                                         (compose-substitution-lists matchable equations)
@@ -3389,12 +3392,12 @@ The second value lists frozen operand variables opened only for hypothetical sup
               :for common := (unless (ty= v ty) (if whole-p ty (shared ty (images v))))
               :when common :collect (make-substitution :from v :to common))))))
 
-(defun common-fallback-improvement (env goal suppliers available equations supplier-equations untouchables history)
+(defun common-fallback-improvement (env goal suppliers available possible-fields equations supplier-equations untouchables history)
   "Try the static alternative in isolation. Keep only a refinement of GOAL valid for every possible supplier."
   (let* ((hook *instance-selection-hook*) (selections nil)
          (*instance-selection-hook* (and hook (lambda (p inst) (push (cons p inst) selections))))
          (trial (handler-case
-                    (nth-value 1 (solve-fundeps env (list goal) nil :available available
+                    (nth-value 1 (solve-fundeps env (list goal) nil :available available :possible-fields possible-fields
                                                :given-equations equations :supplier-equations supplier-equations
                                                :untouchables untouchables
                                                :fallback-trial (cons goal history)))
@@ -3407,7 +3410,7 @@ The second value lists frozen operand variables opened only for hypothetical sup
           (dolist (selection (nreverse selections)) (funcall hook (car selection) (cdr selection))))
         common))))
 
-(defun solve-fundeps (env preds subs &key given-expansions available given-equations
+(defun solve-fundeps (env preds subs &key given-expansions available possible-fields given-equations
                                        (supplier-equations given-equations) untouchables fallback-trial)
   "First, this function creates and applies substitutions to preds based
 on functional dependencies that constrain them with respect to one
@@ -3419,6 +3422,7 @@ GIVEN-EXPANSIONS, if supplied, fixes the identities of the hidden
 variables in dictionaries already in scope. AVAILABLE contains supplied
 dictionary fields with fixed variables: their FDs can improve a wanted
 output, including one introduced by reducing an instance prerequisite.
+POSSIBLE-FIELDS only constrain hypothetical fallback comparisons; they are not FD facts or proof of a goal.
 GIVEN-EQUATIONS compare arguments under pattern evidence, not instance heads.
 SUPPLIER-EQUATIONS may additionally open protected variables for hypothetical matches only.
 UNTOUCHABLES are temporary skolems whose possible equality remains a constraint.
@@ -3431,7 +3435,8 @@ without reaching a fixed point within +FUNDEP-MAX-DEPTH+ rounds."
            (type substitution-list subs)
            (values ty-predicate-list substitution-list &optional))
 
-  (let ((input-preds preds)
+  (let ((candidates (append possible-fields available))
+        (input-preds preds)
         (input-subs subs)
         (class-cache (make-hash-table :test #'eq))
         (instance-index-cache (make-hash-table :test #'eq)))
@@ -3485,7 +3490,7 @@ without reaching a fixed point within +FUNDEP-MAX-DEPTH+ rounds."
 
       ;; If no predicates have fundeps or instance-head improvements,
       ;; then exit early.
-      (unless (or (context-has-fundeps-p env preds) (context-has-fundeps-p env available)
+      (unless (or (context-has-fundeps-p env preds) (context-has-fundeps-p env candidates)
                   (instance-improvementp preds))
         (return-from solve-fundeps (values preds subs)))
 
@@ -3496,7 +3501,7 @@ without reaching a fixed point within +FUNDEP-MAX-DEPTH+ rounds."
       ;; fields to compare at the next round of improvement.
       (let ((origins (make-hash-table :test #'eq)))
         (cond
-          (available
+          (candidates
            (dolist (pred preds)
              (let ((fields (rest (with-superclasses (list pred) subs given-expansions))))
                (when (or fields fallback-trial)
@@ -3523,7 +3528,7 @@ without reaching a fixed point within +FUNDEP-MAX-DEPTH+ rounds."
                    (let ((goal (apply-substitution subs field)))
                      (when (some (lambda (p) (given-predicate= goal p given-equations)) available)
                        (return-from improve-field subs))
-                     (let ((suppliers (possible-suppliers goal available supplier-equations)))
+                     (let ((suppliers (possible-suppliers goal candidates supplier-equations)))
                        (unless suppliers (return-from improve-field (generate-fundep-subs% env goal subs)))
                        (let* ((trial (generate-fundep-subs% env goal nil))
                               (common (and trial (shared-fallback-bindings goal (apply-substitution trial goal)
@@ -3579,12 +3584,12 @@ without reaching a fixed point within +FUNDEP-MAX-DEPTH+ rounds."
                          :for fields := (cdr origin)
                          ;; Don't enter a fallback subtree while a sibling can still make
                          ;; the supplied dictionary applicable. Its prerequisites need not hold.
-                         :for suppliers := (when (and available (not supplied)
+                         :for suppliers := (when (and candidates (not supplied)
                                                       (not (and fallback-trial (eq history (cdr fallback-trial))
                                                                 (eq class-name (ty-predicate-class (car fallback-trial)))))
                                                       (or (not (eq supplier-equations given-equations))
                                                           (some (complement #'tyvar-rigid-p) (type-variables applied-pred))))
-                                             (possible-suppliers applied-pred available supplier-equations))
+                                             (possible-suppliers applied-pred candidates supplier-equations))
                          :for index := (instance-index-for class-name)
                          :for instance-candidates := (indexed-instance-candidates-for-match
                                                       index
@@ -3659,9 +3664,9 @@ without reaching a fixed point within +FUNDEP-MAX-DEPTH+ rounds."
                        (destructuring-bind (original suppliers history) entry
                          (let ((goal (apply-substitution new-subs original)))
                            (unless (eq goal original)
-                             (setf suppliers (possible-suppliers goal available supplier-equations)))
+                             (setf suppliers (possible-suppliers goal candidates supplier-equations)))
                            (when suppliers
-                             (let ((common (common-fallback-improvement env goal suppliers available given-equations
+                             (let ((common (common-fallback-improvement env goal suppliers available possible-fields given-equations
                                                                         supplier-equations untouchables history)))
                                (when common (setf new-subs (compose-substitution-lists common new-subs)))))))))
                    (cond
