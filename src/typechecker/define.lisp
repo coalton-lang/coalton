@@ -772,10 +772,9 @@ unary function types are split into (Arrow :r) and :a."
 
 (defun maybe-update-local-function-type (env node type)
   "Refine a locally-bound function's type when keyword extension discovers new
-keywords at a call site.  Only updates schemes that still contain free type
-variables (i.e., unresolved placeholders from let-bound lambdas).  Monomorphic
-schemes and already-quantified schemes are left alone -- their types are fully
-determined and must not be widened."
+keywords at a call site. Update only unqualified placeholders: a use of a
+polymorphic local may contain captured variables, but its instantiation must
+not replace the scheme shared by other calls."
   (declare (type tc-env env)
            (type parser:node node)
            (type tc:function-ty type)
@@ -784,6 +783,8 @@ determined and must not be widened."
     (let* ((name (parser:node-variable-name node))
            (scheme (gethash name (tc-env-ty-table env))))
       (when (and scheme
+                 (null (tc:ty-scheme-kinds scheme))
+                 (null (tc:qualified-ty-predicates (tc:ty-scheme-type scheme)))
                  (tc:type-variables scheme))
         (tc-env-replace-type env name (tc:to-scheme type)))))
   nil)
@@ -1341,31 +1342,35 @@ the operator of the expression, used in error messages."
             (component-inputs inputs (first links) (input-link-components links)))
           inputs))))
 
-(defun improve-scoped-predicates (preds givens subs watermark env)
+(defun improve-scoped-predicates (preds givens subs watermark env &optional (alias-watermark watermark))
   (let* ((groups (scoped-predicate-groups preds))
          (public-fds-p (and (rest preds) (or (rest groups) (caar groups))))
+         (defer-p (and givens (or (rest groups) (> alias-watermark watermark))))
          (initial subs) (inputs nil))
-    (loop :repeat tc:+fundep-max-depth+ :for before := subs
-          :do
-             ;; FD consistency is a property of the public wanteds, not of which
-             ;; dictionaries might prove them. Do not select instances in this pass.
-             (when public-fds-p
-               (let ((common (tc:scoped-fundep-substitutions env preds givens subs watermark :facts-only t)))
-                 (when common (setf subs (tc:compose-substitution-lists common subs)))))
-             (dolist (group groups)
-               (let* ((arm (car group))
-                      (protected (live-reflected-inputs arm subs)))
-                 (multiple-value-bind (new captured)
-                     (tc:scoped-fundep-substitutions env (cdr group) givens subs watermark
-                                                     :protected-inputs protected
-                                                     :possible-fields (when protected (reflected-arm-suppliers arm))
-                                                     :pattern-scope *reflected-pattern-scope*
-                                                     :scope-watermark *reflecting-type-p*)
-                   (setf inputs (tc:union-tys inputs (if arm protected captured)))
-                   (when new (setf subs (tc:compose-substitution-lists new subs))))))
-          :when (or (not public-fds-p) (eq before subs))
-            :return (values subs (not (eq initial subs)) inputs)
-          :finally (error 'tc:fundep-nontermination :preds preds))))
+    (flet ((improve (group cutoff defer collect-inputs)
+             (let* ((arm (car group)) (protected (live-reflected-inputs arm subs)))
+               (multiple-value-bind (new captured)
+                   (tc:scoped-fundep-substitutions env (cdr group) givens subs cutoff :defer-aliases defer
+                                                   :protected-inputs protected
+                                                   :possible-fields (when protected (reflected-arm-suppliers arm))
+                                                   :pattern-scope *reflected-pattern-scope* :scope-watermark *reflecting-type-p*)
+                 (when collect-inputs (setf inputs (tc:union-tys inputs (if arm protected captured))))
+                 (when new (setf subs (tc:compose-substitution-lists new subs)))))))
+      (loop :repeat tc:+fundep-max-depth+ :for before := subs :for pending := nil
+            :do
+               ;; Compare public requirements without borrowing an arm's proof.
+               (when public-fds-p
+                 (let ((common (tc:scoped-fundep-substitutions env preds givens subs watermark :facts-only t)))
+                   (when common (setf subs (tc:compose-substitution-lists common subs)))))
+               (dolist (group groups)
+                 (improve group watermark (when defer-p (lambda () (pushnew group pending))) t))
+               (when (eq before subs)
+                 (dolist (group (nreverse pending))
+                   (improve group alias-watermark nil nil)
+                   (unless (eq before subs) (return))))
+            :when (or (not (or public-fds-p defer-p)) (eq before subs))
+              :return (values subs (not (eq initial subs)) inputs)
+            :finally (error 'tc:fundep-nontermination :preds preds)))))
 
 (defun solve-reflected-constraints (predicates accessors subs watermark env)
   "Alternate FD improvement and field resolution: either can expose the next determinant or receiver."
@@ -1456,7 +1461,9 @@ the operator of the expression, used in error messages."
     (t
      ;; A let does not open an indexed branch. Its older flexible inputs
      ;; can improve, but private choices must still stay inside the initializer.
-     (setf subs (improve-scoped-predicates preds givens subs (or *improvement-watermark* 0) env))
+     (let ((cutoff (or *improvement-watermark* 0)))
+       (setf subs (improve-scoped-predicates preds givens subs cutoff env
+                                            (if *reflecting-type-p* (max cutoff watermark) cutoff))))
      (discharge-scoped-predicates
       preds givens
       (branch-result-environment-variables (tc:type-variables (tc:apply-substitution subs outward)) subs)
@@ -1466,10 +1473,11 @@ the operator of the expression, used in error messages."
   (when (or givens *reflecting-type-p*) tc:*next-variable-id*))
 
 (defun improve-declared-givens (preds subs watermark env)
+  (unless preds (return-from improve-declared-givens subs))
   (unless watermark (return-from improve-declared-givens (nth-value 1 (tc:solve-fundeps env preds subs))))
-  ;; Opened fields belong to the supplied dictionaries. Align them with
-  ;; public types using the givens, not a candidate instance.
-  (let ((new (tc:scoped-fundep-substitutions env preds nil subs watermark :facts-only ':given)))
+  ;; A new field may have a public name in an enclosing dictionary.
+  (let ((new (tc:scoped-fundep-substitutions env (append preds *enclosing-predicates*) nil subs watermark
+                                             :facts-only ':given)))
     (if new (tc:compose-substitution-lists new subs) subs)))
 
 (defun local-accessor-fixed-variables (accessors fixed subs defer-p)
@@ -2318,16 +2326,7 @@ produces runtime dictionary applications."
           (multiple-value-bind (remaining-accessors acc-subs)
               (solve-accessors accessors (tc-env-env env))
             (setf subs (tc:compose-substitution-lists acc-subs subs))
-            (setf accessors (tc:apply-substitution subs remaining-accessors))
-            (let ((skolem-accessor
-                    (find-if (lambda (acc)
-                               (intersection (tc:type-variables (accessor-from acc))
-                                             rank-locals
-                                             :test #'tc:ty=))
-                             accessors)))
-              (when skolem-accessor
-                (tc-error "Ambiguous accessor"
-                          (tc-note skolem-accessor "accessor is ambiguous")))))
+            (setf accessors (tc:apply-substitution subs remaining-accessors)))
 
           (setf given-preds (tc:apply-substitution subs given-preds))
           (setf subs (improve-declared-givens given-preds subs watermark (tc-env-env env)))
@@ -2367,7 +2366,26 @@ produces runtime dictionary applications."
                                :test #'tc:ty=)))
                   :finally (util:coalton-bug "Fundep chain failed to converge"))
 
-            ;; The rank binders and its dictionary-only witnesses are local.
+            (setf wanted-preds
+                  (remove-if (lambda (p)
+                               (tc:entail (tc-env-env env) (tc:apply-substitution subs givens) p))
+                             (tc:apply-substitution subs wanted-preds)))
+            (multiple-value-setq (wanted-preds subs)
+              (default-local-builder-context (tc-env-env env) (append env-tvars rank-locals) wanted-preds subs
+                                             proof-watermark (list skolem-body-ty given-preds accessors) givens))
+
+            ;; Late improvement can settle a receiver. Neither endpoint of
+            ;; a still-deferred lookup may name a variable owned by this rank.
+            (when accessors
+              (multiple-value-bind (remaining field-subs)
+                  (solve-accessors (tc:apply-substitution subs accessors) (tc-env-env env))
+                (setf subs (tc:compose-substitution-lists field-subs subs)
+                      accessors remaining))
+              (let ((local (find-if (lambda (a) (intersection (tc:type-variables a) rank-locals :test #'tc:ty=))
+                                    accessors)))
+                (when local (tc-error "Ambiguous accessor" (tc-note local "accessor is ambiguous")))))
+
+            ;; Also check any outer binding specialized by the last field lookup.
             (dolist (s subs)
               (when (< (tc:tyvar-id (tc:substitution-from s)) watermark)
                 (let ((target (tc:apply-substitution subs (tc:substitution-to s))))
@@ -2386,13 +2404,6 @@ produces runtime dictionary applications."
                                  (type-object-string
                                   (tc:apply-substitution subs expected-forall-ty)))))
 
-            (setf wanted-preds
-                  (remove-if (lambda (p)
-                               (tc:entail (tc-env-env env) (tc:apply-substitution subs givens) p))
-                             (tc:apply-substitution subs wanted-preds)))
-            (multiple-value-setq (wanted-preds subs)
-              (default-local-builder-context (tc-env-env env) (append env-tvars rank-locals) wanted-preds subs
-                                             proof-watermark (list skolem-body-ty given-preds accessors) givens))
             (setf wanted-preds
                   (remove-if (lambda (p)
                                (tc:entail (tc-env-env env)
@@ -2863,14 +2874,7 @@ HIDDEN local type variables, returning the values of INFER-EXPRESSION-TYPE."
 
 (defun branch-index-renamings (input-types base-subs pattern-subs)
   "Name residual index variables in the vocabulary of the enclosing scope."
-  (let ((outer (tc:type-variables (tc:apply-substitution base-subs input-types)))
-        (renamings nil))
-    (dolist (var outer renamings)
-      (let ((rep (tc:apply-substitution pattern-subs var)))
-        (when (and (tc:tyvar-p rep)
-                   (not (find rep outer :test #'tc:ty=))
-                   (not (find rep renamings :key #'tc:substitution-from :test #'tc:ty=)))
-          (push (tc:make-substitution :from rep :to var) renamings))))))
+  (tc:representative-renamings (tc:type-variables (tc:apply-substitution base-subs input-types)) pattern-subs))
 
 (defun branch-body-equations (pattern-subs body-subs watermark)
   "Return the equations required by the body, not the equalities given by the pattern.
@@ -6271,11 +6275,13 @@ as a recursive function rather than a recursive value."
          (before-fields tc:*next-variable-id*)
          (fresh-preds (tc:instantiate-context-superclasses
                        (tc-env-env env) (tc:qualified-ty-predicates fresh-qual-type)))
-         (field-scope (when (some #'tc:ty-predicate-superclass-evidence fresh-preds) before-fields))
+         (field-scope (when (or (typep binding 'parser:instance-method-definition)
+                                (some #'tc:ty-predicate-superclass-evidence fresh-preds))
+                        before-fields))
          (subs (if field-scope (improve-declared-givens fresh-preds subs field-scope (tc-env-env env)) subs))
          (fresh-preds (tc:apply-substitution subs fresh-preds))
          (givens (append fresh-preds *enclosing-predicates*))
-         (watermark (when (or (typep binding 'parser:node-let-binding)
+         (watermark (when (or (typep binding '(or parser:node-let-binding parser:instance-method-definition))
                               (some #'tc:ty-predicate-superclass-evidence givens))
                       (local-predicate-watermark givens)))
          (binding-qual-type (tc:qualify fresh-preds fresh-type))

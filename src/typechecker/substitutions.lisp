@@ -14,6 +14,7 @@
    #:substitution-list                  ; TYPE
    #:merge-substitution-lists           ; FUNCTION
    #:compose-substitution-lists         ; FUNCTION
+   #:representative-renamings           ; FUNCTION
    #:apply-substitution                 ; FUNCTION
    #:rebuild-if-changed                 ; MACRO
    ))
@@ -107,6 +108,16 @@ Substitution returns its argument when nothing in it changes."
         (make-substitution :from (substitution-from s) :to to)))
     s2)
    s1))
+
+(defun representative-renamings (variables subs)
+  "Name new variable representatives in SUBS after their original VARIABLES, in priority order."
+  (let ((names nil))
+    (dolist (v variables names)
+      (let ((rep (apply-substitution subs v)))
+        (when (and (tyvar-p rep)
+                   (not (member rep variables :test #'ty=))
+                   (not (find rep names :key #'substitution-from :test #'ty=)))
+          (push (make-substitution :from rep :to v) names))))))
 
 (defgeneric apply-substitution (subst-list type)
   (:documentation "Apply the substitutions defined in SUBST-LIST on TYPE.")

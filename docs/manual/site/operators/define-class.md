@@ -33,6 +33,7 @@ weight: 80
 - **Methods**: Each `(⟨method-name⟩ ⟨docstring⟩? ⟨qualified-type⟩)` declares a generic function in the current package whose full type adds `(⟨class-name⟩ ⟨type-var⟩+)` to the front of `⟨qualified-type⟩`'s constraint context.
   - Every class type parameter must be reachable from each method's type. A chain of functional dependencies can use both the class's own dependencies and those of its superclasses.
   - Method types may introduce additional type variables, additional constraints, keyword parameters ([`&key`](/manual/operators/keyword-tail/)), and explicit [`forall`](/manual/operators/forall/) binders.
+  - If a method mentions a type variable from the superclasses that is absent from the class head, its full type includes the superclass constraints that connect that variable to the method. For example, a `Child :x` method returning `:y` from superclass `A :x :y` requires both `Child :x` and `A :x :y`. The caller cannot choose an unrelated `:y`. Methods that do not mention such variables need no extra dictionary arguments.
   - Explicit `forall` binders in a method declaration are scoped into the corresponding method definition inside [`define-instance`](/manual/operators/define-instance/).
 - **Marker classes**: A class with zero methods is permitted and acts as a type-level predicate that must still be instantiated with `define-instance`.
 
@@ -59,5 +60,6 @@ weight: 80
 ## Other notes
 
 - Coalton compiles type classes using dictionary passing: each class compiles to a struct/class holding its superclass dictionaries and method functions, and constrained functions receive the required dictionaries as hidden arguments.
+- Recompile the class, its instances and its callers together when a method's dictionary argument list changes, including when a superclass constraint becomes part of the method's full type.
 - See [`define-instance`](/manual/operators/define-instance/), [`derive`](/manual/operators/derive/), and [`overlap`](/manual/operators/overlap/).
 

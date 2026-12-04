@@ -56,6 +56,10 @@ the Unicode alias `∀` for `forall`.
   type are flattened into one binder list and cannot repeat a binder name.
 - An explicitly quantified type may also refer to enclosing scoped variables.
   Any other type variable must appear in its binder list.
+- A polymorphic callback can use dictionaries supplied by an enclosing function
+  together with its own constraints. A field lookup in the callback can wait
+  for the enclosing expression to determine the struct only if neither the
+  receiver nor the field result depends on a type local to the callback.
 
 ## Kinds
 
