@@ -47,7 +47,7 @@
 
 \title{The type system of Coalton}
 \author{}
-\date{Source revision \texttt{f9a7f831d689}, based on \texttt{fd01c1db}}
+\date{Source revision \texttt{9ed66d4b9922}, based on \texttt{fd01c1db}}
 \begin{document}
 \maketitle
 
@@ -809,6 +809,9 @@ given expansions when supplied). \src{solve-fundeps} iterates:
       inference substitution. Variables fixed before the reflected
       operand, their current representatives, and dictionary witnesses
       remain fixed even in these matches.
+      Outside the arm, its saved heads participate only in hypothetical
+      comparisons for inputs that are still unknown. Only dictionaries
+      available at the current site contribute evidence or FD equations.
       For goals with neither a possible supplier nor an unblocked instance
       match, first try instance-head improvement.
       Even without an FD, a unique unmarked \emph{unifying} instance can
@@ -1191,8 +1194,12 @@ quantification (Section~\ref{sec:patterns}). A local declaration checks
 generality against the outer obligations, not the declaration's own
 just-checked obligations. A dynamic initializer uses the same fixed types.
 Before defaulting a local initializer, improve its wanteds with the
-lexical dictionaries. Private choices can enter its typed computation
-only for proved uses that do not determine its outward interface.
+lexical dictionaries, including its own declared context. The start of
+an indexed arm or a reflected operand bounds which variables may improve;
+an intervening local binding is not such a boundary. Thus an FD may
+determine an enclosing flexible receiver before checking its accessor.
+The initializer's own boundary still limits private choices to proved
+uses that do not determine its outward interface.
 If collection defaulting exposes another FD, solve it in the same scope.
 Let $L$ be variables/origins of the inferred types outside $F$. Under the
 relevant substitutions enlarge $L$ by FD closure minus $F$, then $F$ by
@@ -1747,14 +1754,18 @@ therefore agree about repeated occurrences, including beneath constructors.
 The public parameter does not itself prove the wanted predicate.
 Materializing superclass fields does not
 give an ordinary dictionary the authority of a pattern proof.
-If improvement encounters an operand-local variable from outside an
-indexed arm, its unresolved predicates retain that arm's dictionaries.
-Revisit such occurrences together when substitutions or field selection
-provide more information. A captured function input remains fixed
-during that retry, but a later application may have supplied its type.
-Local schemes instantiate the captured input types along with the
-predicate, so two uses can resolve differently. The recorded arm is
-compiler information, not evidence in the resulting scheme.
+If an unresolved predicate mentions a function input from outside an
+indexed arm, record that input and the possible supplier heads. Local
+instantiation substitutes into both the predicate and its recorded types.
+After the arm, a saved head may prevent choosing a fallback for an
+unknown key; it cannot prove the predicate or determine its output.
+Once the input is concrete, use the evidence or instance available at
+the application site. Keep distinct occurrences while their guards
+differ, then coalesce redundant requirements in the final scheme. In
+particular, changing arm order cannot make a missing dictionary appear.
+A monomorphic local value forwards these uses to reflection rather than
+defaulting a guarded argument merely because its type occurs only in a
+predicate. This does not generalize the value or choose a numeric type.
 Improvement alternates with field resolution before each indexed arm
 projects its result. With retained obligations, first propagate the result
 components for which the arms have just one common spelling. An obligation
