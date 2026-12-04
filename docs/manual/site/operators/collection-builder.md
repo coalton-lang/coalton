@@ -37,7 +37,8 @@ weight: 145
   - `:with ⟨var-or-_⟩ = ⟨expr⟩` binds `⟨var-or-_⟩` to `⟨expr⟩` for the remaining clauses and `⟨head-expr⟩`.
   - `:when ⟨boolean-expr⟩` filters iterations: subsequent clauses and `⟨head-expr⟩` run only when `⟨boolean-expr⟩` evaluates to `True`.
 - **Type defaulting**: If the surrounding context does not determine a specific collection type `:c`, Coalton defaults `:c` to `(Seq :e)` while still inferring the element type `:e` normally. Empty builders `[]` whose element type is also unconstrained often need [`the`](/manual/operators/the/) (e.g., `(the (Vector Integer) [])`).
-- A local `let` initializer can use this default to resolve a field of an element, just as an inline expression can. A collection type fixed by the caller or by an explicit signature is not defaulted.
+- A default can reveal the type of a field without defaulting every literal in the expression. For example, when a fold over a literal determines that `row.items` is a `List Boolean`, the literal in `(if b (.items row) [True])` also builds a list, not a `Seq`. This applies in a local `let` and in a polymorphic callback.
+- A collection type fixed by the caller, directly or through a functional dependency, is not defaulted. A local field lookup can wait for the caller to determine that type.
 
 ## Examples
 

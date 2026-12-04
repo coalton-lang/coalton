@@ -29,6 +29,7 @@
    #:reduce-context                     ; FUNCTION
    #:split-context                      ; FUNCTION
    #:default-preds                      ; FUNCTION
+   #:builder-context-p                  ; FUNCTION
    #:builder-representation-defaults    ; FUNCTION
    #:default-builder-context            ; FUNCTION
    #:default-subs                       ; FUNCTION
@@ -222,6 +223,10 @@ Returns (VALUES deferred-preds retained-preds defaultable-preds)"
                   seq-type
                   (apply-type-argument-list tuple-type (list (second types) (third types)))))))))))))
 
+(defun builder-context-p (preds)
+  (let ((*builder-class-cache* nil))
+    (some (lambda (p) (builder-class-kind (ty-predicate-class p))) preds)))
+
 (defun candidates (env ambig)
   (declare (type environment env)
            (type ambiguity ambig))
@@ -290,13 +295,13 @@ Returns (VALUES deferred-preds retained-preds defaultable-preds)"
         :when candidates
           :append (ambiguity-preds ambig)))
 
-(defun default-builder-subs (env tvars preds)
+(defun default-builder-subs (env tvars preds choose)
   "Default unknown collection heads, leaving heads in TVARS for their caller."
   (declare (type environment env)
            (type tyvar-list tvars)
            (type ty-predicate-list preds)
            (values substitution-list &optional))
-  (loop :with subs := nil
+  (loop :with subs := nil :with choices := nil
         :for pred :in preds
         :for applied-pred := (apply-substitution subs pred)
         :for default := (builder-default-type env applied-pred)
@@ -305,11 +310,12 @@ Returns (VALUES deferred-preds retained-preds defaultable-preds)"
         :when (and default (tyvar-p head) (not (member head tvars :test #'ty=)))
           ;; Unify the whole type: a Foldable consumer exposes :f :a, and
           ;; defaulting :f to Seq must also relate :a to the builder's elements.
-          :do (setf subs
-                    (handler-case (unify subs collection default)
-                      ((or unification-error infinite-type-unification-error kind-mismatch-error) ()
-                        subs)))
-        :finally (return subs)))
+          :do (let ((step (handler-case (unify nil collection default)
+                            ((or unification-error infinite-type-unification-error kind-mismatch-error) () nil))))
+                (when step
+                  (if choose (push (cons head step) choices)
+                      (setf subs (compose-substitution-lists step subs)))))
+        :finally (return (if (and choose choices) (funcall choose (nreverse choices)) subs))))
 
 (defun expand-defaulted-builder-preds (env preds)
   (declare (type environment env)
@@ -325,11 +331,12 @@ Returns (VALUES deferred-preds retained-preds defaultable-preds)"
         :else
           :collect pred))
 
-(defun builder-representation-defaults (env fixed preds subs)
-  "Choose eligible collection heads, returning the defaults and reduced context."
+(defun builder-representation-defaults (env fixed preds subs &key choose)
+  "Default eligible collection heads, or use CHOOSE to select a complete (HEAD . SUBSTITUTIONS) proposal.
+Return the substitutions and the reduced context."
   (let* ((*builder-class-cache* nil)
          (reduced (reduce-context env preds subs)))
-    (values (default-builder-subs env (type-variables (apply-substitution subs fixed)) reduced)
+    (values (default-builder-subs env (type-variables (apply-substitution subs fixed)) reduced choose)
             reduced)))
 
 (defun default-builder-context (env tvars preds subs &key improve)

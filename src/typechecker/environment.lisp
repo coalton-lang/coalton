@@ -3332,7 +3332,7 @@ that variable, so this falls back to the full instance list."
                                      (lambda (s l r) (match-supplied-outputs s l r untouchables t remember-alias)))
         (compare subs #'full))))
 
-(defun ready-dependency-variables (variables dependencies &optional break-cycle)
+(defun ready-dependency-variables (variables dependencies)
   (let ((inputs (make-hash-table :test #'eql)) (ready (make-hash-table :test #'eql))
         (upstream (make-hash-table :test #'eql)))
     (dolist (v variables)
@@ -3351,15 +3351,10 @@ that variable, so this falls back to the full instance list."
         (when (or wait (some (lambda (id) (gethash id ready)) component))
           (dolist (id component)
             (setf (gethash id upstream) t)
-            (when wait (remhash id ready)))
-          (when (and break-cycle (not wait) (rest component))
-            (let ((vars (loop :for id :in component :for v := (gethash id ready) :when v :collect v)))
-              (when (rest vars)
-                (dolist (v (set-difference vars (funcall break-cycle vars) :test #'ty=))
-                  (remhash (tyvar-id v) ready))))))))
+            (when wait (remhash id ready))))))
     (remove-if-not (lambda (v) (gethash (tyvar-id v) ready)) variables)))
 
-(defun alias-comparison-dependencies (env facts aliases)
+(defun alias-comparison-dependencies (env facts aliases dependencies)
   "Which supplied names would expose an FD comparison with new output information?
 Use their targets only to test keys, never as evidence or as inferred output types."
   (let* ((hints (remove-if (lambda (s)
@@ -3368,7 +3363,14 @@ Use their targets only to test keys, never as evidence or as inferred output typ
                                           (not (ty= (substitution-to s) (substitution-to other)))))
                                    aliases))
                            aliases))
-         (vars (mapcar #'substitution-from hints)) (edges nil))
+         (vars (mapcar #'substitution-from hints))
+         ;; A changed intermediate can participate in a compound key whose
+         ;; other positions already agree. Stop at each candidate: its own
+         ;; comparisons, not a path through the cycle, decide what follows.
+         (through (loop :for (from . to) :in dependencies
+                        :append (loop :for v :in from :unless (member v vars :test #'ty=)
+                                      :collect (cons (list v) to))))
+         (edges nil))
     (flet ((same-keys (a b ss) (every #'ty= (apply-substitution ss a) (apply-substitution ss b))))
       (map-fundep-pairs env (distinct-superclass-predicates env facts #'instantiate-superclasses) nil
         (lambda (p q keys others l r)
@@ -3377,7 +3379,9 @@ Use their targets only to test keys, never as evidence or as inferred output typ
             (let* ((different (loop :for a :in l :for b :in r
                                     :unless (ty= (apply-substitution hints a) (apply-substitution hints b))
                                       :append (list a b)))
-                   (outputs (intersection vars (type-variables different) :test #'ty=)))
+                   (outputs (when different
+                              (intersection vars (generic-closure (type-variables different) through :test #'ty=)
+                                            :test #'ty=))))
               (when outputs
                 (let ((needed (loop :for v :in (intersection vars (type-variables (append keys others)) :test #'ty=)
                                     :unless (same-keys keys others (remove v hints :key #'substitution-from :test #'ty=))
@@ -3388,28 +3392,29 @@ Use their targets only to test keys, never as evidence or as inferred output typ
 (defun ready-alias-variables (env facts aliases)
   "Release upstream supplied names first. Within a cycle, prefer the keys of
 comparisons that can actually fire before publishing their dependent aliases."
-  (let ((vars (remove-duplicates (mapcar #'substitution-from aliases) :test #'ty=))
-        (comparisons nil) (examined nil))
-    (if (rest vars)
-        (ready-dependency-variables vars (collect-fundep-vars env facts)
-          (lambda (cycle)
-            (unless examined (setf comparisons (alias-comparison-dependencies env facts aliases) examined t))
-            (if comparisons (ready-dependency-variables cycle comparisons) cycle)))
-        vars)))
+  (let ((vars (remove-duplicates (mapcar #'substitution-from aliases) :test #'ty=)))
+    (unless (rest vars) (return-from ready-alias-variables vars))
+    (let* ((deps (collect-fundep-vars env facts))
+           (comparisons (alias-comparison-dependencies env facts aliases deps)))
+      ;; An actual key comparison can run even if a different, merely
+      ;; potential dependency points the other way.
+      (or (when comparisons
+            (intersection (ready-dependency-variables vars comparisons)
+                          (loop :for (from) :in comparisons :append from) :test #'ty=))
+          (ready-dependency-variables vars deps)))))
 
 (defun select-supplied-aliases (env facts pairs subs untouchables select)
   (let ((aliases nil))
     (dolist (pair (reverse pairs))
       (setf aliases (match-supplied-outputs aliases (list (apply-substitution subs (car pair)))
                                             (list (apply-substitution subs (cdr pair))) untouchables)))
-    (when aliases
-      (let* ((ready (when (rest aliases) (ready-alias-variables env (apply-substitution subs facts) aliases)))
-             (choices (if (rest aliases) (remove-if-not (lambda (s) (member (substitution-from s) ready :test #'ty=)) aliases)
-                          aliases)))
-        (if select
-            (let ((allowed (funcall select choices subs)))
-              (remove-if-not (lambda (s) (member (substitution-from s) allowed :test #'ty=)) choices))
-            choices)))))
+    (cond
+      ((null aliases) nil)
+      ((or select (rest aliases))
+       (let ((allowed (if select (funcall select aliases subs (apply-substitution subs facts))
+                          (ready-alias-variables env (apply-substitution subs facts) aliases))))
+         (remove-if-not (lambda (s) (member (substitution-from s) allowed :test #'ty=)) aliases)))
+      (t aliases))))
 
 (defun public-supplied-substitutions (env wanted available equations untouchables select)
   (let* ((pairs nil)
@@ -3417,9 +3422,9 @@ comparisons that can actually fire before publishing their dependent aliases."
                                        (lambda (l r) (push (cons l r) pairs)))))
     (compose-substitution-lists (select-supplied-aliases env wanted pairs subs untouchables select) subs)))
 
-(defun scoped-alias-selector (select local names visible)
+(defun scoped-alias-selector (env select local names visible)
   (when select
-    (lambda (candidates subs)
+    (lambda (candidates subs facts)
       ;; The outer scheduler knows public variables, not the solver's
       ;; current representatives. Purely internal aliases need not wait.
       (let* ((domains (mapcar #'substitution-from candidates))
@@ -3431,8 +3436,11 @@ comparisons that can actually fire before publishing their dependent aliases."
                           (loop :for (v) :in owners
                                 :for ty := (apply-substitution names (apply-substitution candidates (apply-substitution subs v)))
                                 :collect (make-substitution :from v :to (if (subsetp (type-variables ty) visible :test #'ty=) ty v))))))
-             (blocked (loop :for (v . reps) :in owners :unless (member v allowed :test #'ty=) :append reps)))
-        (set-difference domains blocked :test #'ty=)))))
+             (blocked (loop :for (v . reps) :in owners :unless (member v allowed :test #'ty=) :append reps))
+             ;; Apply the local order within the public selection, not before
+             ;; collecting it: a comparison in another group can expose a key.
+             (eligible (remove-if (lambda (s) (member (substitution-from s) blocked :test #'ty=)) candidates)))
+        (ready-alias-variables env facts eligible)))))
 
 (defun improve-predicate-fundeps (env preds subs &key (unify-outputs #'unify-list) against equations untouchables supplied-p)
   (flet ((compare (s unify) (compare-predicate-fundeps env preds s against equations unify)))
@@ -3525,7 +3533,7 @@ The second value lists frozen operand variables opened only for hypothetical sup
                          :collect s))))
            (untouchables (apply-substitution freeze fixed))
            (visible (unless private-parameters (union-tys vars (type-variables givens))))
-           (select (scoped-alias-selector select-aliases local names visible))
+           (select (scoped-alias-selector env select-aliases local names visible))
            (improved (cond
                        (supplied-p
                         (public-supplied-substitutions env (apply-substitution freeze wanted) (apply-substitution freeze available)
@@ -3689,8 +3697,8 @@ POSSIBLE-FIELDS only constrain hypothetical fallback comparisons; they are not F
 GIVEN-EQUATIONS compare arguments under pattern evidence, not instance heads.
 SUPPLIER-EQUATIONS may additionally open protected variables for hypothetical matches only.
 UNTOUCHABLES include already rigid inputs as well as temporary skolems; a possible equality is not a binding.
-SELECT-ALIASES, if supplied, receives the ready alias substitutions and current substitution,
-and returns the domains whose aliases may be released in the caller's wider scope.
+SELECT-ALIASES, if supplied, receives the candidate aliases, substitution and local facts.
+It returns the domains that can be released after considering the caller's wider scope.
 FALLBACK-TRIAL is (GOAL . HISTORY) when probing a static alternative without nested probes.
 
 Signal FUNDEP-NONTERMINATION if improvement keeps specializing PREDS

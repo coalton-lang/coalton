@@ -1854,6 +1854,79 @@
         (let ((got (codegen-test-eval (format nil "(~A #\\a \"unrelated\" True)" name))))
           (is (tc:ty-scheme= expected got) "~A reflected ~A instead of ~A" name got expected))))))
 
+(deftest cyclic-aliases-follow-intermediate-keys ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-struct Point (px Integer)) (define-type OnlyI (declare OnlyI OnlyI))
+      (define-class (Route :a :b (:a -> :b)) (route (:a * :b -> Unit)))
+      (define-class (Noise :a :b (:a -> :b)) (noise (:a * :b -> Unit)))")
+    (let* ((qual (tc:parse-qualified-type-info
+                  (parse-form "((Route :k Point) (Route :j Boolean) (Route Boolean Point) (Noise Point :j)
+                                  => Point * :j * Boolean -> Integer)" #'parser:parse-qualified-type)
+                  entry:*global-environment* nil nil))
+           (expected (tc:quantify (tc:type-variables qual) qual)))
+      (dolist (entry '(("direct" "(route _k x) (route Unit d) (route d e) (route _j True)
+                                  (route e x) (route True (Point 1)) (noise x d)")
+                       ("split-chain" "(noise x d) (route e x) (route True (Point 1))
+                                 (match OnlyI ((OnlyI) (route _j True) (route d e)))
+                                 (route Unit d) (route _k x)")))
+        (codegen-test-compile
+         (format nil "(declare ~A ((Route :k :p) (Route Unit :j) => :k * :p * :j -> coalton/types:TypeScheme))
+                      (define (~A _k _p _j) (type-of (fn (x d e) ~A (.px x))))" (first entry) (first entry) (second entry))))
+      (codegen-test-compile
+       "(define-instance (Route Char String) (define (route _ _) Unit))
+        (define-instance (Route Unit Boolean) (define (route _ _) Unit))")
+      (dolist (name '("direct" "split-chain"))
+        (let ((got (codegen-test-eval (format nil "(~A #\\a \"unrelated\" True)" name))))
+          (is (tc:ty-scheme= expected got) "~A reflected ~A instead of ~A" name got expected))))))
+
+(deftest field-results-determine-nested-builder-representations ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-struct Row (items (List Boolean)))
+      (define (total b)
+        (fold (fn (n row) (fold (fn (i x) (if x (+ i 1) i)) n (if b (.items row) [True True])))
+              (the Integer 0) [(Row [True False])]))
+      (declare run ((forall (:q) (:q -> Integer)) -> Integer))
+      (define (run f) (f Unit))
+      (define (by-rank b)
+        (run (fn (_q)
+               (fold (fn (n row) (fold (fn (i x) (if x (+ i 1) i)) n (if b [True True] (.items row))))
+                     0 [(Row [True False])]))))")
+    (is (= 1 (codegen-test-eval "(total True)")))
+    (is (= 2 (codegen-test-eval "(total False)")))
+    (is (= 2 (codegen-test-eval "(by-rank True)")))
+    (is (= 1 (codegen-test-eval "(noinline (by-rank False))")))
+    (let ((source (source:make-source-string
+                   "(fold (fn (n row) (fold (fn (i x) (if x (+ i 1) i)) n (if False (.items row) [True True])))
+                          (the Integer 0) [(Row Nil)])")))
+      (with-open-stream (stream (source:source-stream source))
+        (is (= 2 (eval (entry:expression-entry-point
+                        (parser:with-reader-context stream (parser:read-expression stream source))))))))))
+
+(deftest a-captured-key-keeps-its-builder-representation ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-struct (Wrap :a) (inner :a))
+      (define-class (Pick :k :c (:k -> :c)) (pick (:k * :c -> :c)))
+      (define-instance (Pick Char (coalton/vector:Vector (Wrap Integer))) (define (pick _ c) c))
+      (define-instance (Pick Boolean (List (Wrap Integer))) (define (pick _ _) [(Wrap 17)]))")
+    (dolist (entry '(("vector-total" "" "Char") ("list-total" "(declare n Integer)" "Boolean")))
+      (destructuring-bind (name decl key-type) entry
+        (codegen-test-compile
+         (format nil "(define (~A key)
+                        (let (~A (n (fold (fn (acc w) (+ acc (.inner w))) 0 (pick key [(Wrap 1) (Wrap 2)]))))
+                          (Tuple n (the ~A key))))" name decl key-type))))
+    (is (codegen-test-eval "(== (Tuple 3 #\\c) (vector-total #\\c))"))
+    (is (codegen-test-eval "(== (Tuple 17 True) (noinline (list-total True)))"))
+    (codegen-test-compile
+     "(declare generic-total (forall (:k :f :s)
+        ((Pick :k (:f (Wrap Integer))) (Foldable :f) (FromItemizedCollection (:f (Wrap Integer)) (Wrap Integer) :s)
+         => :k -> Integer)))
+      (define (generic-total k) (fold (fn (n w) (+ n (.inner w))) 0 (pick k [(Wrap (the Integer 3))])))")
+    (is (= 3 (codegen-test-eval "(generic-total #\\c)")))
+    (is (= 17 (codegen-test-eval "(noinline (generic-total True))")))))
+
 (deftest local-builder-defaults-can-settle-pending-fields ()
   (with-codegen-test-environment
     (codegen-test-compile

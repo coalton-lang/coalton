@@ -223,22 +223,12 @@ contexts mention variables determined only by functional dependencies."
                                   nil
                                   (tc:make-tc-env :env env))
 
-      (setf subs (nth-value 1 (tc:solve-fundeps env preds subs)))
-
-      (setf accessors (tc:apply-substitution subs accessors))
-
-      (multiple-value-bind (accessors subs_)
-          (tc:solve-accessors accessors env)
-        (setf subs (tc:compose-substitution-lists subs_ subs))
-
+      (multiple-value-bind (preds accessors subs)
+          (tc:solve-expression-fields preds accessors subs env)
         (when accessors
           (tc:tc-error "Ambiguous accessor"
                        (source:note (first accessors)
                                     "accessor is ambiguous")))
-
-        (setf preds (tc:apply-substitution subs preds))
-        (setf subs (nth-value 1 (tc:solve-fundeps env preds subs)))
-        (setf preds (tc:apply-substitution subs preds))
 
         (multiple-value-setq (preds subs)
           (tc:default-builder-context env nil preds subs))
