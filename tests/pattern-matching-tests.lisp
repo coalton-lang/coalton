@@ -1410,6 +1410,125 @@
                (got (codegen-test-eval (first case))))
           (is (tc:ty-scheme= (tc:quantify (tc:type-variables qual) qual) got) "Lost a possible supplier: ~A" got))))))
 
+(deftest public-fundeps-require-one-consistent-assignment ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-type (Tag :a) (declare I (Tag Integer)) (declare O (Tag :a)))
+      (define-class (PairAt :k :v :w (:k -> :v :w)) (pair-at (:k -> Tuple :v :w)))")
+    (flet ((program (body)
+             (format nil "(declare observe (Tag :a * :p * :q * :r -> coalton/types:TypeScheme))
+                          (define (observe _tag _p _q _r) (type-of (fn (k) ~A)))" body)))
+      (let ((a "(if True (pair-at k) (Tuple _p _p))")
+            (b "(if True (pair-at k) (Tuple (the Integer 0) _q))")
+            (c "(if True (pair-at k) (Tuple _r \"s\"))"))
+        (dolist (body (list (format nil "(progn ~A ~A ~A Unit)" a b c)
+                            (format nil "(progn ~A (match _tag ((I) (progn ~A Unit)) ((O) (progn ~A Unit))))" c a b)))
+          (handler-case
+              (progn (codegen-test-inspect (program body))
+                     (is nil "Accepted three pairwise compatible but jointly inconsistent wanteds"))
+            (tc:tc-error (e) (is (string= "Context conflicts with functional dependencies" (source:message e))))))
+        (codegen-test-compile (program (format nil "(progn ~A ~A (if True (pair-at k) (Tuple _r (the Integer 0))) Unit)" a b)))
+        (let* ((qual (tc:parse-qualified-type-info
+                      (parse-form "((PairAt :k :p :p) (PairAt :k Integer :q) (PairAt :k :r Integer) => :k -> Unit)"
+                                  #'parser:parse-qualified-type) entry:*global-environment* nil nil))
+               (got (codegen-test-eval "(observe O True \"q\" #\\r)")))
+          (is (tc:ty-scheme= (tc:quantify (tc:type-variables qual) qual) got) "Trial equations escaped: ~A" got))))))
+
+(deftest hypothetical-keys-can-disprove-but-not-improve-a-context ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-class (Force :a :b (:a -> :b)) (force-ty (:a * :b -> Unit)))
+      (define-class (Keyed :k :v (:k -> :v)) (get-val (:k -> :v)))")
+    (flet ((program (first second)
+             (format nil "(declare observe (:p -> coalton/types:TypeScheme))
+                          (define (observe _p) (type-of (fn (x)
+                            (force-ty Unit _p) ~A (force-ty Unit (the Integer 0)) ~A Unit)))" first second)))
+      (handler-case
+          (progn (codegen-test-inspect (program "(the String (get-val _p))" "(the Boolean (get-val (the Integer 0)))"))
+                 (is nil "The first dependency forces the other two keys to agree"))
+        (tc:tc-error (e) (is (string= "Context conflicts with functional dependencies" (source:message e)))))
+      (codegen-test-compile (program "(if True x (get-val _p))" "(the Boolean (get-val (the Integer 0)))"))
+      (let* ((qual (tc:parse-qualified-type-info
+                    (parse-form "((Force Unit :p) (Force Unit Integer) (Keyed :p :x) (Keyed Integer Boolean) => :x -> Unit)"
+                                #'parser:parse-qualified-type) entry:*global-environment* nil nil))
+             (got (codegen-test-eval "(observe True)")))
+        (is (tc:ty-scheme= (tc:quantify (tc:type-variables qual) qual) got) "A hypothetical key chose x: ~A" got)))))
+
+(deftest public-fundeps-improve-independent-output-components ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-type (Tag :a) (declare I (Tag Integer)) (declare O (Tag :a)))
+      (define-struct Point (px Integer))
+      (define-class (Keyed :k :v (:k -> :v)) (get-val (:k -> :v)))
+      (declare field (Tag :a * :p -> coalton/types:TypeScheme))
+      (define (field _tag _p)
+        (type-of (fn (k x)
+          (if True (get-val k) (Tuple _p x))
+          (match _tag ((I) (the (Tuple Integer Point) (get-val k))) ((O) (Tuple (the Integer 0) (Point 1))))
+          (.px x))))")
+    (let* ((qual (tc:parse-qualified-type-info
+                  (parse-form "((Keyed :k (Tuple :p Point)) (Keyed :k (Tuple Integer Point)) => :k * Point -> Integer)"
+                              #'parser:parse-qualified-type) entry:*global-environment* nil nil))
+           (got (codegen-test-eval "(field I True)")))
+      (is (tc:ty-scheme= (tc:quantify (tc:type-variables qual) qual) got) "Expected just the receiver to improve: ~A" got))))
+
+(deftest quantified-givens-do-not-choose-a-caller-type ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-class (Conv :a :b (:a -> :b)))
+      (declare accept (:p * (forall (:q) (Conv Integer :p => :q -> Unit)) -> Unit))
+      (define (accept _ _) Unit)")
+    (codegen-test-compile
+     "(define-instance (Conv Integer String))
+      (declare outside (:p -> coalton/types:TypeScheme))
+      (define (outside _p) (type-of (accept _p (fn (_q) Unit))))")
+    (is (tc:ty-scheme= (tc:to-scheme tc:*unit-type*) (codegen-test-eval "(outside True)")))
+    (let ((expected (tc:parse-ty-scheme (parse-form "(:p -> Unit)" #'parser:parse-qualified-type) entry:*global-environment*)))
+      (is (tc:ty-scheme= expected (codegen-test-eval "(type-of (fn (x) (accept x (fn (_q) Unit))))"))))))
+
+(deftest evidence-free-handler-patterns-do-not-freeze-inputs ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-class (Conv :a :b (:a -> :b)))
+      (define-struct Point (px Integer))
+      (define-instance (Conv Integer Point))
+      (declare same-conv (Conv :a :b => :a * :b -> Unit)) (define (same-conv _ _) Unit)
+      (define-type Marker (declare Mark Marker) (declare Hidden (:h -> Marker)))
+      (define-exception Notice (Notified Marker))
+      (define-resumption (Retry Marker))")
+    (let ((expected (tc:parse-ty-scheme (parse-form "(Point -> Integer)" #'parser:parse-qualified-type) entry:*global-environment*)))
+      (dolist (handler '(("catch" "Notified") ("resumable" "Retry")))
+        (destructuring-bind (op ctor) handler
+          (let ((got (codegen-test-eval
+                      (format nil "(type-of (fn (p) (~A 0 ((~A (Hidden _)) 0)
+                                      ((~A (Mark)) (let ((v (progn (same-conv (the Integer 1) p) (.px p)))) v)))))" op ctor ctor))))
+            (is (tc:ty-scheme= expected got) "Evidence in another handler froze p: ~A" got)))))))
+
+(deftest an-unrelated-dictionary-does-not-block-an-indexed-initializer ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-type (Tag :a) (declare I (Tag Integer)) (declare O (Tag :a)))
+      (define-struct Point (px Integer))
+      (define-struct Box (pt Point))
+      (define-class (Conv :a :b (:a -> :b)))
+      (define-instance (Conv Integer Box))
+      (declare same-conv (Conv :a :b => :a * :b -> Unit)) (define (same-conv _ _) Unit)")
+    (flet ((program (name body)
+             (format nil "(declare ~A (Eq :x => Tag :a * :x -> Integer))
+                          (define (~A tag _x) ((fn (p) (match tag ((I) ~A) ((O) 0))) (Box (Point 5))))"
+                     name name body)))
+      (dolist (entry '(("coord" "") ("declared" "(declare v Integer)")))
+        (codegen-test-compile
+         (program (first entry) (format nil "(let (~A (v (progn (same-conv (the Integer 1) p) (.px (.pt p))))) v)"
+                                        (second entry))))
+        (is (= 5 (codegen-test-eval (format nil "(~A I True)" (first entry)))))
+        (is (= 0 (codegen-test-eval (format nil "(noinline (~A O True))" (first entry))))))
+      (signals tc:tc-error (codegen-test-inspect (program "bad" "(let ((v (.px (.pt p)))) (the String v) (the Integer v))")))
+      (handler-case
+          (progn (codegen-test-inspect (program "bad" "(let ((f (fn (u) (.px u)))) (f (Point 1)))"))
+                 (is nil "Generalized a field on an unknown local receiver"))
+        (tc:tc-error (e) (is (string= "Ambiguous accessor" (source:message e))))))))
+
 (deftest a-refined-index-is-not-a-caller-substitution ()
   (with-codegen-test-environment
     (codegen-test-compile

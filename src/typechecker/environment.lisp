@@ -2749,16 +2749,18 @@ This function will return the single functional dependency
   (loop :for (from . to) :in (collect-fundeps env preds scope)
         :collect (cons (type-variables from) (type-variables to))))
 
+(defun close-predicate-fundeps (env facts unify-outputs &optional untouchables)
+  (loop :for subs := nil :then new-subs
+        :for new-subs := (improve-predicate-fundeps env facts subs :unify-outputs unify-outputs :untouchables untouchables)
+        :when (equalp subs new-subs) :return subs))
+
 (defun context-fundep-substitutions (env preds &key (superclasses #'instantiate-superclasses)
                                                     (unify-outputs #'unify-list))
   "Derive equalities from PREDS and their superclasses, without selecting instances."
   (declare (type environment env)
            (type ty-predicate-list preds)
            (values substitution-list &optional))
-  (loop :with expanded := (distinct-superclass-predicates env preds superclasses)
-        :for subs := nil :then new-subs
-        :for new-subs := (improve-predicate-fundeps env expanded subs :unify-outputs unify-outputs)
-        :when (equalp subs new-subs) :return subs))
+  (close-predicate-fundeps env (distinct-superclass-predicates env preds superclasses) unify-outputs))
 
 (defun context-has-fundeps-p (env preds)
   "Does any class reachable from PREDS through superclasses declare an FD?"
@@ -3211,8 +3213,8 @@ that variable, so this falls back to the full instance list."
         (coalton-internal-type-error ()
           (values subs nil))))))
 
-(defun improve-predicate-fundeps (env preds subs &key (unify-outputs #'unify-list) against equations)
-  "Relate pairs with equal determinants under SUBS, within PREDS or from PREDS to AGAINST."
+(defun compare-predicate-fundeps (env preds subs against equations unify-outputs)
+  "Relate outputs with equal determinants, within PREDS or from PREDS to AGAINST."
   (flet ((normalize (types)
            (let ((types (apply-substitution subs types)))
              (if equations (apply-substitution equations types) types))))
@@ -3235,13 +3237,32 @@ that variable, so this falls back to the full instance list."
                                        (every #'ty=
                                               (normalize (project-elements (fundep-from fundep) class-vars types))
                                               (normalize (project-elements (fundep-from fundep) class-vars other-types))))
-                              (setf subs (funcall unify-outputs subs
-                                                  (normalize left) (normalize right))))))
+                              (setf subs (funcall unify-outputs subs (normalize left) (normalize right))))))
                       (coalton-internal-type-error ()
                         (error 'context-fundep-conflict
                                :first-pred (apply-substitution subs pred)
                                :second-pred (apply-substitution subs other))))))))
   subs)
+
+(defun improve-predicate-fundeps (env preds subs &key (unify-outputs #'unify-list) against equations untouchables)
+  (flet ((compare (s unify) (compare-predicate-fundeps env preds s against equations unify)))
+    (unless untouchables (return-from improve-predicate-fundeps (compare subs unify-outputs)))
+    (let ((blocked nil))
+      (flet ((improve (s left right)
+               (multiple-value-bind (next deferred) (unify-scoped-outputs s left right untouchables)
+                 (when deferred (setf blocked t))
+                 next))
+             (trial-outputs (s left right)
+               (loop :for l :in left :for r :in right
+                     :do (setf s (unify-given s l r untouchables))
+                     :finally (return s))))
+        (let ((improved (compare subs #'improve)))
+          ;; Recheck all facts under one assignment, including determinants
+          ;; that become equal only in the trial. Never export that assignment.
+          (when blocked
+            (loop :for trial := improved :then next :for next := (compare trial #'trial-outputs)
+                  :until (equalp trial next)))
+          improved)))))
 
 (defun enclosing-variable-representatives (subs watermark &optional pattern-scope)
   (let ((bound (car pattern-scope)) (outer (cdr pattern-scope)))
@@ -3258,30 +3279,22 @@ that variable, so this falls back to the full instance list."
     (dolist (s after) (setf (gethash (tyvar-id (substitution-from s)) bound) t))
     (cons bound (enclosing-variable-representatives before watermark parent))))
 
-(defun unify-scoped-outputs (subs left right untouchables)
-  (let ((blocked nil))
-    (loop :for l :in left :for r :in right
-          :do (multiple-value-bind (next ok) (try-unify subs l r)
-                (if ok (setf subs next) (setf blocked t))))
-    ;; A protected input may remain a constraint, but one assignment must
-    ;; satisfy the entire output vector. Never commit that trial.
-    (when blocked
-      (loop :with trial := subs :for l :in left :for r :in right
-            :do (setf trial (unify-given trial l r untouchables))))
-    subs))
-
 (defun scoped-fundep-substitutions (env preds givens subs watermark
                                     &key private-parameters fixed-variables scope-watermark protected-inputs possible-fields
                                       pattern-scope facts-only)
   "Improve fresh variables in PREDS without specializing the enclosing scope.
 A private instance parameter may name a dictionary's hidden field; a reflected type may not.
-FACTS-ONLY compares the wanteds and inherited FDs without using any givens as proof or selecting instances.
+FACTS-ONLY compares the heads and inherited FDs without selecting instances.
+With :GIVEN, improve the actual dictionaries' own fresh field types rather than opening hypothetical fields.
 The second value lists frozen operand variables opened only for hypothetical supplier matches."
   (unless preds (return-from scoped-fundep-substitutions nil))
   (when (and facts-only (not (context-has-fundeps-p env preds)))
     (return-from scoped-fundep-substitutions nil))
   (let* ((wanted (if subs (apply-substitution subs preds) preds))
-         (vars (type-variables wanted)))
+         (given-facts-p (eq facts-only ':given))
+         (facts (when facts-only
+                  (distinct-superclass-predicates env wanted (if given-facts-p #'context-superclasses #'instantiate-superclasses))))
+         (vars (type-variables (if given-facts-p facts wanted))))
     (when (and private-parameters (notany (lambda (v) (>= (tyvar-id v) watermark)) vars))
       (return-from scoped-fundep-substitutions nil))
     (let* ((givens (instantiate-context-superclasses env (apply-substitution subs givens)))
@@ -3319,12 +3332,10 @@ The second value lists frozen operand variables opened only for hypothetical sup
                                   (not (member v captured :test #'ty=))
                                   (not (member v fixed-variables :test #'ty=)))
                          :collect s))))
-           (frozen-wanted (apply-substitution freeze wanted))
            (untouchables (mapcar #'substitution-to freeze))
            (improved (if facts-only
-                         (context-fundep-substitutions
-                          env frozen-wanted :unify-outputs (lambda (s l r) (unify-scoped-outputs s l r untouchables)))
-                         (nth-value 1 (solve-fundeps env frozen-wanted nil
+                         (close-predicate-fundeps env (apply-substitution freeze facts) #'unify-list untouchables)
+                         (nth-value 1 (solve-fundeps env (apply-substitution freeze wanted) nil
                                        :available (apply-substitution freeze available)
                                        :possible-fields (apply-substitution freeze possible-fields)
                                        :given-equations equations
@@ -3566,9 +3577,7 @@ without reaching a fixed point within +FUNDEP-MAX-DEPTH+ rounds."
                          :finally (return subs)))
                  (relate (facts subs &optional against)
                    (improve-predicate-fundeps env facts subs :against against :equations given-equations
-                                              :unify-outputs (if untouchables
-                                                                 (lambda (s l r) (unify-scoped-outputs s l r untouchables))
-                                                                 #'unify-list)))
+                                              :untouchables untouchables))
                  (improve-field (field subs)
                    ;; A saved field is a type fact, not a second instance request.
                    ;; Its table entry cannot override a possible lexical supplier.

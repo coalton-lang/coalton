@@ -1465,6 +1465,24 @@ the operator of the expression, used in error messages."
 (defun local-predicate-watermark (&optional (givens *enclosing-predicates*))
   (when (or givens *reflecting-type-p*) tc:*next-variable-id*))
 
+(defun improve-quantified-givens (preds subs watermark env)
+  ;; These dictionaries are promised by the callback's type, not requests
+  ;; for instances. Checking them must not choose a free type of the caller.
+  (let ((new (tc:scoped-fundep-substitutions env preds nil subs watermark :facts-only ':given)))
+    (if new (tc:compose-substitution-lists new subs) subs)))
+
+(defun local-accessor-fixed-variables (accessors fixed subs defer-p)
+  "A field of a captured receiver can wait with its predicate. Its result cannot be generalized."
+  (unless accessors (return-from local-accessor-fixed-variables fixed))
+  (let* ((links (loop :for a :in (tc:apply-substitution subs accessors)
+                      :collect (cons (tc:type-variables (accessor-from a)) (tc:type-variables (accessor-to a)))))
+         (known (when (and defer-p *improvement-watermark* (not *reflecting-type-p*))
+                  (tc:generic-closure (tc:type-variables (tc:apply-substitution subs fixed)) links :test #'tc:ty=)))
+         (ambiguous (loop :for a :in accessors :for (receiver) :in links
+                          :unless (and known (subsetp receiver known :test #'tc:ty=)) :return a)))
+    (when ambiguous (tc-error "Ambiguous accessor" (tc-note ambiguous "accessor is ambiguous")))
+    (tc:union-tys fixed known)))
+
 (defun default-local-builder-context (env variables preds subs watermark outward &optional (givens *enclosing-predicates*))
   (tc:default-builder-context env variables preds subs
                               :improve (when watermark
@@ -2279,7 +2297,7 @@ produces runtime dictionary applications."
                         (t (setf wanted-preds (append wanted-preds (list pred)))))))
           (tc:apply-substitution subs body-env)
           (setf given-preds (tc:apply-substitution subs given-preds))
-          (setf subs (nth-value 1 (tc:solve-fundeps (tc-env-env env) given-preds subs)))
+          (setf subs (improve-quantified-givens given-preds subs watermark (tc-env-env env)))
           (setf wanted-preds (tc:instantiate-context-superclasses
                               (tc-env-env env) (tc:apply-substitution subs wanted-preds)))
           (multiple-value-setq (wanted-preds subs)
@@ -2302,7 +2320,7 @@ produces runtime dictionary applications."
                           (tc-note skolem-accessor "accessor is ambiguous")))))
 
           (setf given-preds (tc:apply-substitution subs given-preds))
-          (setf subs (nth-value 1 (tc:solve-fundeps (tc-env-env env) given-preds subs)))
+          (setf subs (improve-quantified-givens given-preds subs watermark (tc-env-env env)))
           (setf wanted-preds (tc:apply-substitution subs wanted-preds))
           (multiple-value-setq (wanted-preds subs)
             (prepare-local-predicates wanted-preds subs proof-watermark (list skolem-body-ty given-preds accessors)
@@ -2731,8 +2749,8 @@ The final call must discharge them from the saved evidence or report an escape."
 HIDDEN local type variables, returning the values of INFER-EXPRESSION-TYPE."
   (let ((predicate-mark (branch-predicate-mark)))
     (multiple-value-bind (type preds accessors node subs)
-        (let ((*improvement-watermark* (or watermark *improvement-watermark*))
-              (*reflected-pattern-scope* (if watermark
+        (let ((*improvement-watermark* (if hidden watermark *improvement-watermark*))
+              (*reflected-pattern-scope* (if hidden
                                              (tc:pattern-input-scope *reflecting-type-p* before after *reflected-pattern-scope*)
                                              *reflected-pattern-scope*))
               (*gadt-return-targets* (if hidden *return-blocks* *gadt-return-targets*))
@@ -4424,7 +4442,6 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
         (declare (ignore expr-ty))
 
         (let* ((reversed-preds (reverse preds))
-               (before-patterns subs)
                ;; Parse the exception type of each `(the T pat)` branch.
                (exception-types
                  (loop
@@ -4432,13 +4449,14 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
                    :for type := (parser:node-catch-branch-exception-type branch)
                    :collect (and type (parse-catch-exception-type type name env))))
                ;; Infer type of each pattern, ensuring it is an exception type
-               (branch-pat-nodes
+               (branch-patterns
                  (loop
                    :for branch :in (parser:node-catch-branches node)
                    :for exception-type :in exception-types
                    :for pattern := (parser:node-catch-branch-pattern branch)
                    :for wildcard-p := (typep (parser:unwrap-pattern-binding pattern)
                                              'parser:pattern-wildcard)
+                   :for before := subs
                    :for (pat-ty nil pat-node subs_ skolems)
                      := (multiple-value-list
                          (infer-pattern-type pattern
@@ -4460,20 +4478,17 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
                      :do (setf subs subs_)
                          (setf hidden (append skolems hidden))
                          (setf reversed-preds (nreconc (pattern-predicates pat-node) reversed-preds))
-                     :and :collect pat-node))
+                     :and :collect (list pat-node skolems before subs_)))
                ;; Infer type of each branch body, unifying against RET-TY so
                ;; catch branches can return Void or multiple values when the
                ;; surrounding context allows it.
-               (after-patterns subs)
                (branch-body-nodes
                  (loop
                    :for branch :in (parser:node-catch-branches node)
+                   :for (nil opened before after) :in branch-patterns
                    :for body := (parser:node-catch-branch-body branch)
                    :collect (multiple-value-bind (body-ty preds_ accessors_ body-node subs_)
-                                (infer-handler-branch-body body ret-ty hidden subs env
-                                                           (when (pattern-contains-gadt-p (parser:node-catch-branch-pattern branch) env)
-                                                             watermark)
-                                                           before-patterns after-patterns)
+                                (infer-handler-branch-body body ret-ty opened subs env watermark before after)
                               (declare (ignore body-ty))
                               (setf subs subs_)
                               (setf reversed-preds (revappend preds_ reversed-preds))
@@ -4484,7 +4499,7 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
                  (loop
                    :for branch :in (parser:node-catch-branches node)
                    :for exception-type :in exception-types
-                   :for pat-node :in branch-pat-nodes
+                   :for (pat-node) :in branch-patterns
                    :for branch-body-node :in branch-body-nodes
                    :collect (make-node-catch-branch
                              :exception-type exception-type
@@ -4533,12 +4548,12 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
       (let* ((reversed-preds (reverse preds))
              (watermark tc:*next-variable-id*)
              (hidden nil)
-             (before-patterns subs)
              ;; Infer each pattern, ensuring it is a resumption type.
-             (branch-pat-nodes
+             (branch-patterns
                (loop
                  :for branch :in (parser:node-resumable-branches node)
                  :for pattern := (parser:node-resumable-branch-pattern branch)
+                 :for before := subs
                  :for (pat-ty nil pat-node subs_ skolems)
                    := (multiple-value-list (infer-pattern-type pattern (tc:make-variable) subs env))
                  :unless (resumption-type-p pat-ty env)
@@ -4548,18 +4563,15 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
                    :do (setf subs subs_)
                        (setf hidden (append skolems hidden))
                        (setf reversed-preds (nreconc (pattern-predicates pat-node) reversed-preds))
-                   :and :collect pat-node))
+                   :and :collect (list pat-node skolems before subs_)))
              ;; Infer type of each branch body, it should unify with the expr/expected type
-             (after-patterns subs)
              (branch-body-nodes
                (loop
                  :for branch :in (parser:node-resumable-branches node)
+                 :for (nil opened before after) :in branch-patterns
                  :for body := (parser:node-resumable-branch-body branch)
                  :collect (multiple-value-bind (body-ty preds_ accessors_ body-node subs_)
-                              (infer-handler-branch-body body expr-ty hidden subs env
-                                                         (when (pattern-contains-gadt-p (parser:node-resumable-branch-pattern branch) env)
-                                                           watermark)
-                                                         before-patterns after-patterns)
+                              (infer-handler-branch-body body expr-ty opened subs env watermark before after)
                             (declare (ignore body-ty))
                             (setf subs subs_)
                             (setf reversed-preds (revappend preds_ reversed-preds))
@@ -4568,7 +4580,7 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
              (branch-nodes
                (loop
                  :for branch :in (parser:node-resumable-branches node)
-                 :for pat-node :in branch-pat-nodes
+                 :for (pat-node) :in branch-patterns
                  :for branch-body-node :in branch-body-nodes
                  :collect (make-node-resumable-branch
                            :pattern pat-node
@@ -6157,16 +6169,18 @@ as a recursive function rather than a recursive value."
                                 :collect binding))
 
          (reversed-preds nil)
+         (reversed-accessors nil)
 
          (impl-binding-nodes
            ;; Infer only implicit bindings together; declared types are already in scope.
            (loop :for bindings :in (binding-sccs impl-bindings)
-                 :append (multiple-value-bind (preds_ nodes subs_)
+                 :append (multiple-value-bind (preds_ nodes subs_ accessors)
                              (with-fundep-errors
                                  ((source:location (parser:binding-name (first bindings))) env)
                                (infer-impls-binding-type bindings subs env :generalize generalize))
                            (setf subs subs_)
                            (setf reversed-preds (revappend preds_ reversed-preds))
+                           (setf reversed-accessors (revappend accessors reversed-accessors))
                            nodes)))
 
          ;; Infer the type of each explicit bindings and check against the
@@ -6177,24 +6191,19 @@ as a recursive function rather than a recursive value."
                  :for name := (parser:node-variable-name (parser:binding-name binding))
                  :for scheme := (gethash name (tc-env-ty-table env))
                  :for unparsed-ty := (gethash name dec-table)
+                 :for location := (source:location (parser:binding-name binding))
 
-                 :collect (multiple-value-bind (preds_ node_ subs_)
-                              (with-fundep-errors
-                                  ((source:location (parser:binding-name binding)) env)
-                                (funcall (if generalize
-                                             #'infer-expl-binding-type
-                                             #'infer-monomorphic-binding-type)
-                                         binding
-                                         scheme
-                                         (source:location
-                                          (parser:binding-name binding))
-                                         subs
-                                         env))
+                 :collect (multiple-value-bind (preds_ node_ subs_ accessors)
+                              (with-fundep-errors (location env)
+                                (if generalize
+                                    (infer-expl-binding-type binding scheme location subs env :defer-accessors t)
+                                    (infer-monomorphic-binding-type binding scheme location subs env)))
                             (setf subs subs_)
                             (setf reversed-preds (revappend preds_ reversed-preds))
+                            (setf reversed-accessors (revappend accessors reversed-accessors))
                             node_))))
     (values (nreverse reversed-preds)
-            nil
+            (nreverse reversed-accessors)
             (append impl-binding-nodes expl-binding-nodes)
             subs)))
 
@@ -6219,7 +6228,7 @@ as a recursive function rather than a recursive value."
                                                 (tc:qualify nil type))
                   subs))))))
 
-(defun infer-expl-binding-type (binding declared-ty location subs env)
+(defun infer-expl-binding-type (binding declared-ty location subs env &key defer-accessors)
   "Infer the type of BINDING and then ensure it matches DECLARED-TY."
   (declare (type (or parser:toplevel-define parser:node-let-binding parser:instance-method-definition) binding)
            (type tc:ty-scheme declared-ty)
@@ -6229,7 +6238,7 @@ as a recursive function rather than a recursive value."
            (values tc:ty-predicate-list
                    (or toplevel-define node-let-binding instance-method-definition)
                    tc:substitution-list
-                   &optional))
+                   &optional accessor-list))
   
   (with-type-string-environment (env)
     ;; Top-level and instance bindings are validated with typed information so that
@@ -6287,11 +6296,6 @@ as a recursive function rather than a recursive value."
           (solve-accessors accessors (tc-env-env env))
         (setf subs (tc:compose-substitution-lists subs_ subs))
 
-        (when accessors
-          (tc-error "Ambiguous accessor"
-                    (tc-note (first accessors)
-                             "accessor is ambiguous")))
-
         ;; Generate additional substitutions from fundeps.
         ;; The purpose of this block is primarily to effect
         ;; the inheritance of functional dependencies.
@@ -6304,7 +6308,7 @@ as a recursive function rather than a recursive value."
         (setf subs (nth-value 1 (tc:solve-fundeps (tc-env-env env) fresh-preds subs)))
         (setf preds (tc:apply-substitution subs preds))
         (multiple-value-setq (preds subs)
-          (prepare-local-predicates preds subs watermark (list fresh-type fresh-preds) (tc-env-env env) givens))
+          (prepare-local-predicates preds subs watermark (list fresh-type fresh-preds accessors) (tc-env-env env) givens))
         (tc:apply-substitution subs body-env)
 
         (let* ((expr-type (tc:apply-substitution subs fresh-type))
@@ -6314,8 +6318,10 @@ as a recursive function rather than a recursive value."
 
                ;; Generalization should see outer scoped type variables, but not the
                ;; explicit binders introduced by the declaration currently being checked.
-               (env-tvars (branch-result-environment-variables (tc-env-bindings-variables env bound-variables)
-                                                              subs (rest *branch-predicate-scopes*)))
+               (env-tvars (local-accessor-fixed-variables
+                           accessors (branch-result-environment-variables (tc-env-bindings-variables env bound-variables)
+                                                                          subs (rest *branch-predicate-scopes*))
+                           subs (and defer-accessors watermark)))
                (local-tvars (set-difference (remove-duplicates
                                              (append (tc:type-variables expr-type)
                                                      (tc:type-variables expr-preds))
@@ -6406,7 +6412,7 @@ as a recursive function rather than a recursive value."
 
             (multiple-value-setq (preds subs)
               (default-local-builder-context (tc-env-env env) (append env-tvars local-tvars) preds subs
-                                             watermark (list expr-type expr-preds) givens))
+                                             watermark (list expr-type expr-preds accessors) givens))
             ;; Expanding a builder can expose its instance's element
             ;; constraints, which the declaration may already supply.
             (setf preds
@@ -6503,7 +6509,7 @@ as a recursive function rather than a recursive value."
                         (attach-explicit-binding-type
                          (finalize-branch-result-proofs binding-node binding (first *branch-predicate-scopes*) subs)
                          (tc:apply-substitution subs binding-qual-type))
-                        subs)))))))))
+                        subs accessors)))))))))
 
 (defun infer-dynamic-binding-type (binding subs env)
   "Infer the initializer of dynamic BINDING against the existing scheme of its dynamic variable.
@@ -6817,7 +6823,7 @@ as a recursive function rather than a recursive value."
   (declare (type (or parser:toplevel-define-list parser:node-let-binding-list) bindings)
            (type tc:substitution-list subs)
            (type tc-env env)
-           (values tc:ty-predicate-list (or toplevel-define-list node-let-binding-list) tc:substitution-list &optional))
+           (values tc:ty-predicate-list (or toplevel-define-list node-let-binding-list) tc:substitution-list &optional accessor-list))
 
   (with-type-string-environment (env)
     (check-for-invalid-recursive-scc bindings (tc-env-env env) #'parser:binding-function-p)
@@ -6904,14 +6910,11 @@ as a recursive function rather than a recursive value."
             (solve-accessors accessors (tc-env-env env))
           (setf subs (tc:compose-substitution-lists subs_ subs))
 
-          (when accessors
-            (tc-error "Ambiguous accessor"
-                      (tc-note (first accessors) "accessor is ambiguous")))
-
           (let* ((expr-tys
                    (tc:apply-substitution subs expr-tys))
-                 (env-tvars
-                   (branch-result-environment-variables (tc-env-bindings-variables env bound-variables) subs))
+                 (env-tvars (local-accessor-fixed-variables
+                             accessors (branch-result-environment-variables (tc-env-bindings-variables env bound-variables) subs)
+                             subs watermark))
                  (expr-tvars
                    (remove-duplicates
                     (append (tc:type-variables expr-tys)
@@ -6932,10 +6935,10 @@ as a recursive function rather than a recursive value."
         ;; from superclasses and reduces generality with respect to
         ;; instances defined in the environment.
         (multiple-value-setq (preds subs)
-          (prepare-local-predicates preds subs watermark expr-tys (tc-env-env env)))
+          (prepare-local-predicates preds subs watermark (cons expr-tys accessors) (tc-env-env env)))
 
         (multiple-value-setq (preds subs)
-          (default-local-builder-context (tc-env-env env) env-tvars preds subs watermark expr-tys))
+          (default-local-builder-context (tc-env-env env) env-tvars preds subs watermark (cons expr-tys accessors)))
         (setf local-tvars
               (expand-local-tvars env-tvars
                                   (remove-duplicates
@@ -7032,7 +7035,7 @@ as a recursive function rather than a recursive value."
                      (loop :for binding :in binding-nodes
                            :for ty :in output-qual-tys
                            :collect (tc:apply-substitution subs (attach-explicit-binding-type binding ty)))
-                     subs))
+                     subs accessors))
 
                   (let* ((output-qual-tys
                            (loop :for ty :in expr-tys
@@ -7076,7 +7079,7 @@ as a recursive function rather than a recursive value."
                            :collect (rewrite-recursive-calls
                                      (tc:apply-substitution subs (attach-explicit-binding-type binding ty))
                                      rewrite-table))
-                     subs))))))))))))
+                     subs accessors))))))))))))
 
 (defun infer-binding-type (binding expected-type subs env &key share-result-choices)
   "Infer the type of BINDING then unify against EXPECTED-TYPE. Adds BINDING's parameters to the environment."

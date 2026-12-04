@@ -18,6 +18,7 @@
    #:match-list                         ; FUNCTION
    #:match-list-p                       ; PREDICATE
    #:unify-list                         ; FUNCTION
+   #:unify-scoped-outputs               ; FUNCTION
    ))
 
 (in-package #:coalton-impl/typechecker/unify)
@@ -305,16 +306,32 @@ including zero outputs (Void). Ordinary value variables cannot do so."
   (:method ((type1 ty) (type2 ty))
     (error 'unification-error :type1 type1 :type2 type2)))
 
+(defvar *defer-rigid-equation* nil
+  "During scoped FD comparison only, accept a protected leaf provisionally without binding it.")
+
+(defun unify-scoped-outputs (subs left right protected)
+  "Unify independent components normally. The second value requests a joint consistency check."
+  (let ((blocked nil))
+    (let ((*defer-rigid-equation*
+            (lambda (var other)
+              (when (or (member var protected :test #'ty=)
+                        (and (tyvar-p other) (member other protected :test #'ty=)))
+                (setf blocked t)))))
+      (values (unify-list subs left right) blocked))))
+
+(defun rigid-binding-conflict (var other)
+  (unless (and *defer-rigid-equation* (funcall *defer-rigid-equation* var other))
+    (error 'unification-error :type1 var :type2 other)))
+
 (defun bind-variable (tyvar type)
   (cond
     ((and (tyvar-p type)
           (ty= type tyvar))
      nil)
     ((tyvar-rigid-p tyvar)
-     (if (and (tyvar-p type)
-              (not (tyvar-rigid-p type)))
+     (if (and (tyvar-p type) (not (tyvar-rigid-p type)))
          (bind-variable type tyvar)
-         (error 'unification-error :type1 tyvar :type2 type)))
+         (rigid-binding-conflict tyvar type)))
     ((typep type 'forall-ty)
      (error 'unification-error :type1 tyvar :type2 type))
     ((and (typep type 'result-ty)
@@ -329,7 +346,7 @@ including zero outputs (Void). Ordinary value variables cannot do so."
      (when (and (tyvar-rigid-p type)
                 (tyvar-allow-result-p type)
                 (not (tyvar-allow-result-p tyvar)))
-       (error 'unification-error :type1 tyvar :type2 type))
+       (return-from bind-variable (rigid-binding-conflict tyvar type)))
      ;; Preserve the stricter representative when only one side may
      ;; unify with result packs, so ordinary value variables never
      ;; widen into result-pack variables through indirection.
