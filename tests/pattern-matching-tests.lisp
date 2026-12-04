@@ -1752,6 +1752,122 @@
     (is (= 43 (codegen-test-eval "(by-rank #\\a (fn (f) (f #\\a True)))")))
     (is (= 71 (codegen-test-eval "(noinline (by-local #\\a (fn (f) (f #\\a False))))")))))
 
+(deftest nested-rank-givens-agree-without-assigning-skolems ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-class (Key :k :v (:k -> :v)))
+      (declare ignore-key ((forall (:v) (Key Unit :v => :v -> Integer)) -> Integer))
+      (define (ignore-key _) 42)
+      (define (nested) (ignore-key (fn (_) (ignore-key (fn (_) 13)))))
+      (define keep (the (forall (:q :h) (Key :q :h => :q * :h *
+                        ((forall (:p) (Key :q :p => :q * :p -> Integer)) -> Integer) -> Integer))
+                     (fn (_q _h run) (run (fn (_q _p) 17)))))")
+    (is (= 42 (codegen-test-eval "(nested)")))
+    (codegen-test-compile "(define-instance (Key Char Boolean))")
+    (is (= 17 (codegen-test-eval "(keep #\\a False (fn (f) (f #\\a True)))")))
+    (signals tc:tc-error
+      (codegen-test-inspect "(define (wrong)
+                               (ignore-key (fn (v) (ignore-key (fn (_) (the Integer v))))))"))))
+
+(deftest reflected-fundeps-preserve-an-open-existential ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-type (Tag :a) (declare I (Tag Integer)) (declare O (Tag :a)))
+      (define-type Ex (declare MkEx (:e -> Ex)))
+      (define-struct Point (px Integer))
+      (define-class (Keyed :k :v (:k -> :v)) (get-val (:k -> :v)))
+      (declare field (Tag :a * Ex -> coalton/types:TypeScheme))
+      (define (field _tag ex)
+        (match ex ((MkEx _p)
+          (type-of (fn (k x)
+            (if True (get-val k) (Tuple _p x))
+            (match _tag ((I) (the (Tuple Integer Point) (get-val k)))
+                        ((O) (Tuple (the Integer 0) (Point 1))))
+            (.px x))))))")
+    (let* ((qual (tc:ty-scheme-type (codegen-test-eval "(field I (MkEx \"not an integer\"))")))
+           (preds (tc:qualified-ty-predicates qual))
+           (point (tc:type-entry-type (tc:lookup-type entry:*global-environment* (intern "POINT")))))
+      (is (tc:ty= point (second (tc:function-type-arguments (tc:qualified-ty-type qual)))))
+      (is (= 2 (length preds)))
+      (is (some #'tc:tyvar-rigid-p (tc:type-variables preds))))))
+
+(deftest nested-evidence-uses-the-current-dictionary-views ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-struct Point (px Integer))
+      (define-type (Same :a :b) (declare Refl (Same :a :a)))
+      (define-class (Key :q :p (:q -> :p)))
+      (define-class (GetR :h :r (:h -> :r)) (get-r (:h -> :r)))
+      (define-class ((Key :q :h) (GetR :h Point) => Hide :q))")
+    (dolist (entry '(("rank" "(run (fn (_r p) (.px (get-r p))))")
+                     ("local" "(let ((declare f (forall (:p) (Key :r :p => :r * :p -> Integer)))
+                                     (f (fn (_r p) (.px (get-r p))))) (run f))")))
+      (codegen-test-compile
+       (format nil "(declare ~A (forall (:q :r :h) ((Key :q :h) (GetR :h Point)
+                        => :q * :h * (Same :q :r) * ((forall (:p) (Key :r :p => :r * :p -> Integer)) -> Integer) -> Integer)))
+                    (define (~A _q _h eq run) (match eq ((Refl) ~A)))" (first entry) (first entry) (second entry))))
+    (codegen-test-compile
+     "(declare named (forall (:q :h) ((Hide :q) (Key :q :h) => :q * :h *
+                         ((forall (:p) (Key :q :p => :q * :p -> Integer)) -> Integer) -> Integer)))
+      (define (named _q _h run) (run (fn (_q p) (.px (get-r p)))))
+      (define-class (Path :a :b (:a -> :b)))
+      (declare cascade (forall (:q :h :p :v :w)
+        ((Key :q :h) (Path :h :v) (Path :p :w) (GetR :v Point) => :q * :h * :p * :v * :w *
+          ((forall (:u) (Key :q :p => :q * :p * :u -> Integer)) -> Integer) -> Integer)))
+      (define (cascade _q _h _p _v w run) (run (fn (_q _p _u) (.px (get-r w)))))")
+    (signals tc:tc-error
+      (codegen-test-inspect
+       "(declare unrelated (forall (:q :r :h) ((Key :q :h) (GetR :h Point)
+                       => :q * :h * :r * ((forall (:p) (Key :r :p => :r * :p -> Integer)) -> Integer) -> Integer)))
+        (define (unrelated _q _h _r run) (run (fn (_r p) (.px (get-r p)))))"))
+    (codegen-test-compile
+     "(define-instance (Key Char Boolean))
+      (define-instance (GetR Boolean Point) (define (get-r b) (Point (if b 23 61))))
+      (define-instance (Path Boolean Boolean))
+      (define-instance (Hide Char))")
+    (is (= 23 (codegen-test-eval "(rank #\\a False Refl (fn (f) (f #\\a True)))")))
+    (is (= 61 (codegen-test-eval "(noinline (local #\\a True Refl (fn (f) (f #\\a False))))")))
+    (is (= 61 (codegen-test-eval "(named #\\a True (fn (f) (f #\\a False)))")))
+    (is (= 23 (codegen-test-eval "(cascade #\\a False True False True (fn (f) (f #\\a False Unit)))")))))
+
+(deftest cyclic-aliases-wait-for-an-independent-field-type ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-struct Point (px Integer)) (define-type OnlyI (declare OnlyI OnlyI))
+      (define-class (Route :a :b (:a -> :b)) (route (:a * :b -> Unit)))
+      (define-class (Noise :a :b (:a -> :b)) (noise (:a * :b -> Unit)))")
+    (let* ((qual (tc:parse-qualified-type-info
+                  (parse-form "((Route :k Point) (Route :j Point) (Noise Point :j) => Point * :j -> Integer)"
+                              #'parser:parse-qualified-type) entry:*global-environment* nil nil))
+           (expected (tc:quantify (tc:type-variables qual) qual)))
+      (dolist (entry '(("direct" "(route _k x) (route Unit d) (route d x) (route _j (Point 1)) (noise x d)")
+                       ("reverse-order" "(noise x d) (route _j (Point 1)) (route d x) (route Unit d) (route _k x)")
+                       ("separate" "(match OnlyI ((OnlyI) (route _k x))) (route Unit d)
+                                    (match OnlyI ((OnlyI) (route d x) (route _j (Point 1)))) (noise x d)")))
+        (codegen-test-compile
+         (format nil "(declare ~A ((Route :k :p) (Route Unit :j) => :k * :p * :j -> coalton/types:TypeScheme))
+                      (define (~A _k _p _j) (type-of (fn (x d) ~A (.px x))))" (first entry) (first entry) (second entry))))
+      (codegen-test-compile
+       "(define-instance (Route Char String) (define (route _ _) Unit))
+        (define-instance (Route Unit Boolean) (define (route _ _) Unit))")
+      (dolist (name '("direct" "reverse-order" "separate"))
+        (let ((got (codegen-test-eval (format nil "(~A #\\a \"unrelated\" True)" name))))
+          (is (tc:ty-scheme= expected got) "~A reflected ~A instead of ~A" name got expected))))))
+
+(deftest local-builder-defaults-can-settle-pending-fields ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-struct (Wrapper :a) (inner :a))
+      (define-class (Next :a :b (:a -> :b)) (next-val (:a -> :b)))
+      (define-instance (Next (List :x) Integer) (define (next-val _) 42))
+      (define-class (Sink :b) (sink (:b -> Integer))) (define-instance (Sink Integer) (define (sink x) x))
+      (declare run-cb ((forall (:q) (:q -> Integer)) -> Integer)) (define (run-cb f) (f True))")
+    (let ((fold "(coalton/classes:fold (fn (acc w) (+ acc (sink (next-val (.inner w))))) 0 [(Wrapper (Cons q Nil))])"))
+      (dolist (entry '(("implicit" "") ("explicit" "(declare n Integer)")))
+        (codegen-test-compile
+         (format nil "(define (~A) (run-cb (fn (q) (let (~A (n ~A)) n))))" (first entry) (second entry) fold))
+        (is (= 42 (codegen-test-eval (format nil "(~A)" (first entry)))))))))
+
 (deftest supplied-output-aliases-wait-for-independent-wanteds ()
   (with-codegen-test-environment
     (codegen-test-compile

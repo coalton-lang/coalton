@@ -58,8 +58,10 @@ the Unicode alias `∀` for `forall`.
   Any other type variable must appear in its binder list.
 - A polymorphic callback can use dictionaries supplied by an enclosing function
   together with its own constraints. For example, a callback constraint can name
-  the result type of an enclosing dictionary's functional dependency. That name
-  is available inside the callback, not to the code that follows it.
+  the result type of an enclosing dictionary's functional dependency, even
+  when the enclosing declaration already has a different name for it. Inside
+  a successful GADT match, the comparison uses the refined key. Neither the
+  callback nor a declared local function changes the enclosing type.
 - A field lookup can determine the key of another overloaded call, whose result
   can in turn determine the next field. A lookup in the callback can wait
   for the enclosing expression to determine the struct only if neither the

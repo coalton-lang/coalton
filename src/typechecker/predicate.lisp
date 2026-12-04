@@ -21,6 +21,9 @@
    #:pattern-given                      ; STRUCT
    #:make-pattern-given                 ; CONSTRUCTOR
    #:pattern-given-p                    ; FUNCTION
+   #:make-nested-given                  ; CONSTRUCTOR
+   #:nested-given-p                     ; FUNCTION
+   #:given-constructor                  ; FUNCTION
    #:qualified-ty                       ; STRUCT
    #:make-qualified-ty                  ; CONSTRUCTOR
    #:qualified-ty-predicates            ; ACCESSOR
@@ -61,6 +64,15 @@
 
 (defstruct (pattern-given (:include ty-predicate))
   "A supplied dictionary in the local types of a successful pattern edge.")
+
+(defstruct (nested-given (:include ty-predicate))
+  "A dictionary introduced by a declaration inside an existing dictionary scope.")
+
+(defun given-constructor (pred)
+  (typecase pred
+    (pattern-given #'make-pattern-given)
+    (nested-given #'make-nested-given)
+    (t #'make-ty-predicate)))
 
 (defgeneric predicate-context (pred)
   (:documentation "Transient inference context of a wanted occurrence, or NIL for an ordinary predicate.")
@@ -249,7 +261,7 @@
   (rebuild-if-changed (subst-list type)
       ((types (ty-predicate-types type))
        (evidence (ty-predicate-superclass-evidence type)))
-    (funcall (if (pattern-given-p type) #'make-pattern-given #'make-ty-predicate)
+    (funcall (given-constructor type)
      :class (ty-predicate-class type)
      :types types
      :superclass-evidence evidence

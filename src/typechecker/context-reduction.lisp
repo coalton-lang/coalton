@@ -29,6 +29,7 @@
    #:reduce-context                     ; FUNCTION
    #:split-context                      ; FUNCTION
    #:default-preds                      ; FUNCTION
+   #:builder-representation-defaults    ; FUNCTION
    #:default-builder-context            ; FUNCTION
    #:default-subs                       ; FUNCTION
    ))
@@ -324,6 +325,13 @@ Returns (VALUES deferred-preds retained-preds defaultable-preds)"
         :else
           :collect pred))
 
+(defun builder-representation-defaults (env fixed preds subs)
+  "Choose eligible collection heads, returning the defaults and reduced context."
+  (let* ((*builder-class-cache* nil)
+         (reduced (reduce-context env preds subs)))
+    (values (default-builder-subs env (type-variables (apply-substitution subs fixed)) reduced)
+            reduced)))
+
 (defun default-builder-context (env tvars preds subs &key improve)
   "Default builder representations before checking ambiguity or numeric defaults.
 
@@ -336,17 +344,15 @@ IMPROVE, when supplied, solves the residual predicates in the caller's dictionar
            (type ty-predicate-list preds)
            (type substitution-list subs)
            (values ty-predicate-list substitution-list &optional))
-  (let ((*builder-class-cache* nil))
-    (setf preds (reduce-context env preds subs))
-    (setf subs (compose-substitution-lists
-                (default-builder-subs env (type-variables (apply-substitution subs tvars)) preds)
-                subs))
+  (multiple-value-bind (defaults reduced) (builder-representation-defaults env tvars preds subs)
+    (setf preds reduced subs (compose-substitution-lists defaults subs))
     ;; The collection determines its builder state; defaulting these variables
     ;; independently would report a spurious ambiguity in the builder state.
     (if improve
         (multiple-value-setq (preds subs) (funcall improve preds subs))
         (setf subs (nth-value 1 (solve-fundeps env preds subs))))
-    (setf preds (expand-defaulted-builder-preds env (apply-substitution subs preds)))
+    (let ((*builder-class-cache* nil))
+      (setf preds (expand-defaulted-builder-preds env (apply-substitution subs preds))))
     (values (reduce-context env preds nil) subs)))
 
 (defun default-subs (env tvars preds)

@@ -218,6 +218,7 @@
                  :when path :return (build-call (reverse path)))))
     (or (lookup nil)
         (when (or (find-if #'tc:pattern-given-p context :key #'car)
+                  (find-if #'tc:nested-given-p context :key #'car)
                   (and (rest context) (find-if #'tc:ty-predicate-superclass-evidence context :key #'car)))
           (let ((equations (tc:given-evidence-equations env (mapcar #'car context))))
             (and equations (lookup equations)))))))

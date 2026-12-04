@@ -263,6 +263,7 @@
    #:given-superclass-expansions            ; FUNCTION
    #:instantiate-context-superclasses       ; FUNCTION
    #:refine-given-superclasses              ; FUNCTION
+   #:open-declared-givens                   ; FUNCTION
    #:pattern-given-equations                ; FUNCTION
    #:given-evidence-equations               ; FUNCTION
    #:given-predicate=                       ; FUNCTION
@@ -2686,7 +2687,7 @@ Improvement, entailment and dictionary selection must all see the same fields."
                      (cond
                        ((or hidden (some #'ty-predicate-superclass-evidence fields))
                         (inherit-predicate-context
-                         pred (funcall (if (pattern-given-p pred) #'make-pattern-given #'make-ty-predicate)
+                         pred (funcall (given-constructor pred)
                                        :class (ty-predicate-class pred) :types (ty-predicate-types pred)
                                        :location (source:location pred) :superclass-evidence fields)))
                        ;; Cache only a no-op. Two dictionary paths can open different
@@ -2791,21 +2792,49 @@ This function will return the single functional dependency
                                          :superclass-evidence (ty-predicate-superclass-evidence p)
                                          :location (source:location p)))))
 
+(defun open-declared-givens (env preds enclosing)
+  (let ((givens (instantiate-context-superclasses env preds)))
+    (if (and enclosing (context-has-fundeps-p env givens))
+        (loop :for p :in givens
+              :collect (make-nested-given :class (ty-predicate-class p) :types (ty-predicate-types p)
+                                          :superclass-evidence (ty-predicate-superclass-evidence p)
+                                          :location (source:location p)))
+        givens)))
+
+(defun equate-given-outputs (subs left right)
+  (loop :for l :in left :for r :in right
+        :do (setf subs (unify-given subs l r ':all))
+        :finally (return subs)))
+
 (defun pattern-given-equations (env preds)
-  "Equalities justified by the supplied pattern dictionaries alone.
-For evidence comparison only: never apply these to inference or instance selection."
+  "Equalities justified by the supplied pattern dictionaries alone."
   (let ((givens (remove-if-not #'pattern-given-p preds)))
     (when givens
-      (flet ((equate-outputs (subs left right)
-               (loop :for l :in left :for r :in right
-                     :do (setf subs (unify-given subs l r ':all))
-                     :finally (return subs))))
-        (handler-case
-            (context-fundep-substitutions env givens
-                                          :superclasses #'context-superclasses
-                                          :unify-outputs #'equate-outputs)
-          ;; An inconsistent context is not a proof of an arbitrary conversion.
-          (context-fundep-conflict () nil))))))
+      (handler-case
+          (context-fundep-substitutions env givens :superclasses #'context-superclasses :unify-outputs #'equate-given-outputs)
+        (context-fundep-conflict () nil)))))
+
+(defun local-given-equations (env preds)
+  "Compare pattern views together, and newly supplied dictionaries with the
+enclosing givens. Two ordinary instance parameters are not a local refinement."
+  (unless (some #'nested-given-p preds)
+    (return-from local-given-equations (pattern-given-equations env preds)))
+  (flet ((fields (ps) (distinct-superclass-predicates env ps #'context-superclasses)))
+    (let* ((nested (fields (remove-if-not #'nested-given-p preds)))
+           (pattern (fields (remove-if-not #'pattern-given-p preds)))
+           (outer (fields (remove-if (lambda (p) (or (nested-given-p p) (pattern-given-p p))) preds)))
+           (local (append nested pattern)))
+      (handler-case
+          (loop :for subs := nil :then next
+                :for next := (compare-predicate-fundeps env local subs nil nil #'equate-given-outputs)
+                :when outer :do (setf next (compare-predicate-fundeps env nested next outer nil #'equate-given-outputs))
+                ;; A locally established equality may now identify the keys
+                ;; of two outer fields, without granting unrelated conversions.
+                :when (and next (rest outer))
+                  :do (setf next (compare-predicate-fundeps env outer next nil nil #'equate-given-outputs :new-keys-only t))
+                :when (equalp subs next) :return next)
+        ;; Contradictory givens are not evidence of an arbitrary equality.
+        (context-fundep-conflict () nil)))))
 
 (defun given-evidence-equations (env givens &optional freeze)
   "Conversions available when comparing actual dictionary fields in this scope, never inference bindings."
@@ -2819,14 +2848,14 @@ For evidence comparison only: never apply these to inference or instance selecti
                                               :fixed-variables (type-variables givens))
                ;; Inconsistent givens do not justify an arbitrary conversion.
                (context-fundep-conflict () nil))))
-         (pattern (when (some #'pattern-given-p givens)
-                    (pattern-given-equations env (apply-substitution freeze (apply-substitution private givens)))))
+         (proof (when (some (lambda (p) (or (pattern-given-p p) (nested-given-p p))) givens)
+                  (local-given-equations env (apply-substitution freeze (apply-substitution private givens)))))
          (local (if (and freeze private)
                     (loop :for s :in private
                           :collect (make-substitution :from (apply-substitution freeze (substitution-from s))
                                                       :to (apply-substitution freeze (substitution-to s))))
                     private)))
-    (if (and pattern local) (compose-substitution-lists pattern local) (or pattern local))))
+    (if (and proof local) (compose-substitution-lists proof local) (or proof local))))
 
 (defun given-predicate= (wanted given equations)
   "Compare a request with a real field; neither predicate supplies new equations."
@@ -3237,35 +3266,35 @@ that variable, so this falls back to the full instance list."
         (coalton-internal-type-error ()
           (values subs nil))))))
 
-(defun compare-predicate-fundeps (env preds subs against equations unify-outputs)
+(defun map-fundep-pairs (env preds against visit)
+  (loop :for remaining :on preds :for pred := (first remaining)
+        :for name := (ty-predicate-class pred) :for class := (lookup-class env name)
+        :for vars := (ty-class-class-variables class) :for types := (ty-predicate-types pred)
+        :when (ty-class-fundeps class)
+          :do (dolist (other (or against (rest remaining)))
+                (when (eq name (ty-predicate-class other))
+                  (dolist (fd (ty-class-fundeps class))
+                    (let* ((others (ty-predicate-types other))
+                           (l (project-elements (fundep-to fd) vars types))
+                           (r (project-elements (fundep-to fd) vars others)))
+                      ;; Shared outputs agree regardless of how large the keys are.
+                      (unless (every #'eq l r)
+                        (funcall visit pred other (project-elements (fundep-from fd) vars types)
+                                 (project-elements (fundep-from fd) vars others) l r))))))))
+
+(defun compare-predicate-fundeps (env preds subs against equations unify-outputs &key new-keys-only)
   "Relate outputs with equal determinants, within PREDS or from PREDS to AGAINST."
   (flet ((normalize (types)
            (let ((types (apply-substitution subs types)))
              (if equations (apply-substitution equations types) types))))
-    (loop :for remaining :on preds
-          :for pred := (first remaining)
-          :for class-name := (ty-predicate-class pred)
-          :for class := (lookup-class env class-name)
-          :for class-vars := (ty-class-class-variables class)
-          :for types := (ty-predicate-types pred)
-          :when (ty-class-fundeps class)
-            :do (dolist (other (or against (rest remaining)))
-                  (when (eq class-name (ty-predicate-class other))
-                    (handler-case
-                        (dolist (fundep (ty-class-fundeps class))
-                          (let* ((other-types (ty-predicate-types other))
-                                 (left (project-elements (fundep-to fundep) class-vars types))
-                                 (right (project-elements (fundep-to fundep) class-vars other-types)))
-                            ;; Shared outputs already agree regardless of how large the keys are.
-                            (when (and (not (every #'eq left right))
-                                       (every #'ty=
-                                              (normalize (project-elements (fundep-from fundep) class-vars types))
-                                              (normalize (project-elements (fundep-from fundep) class-vars other-types))))
-                              (setf subs (funcall unify-outputs subs (normalize left) (normalize right))))))
-                      (coalton-internal-type-error ()
-                        (error 'context-fundep-conflict
-                               :first-pred (apply-substitution subs pred)
-                               :second-pred (apply-substitution subs other))))))))
+    (map-fundep-pairs env preds against
+      (lambda (pred other keys other-keys l r)
+        (when (and (or (not new-keys-only) (not (every #'ty= keys other-keys)))
+                   (every #'ty= (normalize keys) (normalize other-keys)))
+          (handler-case (setf subs (funcall unify-outputs subs (normalize l) (normalize r)))
+            (coalton-internal-type-error ()
+              (error 'context-fundep-conflict :first-pred (apply-substitution subs pred)
+                                              :second-pred (apply-substitution subs other))))))))
   subs)
 
 (defun improve-independent-outputs (compare subs unify-outputs)
@@ -3303,16 +3332,13 @@ that variable, so this falls back to the full instance list."
                                      (lambda (s l r) (match-supplied-outputs s l r untouchables t remember-alias)))
         (compare subs #'full))))
 
-(defun ready-alias-variables (env facts variables)
-  "Release actual supplied names for determinants before names for their dependents.
-This only schedules existing equations; dependency edges are not type equalities."
-  (unless (rest variables) (return-from ready-alias-variables variables))
+(defun ready-dependency-variables (variables dependencies &optional break-cycle)
   (let ((inputs (make-hash-table :test #'eql)) (ready (make-hash-table :test #'eql))
         (upstream (make-hash-table :test #'eql)))
     (dolist (v variables)
       (let ((id (tyvar-id v)))
-        (setf (gethash id inputs) nil (gethash id ready) t)))
-    (loop :for (from . to) :in (collect-fundep-vars env facts)
+        (setf (gethash id inputs) nil (gethash id ready) v)))
+    (loop :for (from . to) :in dependencies
           :for keys := (mapcar #'tyvar-id (remove-if #'tyvar-rigid-p from))
           :when keys
             :do (dolist (key keys) (unless (nth-value 1 (gethash key inputs)) (setf (gethash key inputs) nil)))
@@ -3325,8 +3351,51 @@ This only schedules existing equations; dependency edges are not type equalities
         (when (or wait (some (lambda (id) (gethash id ready)) component))
           (dolist (id component)
             (setf (gethash id upstream) t)
-            (when wait (remhash id ready))))))
+            (when wait (remhash id ready)))
+          (when (and break-cycle (not wait) (rest component))
+            (let ((vars (loop :for id :in component :for v := (gethash id ready) :when v :collect v)))
+              (when (rest vars)
+                (dolist (v (set-difference vars (funcall break-cycle vars) :test #'ty=))
+                  (remhash (tyvar-id v) ready))))))))
     (remove-if-not (lambda (v) (gethash (tyvar-id v) ready)) variables)))
+
+(defun alias-comparison-dependencies (env facts aliases)
+  "Which supplied names would expose an FD comparison with new output information?
+Use their targets only to test keys, never as evidence or as inferred output types."
+  (let* ((hints (remove-if (lambda (s)
+                             (some (lambda (other)
+                                     (and (ty= (substitution-from s) (substitution-from other))
+                                          (not (ty= (substitution-to s) (substitution-to other)))))
+                                   aliases))
+                           aliases))
+         (vars (mapcar #'substitution-from hints)) (edges nil))
+    (flet ((same-keys (a b ss) (every #'ty= (apply-substitution ss a) (apply-substitution ss b))))
+      (map-fundep-pairs env (distinct-superclass-predicates env facts #'instantiate-superclasses) nil
+        (lambda (p q keys others l r)
+          (declare (ignore p q))
+          (when (and (not (every #'ty= keys others)) (same-keys keys others hints))
+            (let* ((different (loop :for a :in l :for b :in r
+                                    :unless (ty= (apply-substitution hints a) (apply-substitution hints b))
+                                      :append (list a b)))
+                   (outputs (intersection vars (type-variables different) :test #'ty=)))
+              (when outputs
+                (let ((needed (loop :for v :in (intersection vars (type-variables (append keys others)) :test #'ty=)
+                                    :unless (same-keys keys others (remove v hints :key #'substitution-from :test #'ty=))
+                                      :collect v)))
+                  (when needed (push (cons needed outputs) edges)))))))))
+    edges))
+
+(defun ready-alias-variables (env facts aliases)
+  "Release upstream supplied names first. Within a cycle, prefer the keys of
+comparisons that can actually fire before publishing their dependent aliases."
+  (let ((vars (remove-duplicates (mapcar #'substitution-from aliases) :test #'ty=))
+        (comparisons nil) (examined nil))
+    (if (rest vars)
+        (ready-dependency-variables vars (collect-fundep-vars env facts)
+          (lambda (cycle)
+            (unless examined (setf comparisons (alias-comparison-dependencies env facts aliases) examined t))
+            (if comparisons (ready-dependency-variables cycle comparisons) cycle)))
+        vars)))
 
 (defun select-supplied-aliases (env facts pairs subs untouchables select)
   (let ((aliases nil))
@@ -3334,10 +3403,13 @@ This only schedules existing equations; dependency edges are not type equalities
       (setf aliases (match-supplied-outputs aliases (list (apply-substitution subs (car pair)))
                                             (list (apply-substitution subs (cdr pair))) untouchables)))
     (when aliases
-      (let* ((vars (mapcar #'substitution-from aliases))
-             (ready (if (rest vars) (ready-alias-variables env (apply-substitution subs facts) vars) vars))
-             (allowed (if select (funcall select ready subs) ready)))
-        (remove-if-not (lambda (s) (member (substitution-from s) allowed :test #'ty=)) aliases)))))
+      (let* ((ready (when (rest aliases) (ready-alias-variables env (apply-substitution subs facts) aliases)))
+             (choices (if (rest aliases) (remove-if-not (lambda (s) (member (substitution-from s) ready :test #'ty=)) aliases)
+                          aliases)))
+        (if select
+            (let ((allowed (funcall select choices subs)))
+              (remove-if-not (lambda (s) (member (substitution-from s) allowed :test #'ty=)) choices))
+            choices)))))
 
 (defun public-supplied-substitutions (env wanted available equations untouchables select)
   (let* ((pairs nil)
@@ -3345,17 +3417,22 @@ This only schedules existing equations; dependency edges are not type equalities
                                        (lambda (l r) (push (cons l r) pairs)))))
     (compose-substitution-lists (select-supplied-aliases env wanted pairs subs untouchables select) subs)))
 
-(defun scoped-alias-selector (select local)
+(defun scoped-alias-selector (select local names visible)
   (when select
     (lambda (candidates subs)
       ;; The outer scheduler knows public variables, not the solver's
       ;; current representatives. Purely internal aliases need not wait.
-      (let* ((owners (loop :for v :in local
-                           :for reps := (intersection candidates (type-variables (apply-substitution subs v)) :test #'ty=)
+      (let* ((domains (mapcar #'substitution-from candidates))
+             (owners (loop :for v :in local
+                           :for reps := (intersection domains (type-variables (apply-substitution subs v)) :test #'ty=)
                            :when reps :collect (cons v reps)))
-             (allowed (when owners (funcall select (mapcar #'car owners))))
+             (allowed (when owners
+                        (funcall select
+                          (loop :for (v) :in owners
+                                :for ty := (apply-substitution names (apply-substitution candidates (apply-substitution subs v)))
+                                :collect (make-substitution :from v :to (if (subsetp (type-variables ty) visible :test #'ty=) ty v))))))
              (blocked (loop :for (v . reps) :in owners :unless (member v allowed :test #'ty=) :append reps)))
-        (set-difference candidates blocked :test #'ty=)))))
+        (set-difference domains blocked :test #'ty=)))))
 
 (defun improve-predicate-fundeps (env preds subs &key (unify-outputs #'unify-list) against equations untouchables supplied-p)
   (flet ((compare (s unify) (compare-predicate-fundeps env preds s against equations unify)))
@@ -3446,8 +3523,9 @@ The second value lists frozen operand variables opened only for hypothetical sup
                                   (not (member v captured :test #'ty=))
                                   (not (member v fixed-variables :test #'ty=)))
                          :collect s))))
-           (untouchables (mapcar #'substitution-to freeze))
-           (select (scoped-alias-selector select-aliases local))
+           (untouchables (apply-substitution freeze fixed))
+           (visible (unless private-parameters (union-tys vars (type-variables givens))))
+           (select (scoped-alias-selector select-aliases local names visible))
            (improved (cond
                        (supplied-p
                         (public-supplied-substitutions env (apply-substitution freeze wanted) (apply-substitution freeze available)
@@ -3464,7 +3542,6 @@ The second value lists frozen operand variables opened only for hypothetical sup
                                                                            (compose-substitution-lists matchable equations)
                                                                            equations)
                                                    :select-aliases select :untouchables untouchables)))))
-           (visible (unless private-parameters (union-tys vars (type-variables givens))))
            (hidden (unless private-parameters
                      (set-difference field-vars visible :test #'ty=)))
            (aliases (when (and equations hidden)
@@ -3611,8 +3688,9 @@ output, including one introduced by reducing an instance prerequisite.
 POSSIBLE-FIELDS only constrain hypothetical fallback comparisons; they are not FD facts or proof of a goal.
 GIVEN-EQUATIONS compare arguments under pattern evidence, not instance heads.
 SUPPLIER-EQUATIONS may additionally open protected variables for hypothetical matches only.
-UNTOUCHABLES are temporary skolems whose possible equality remains a constraint.
-SELECT-ALIASES, if supplied, selects which ready alias domains may be released in the caller's wider scope.
+UNTOUCHABLES include already rigid inputs as well as temporary skolems; a possible equality is not a binding.
+SELECT-ALIASES, if supplied, receives the ready alias substitutions and current substitution,
+and returns the domains whose aliases may be released in the caller's wider scope.
 FALLBACK-TRIAL is (GOAL . HISTORY) when probing a static alternative without nested probes.
 
 Signal FUNDEP-NONTERMINATION if improvement keeps specializing PREDS
