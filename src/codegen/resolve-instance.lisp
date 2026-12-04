@@ -217,8 +217,9 @@
                  :for path := (lookup-pred-base pred ctx-pred ctx-sym env equations)
                  :when path :return (build-call (reverse path)))))
     (or (lookup nil)
-        (when (find-if #'tc:pattern-given-p context :key #'car)
-          (let ((equations (tc:pattern-given-equations env (mapcar #'car context))))
+        (when (or (find-if #'tc:pattern-given-p context :key #'car)
+                  (and (rest context) (find-if #'tc:ty-predicate-superclass-evidence context :key #'car)))
+          (let ((equations (tc:given-evidence-equations env (mapcar #'car context))))
             (and equations (lookup equations)))))))
 
 (defun resolve-dict (pred context env)

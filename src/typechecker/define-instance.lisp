@@ -296,12 +296,13 @@ must not collapse distinct variables or specialize one to a concrete type.
                     (tc:scoped-fundep-substitutions env context nil nil before-fields :facts-only ':given)
                     tc:*given-superclass-expansions*))))))
 
+         (given-vars (tc:type-variables (list pred context (mapcar #'cdr given-expansions))))
          (instance-subs
            (if required-superclasses
                (with-fundep-errors (head-location env)
                  (let* ((solved (nth-value 1 (tc:solve-fundeps env (append required-superclasses context) head-subs
                                                                :given-expansions given-expansions)))
-                        (names (tc:representative-renamings (tc:type-variables (cons pred context)) solved)))
+                        (names (tc:representative-renamings given-vars solved)))
                    ;; A required superclass can also introduce a fresh name.
                    ;; Restore pure renamings, not a more general value arity.
                    (tc:compose-substitution-lists
@@ -340,14 +341,13 @@ must not collapse distinct variables or specialize one to a concrete type.
     (when required-superclasses
       ;; A given's hidden types are fixed by its dictionary too. Do not choose
       ;; one to fit a wanted superclass just because it is absent from the head.
-      (let* ((vars (tc:type-variables (list pred context (mapcar #'cdr given-expansions))))
-             (improved (tc:apply-substitution instance-subs vars)))
-        (unless (or (tc:match-list-p vars improved)
+      (let ((improved (tc:apply-substitution instance-subs given-vars)))
+        (unless (or (tc:match-list-p given-vars improved)
                     (and context
                          (with-fundep-errors (head-location env)
                            (let ((given-subs (nth-value 1 (tc:solve-fundeps env context nil
                                                                            :given-expansions given-expansions))))
-                             (tc:match-list-p (tc:apply-substitution given-subs vars) improved)))))
+                             (tc:match-list-p (tc:apply-substitution given-subs given-vars) improved)))))
           (tc-error "Instance missing context"
                     (tc-location head-location
                                  "cannot satisfy ~{~A~^, ~} without specializing the instance's type variables"

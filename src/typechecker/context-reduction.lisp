@@ -70,7 +70,7 @@ Returns (PREDS FOUNDP INSTANCE)"
            (type boolean check-superclasses-p)
            (values boolean))
   (let* ((super (mapcan (lambda (p) (superclass-closure env p)) preds))
-         (equations (pattern-given-equations env preds))
+         (equations (given-evidence-equations env preds))
          (fixed-vars (type-variables (append (cons pred preds)
                                              (mapcar #'cdr initial-stack))))
          (height-cache (make-hash-table :test #'eq))
@@ -102,7 +102,7 @@ Returns (PREDS FOUNDP INSTANCE)"
            (type ty-predicate-list preds)
            (type ty-predicate pred)
            (values boolean &optional))
-  (let ((equations (pattern-given-equations env preds)))
+  (let ((equations (given-evidence-equations env preds)))
     (some (lambda (given) (given-predicate= pred given equations))
           (mapcan (lambda (p) (superclass-closure env p)) preds))))
 

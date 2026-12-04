@@ -1632,6 +1632,126 @@
     (signals tc:tc-error (codegen-test-inspect "(define (wrong) (the Integer (returned #\\a)))"))
     (signals tc:tc-error (codegen-test-inspect "(define (wrong) (the Char (chained #\\a)))"))))
 
+(deftest deep-superclasses-keep-the-supplied-private-witness ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-struct Point (px Integer))
+      (define-class (Lookup :q :h (:q -> :h)) (look (:q -> :h)))
+      (define-class (GetR :h :r (:h -> :r)) (get-r (:h -> :r)))
+      (define-class ((Lookup :q :h) (GetR :h Point) => Hide :q))
+      (define-class (Lookup :q :h => Mid1 :q :h)) (define-instance (Lookup :q :h => Mid1 :q :h))
+      (define-class (Mid1 :q :h => Mid2 :q :h)) (define-instance (Mid1 :q :h => Mid2 :q :h))
+      (define-class (Mid2 :q :h => Returns2 :q) (ret2 (:q * :h -> Integer)))
+      (define-instance (Hide :q => Returns2 :q) (define (ret2 _q h) (.px (get-r h))))")
+    (codegen-test-compile
+     "(define-instance (Lookup Char Boolean) (define (look _) True))
+      (define-instance (GetR Boolean Point) (define (get-r b) (Point (if b 23 59))))
+      (define-instance (Hide Char))")
+    (is (= 23 (codegen-test-eval "(ret2 #\\a True)")))
+    (is (= 59 (codegen-test-eval "(noinline (ret2 #\\a False))")))
+    (signals tc:tc-error (codegen-test-inspect "(define (bad) (ret2 #\\a \"unrelated\"))"))))
+
+(deftest rank-fields-and-dependencies-alternate-to-stability ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-struct Point (px Integer)) (define-struct (Box :a) (value :a))
+      (define-class (StepA :a :b (:a -> :b)) (step-a (:a -> :b)))
+      (define-class (StepB :a :b (:a -> :b)) (step-b (:a -> :b)))
+      (define-class (StepC :a :b (:a -> :b)) (step-c (:a -> :b)))
+      (declare run-chain ((StepA :k (Box (List :k))) (StepB (List :k) (Box (Optional :k))) (StepC (Optional :k) Point)
+                 => :k * (forall (:q) ((StepA :q (Box (List :q))) (StepB (List :q) (Box (Optional :q)))
+                                       (StepC (Optional :q) Point) => :q -> Integer)) -> Integer))
+      (define (run-chain k f) (f k))
+      (declare chain ((StepA :k (Box (List :k))) (StepB (List :k) (Box (Optional :k))) (StepC (Optional :k) Point)
+                      => :k -> Integer))
+      (define (chain k) (run-chain k (fn (q) (.px (step-c (.value (step-b (.value (step-a q)))))))))
+      (define (chain-let k)
+        (run-chain k (fn (q) (let ((n (.px (step-c (.value (step-b (.value (step-a q)))))))) n))))")
+    (signals tc:tc-error
+      (codegen-test-inspect
+       "(declare missing ((forall (:q) ((StepA :q (Box (List :q))) (StepB (List :q) (Box (Optional :q)))
+                                         => :q -> Integer)) -> Integer))
+        (define (missing _) 0)
+        (define (bad) (missing (fn (q) (.px (step-c (.value (step-b (.value (step-a q)))))))))"))
+    (codegen-test-compile
+     "(define-instance (StepA Boolean (Box (List Boolean))) (define (step-a b) (Box [b])))
+      (define-instance (StepB (List Boolean) (Box (Optional Boolean)))
+        (define (step-b xs) (match xs ((Cons x _) (Box (Some x))) ((Nil) (Box None)))))
+      (define-instance (StepC (Optional Boolean) Point)
+        (define (step-c x) (match x ((Some (True)) (Point 31)) (_ (Point 17)))))")
+    (is (= 31 (codegen-test-eval "(chain True)")))
+    (is (= 17 (codegen-test-eval "(noinline (chain False))")))
+    (is (= 31 (codegen-test-eval "(chain-let True)")))))
+
+(deftest rank-builder-defaults-can-expose-a-field-determinant ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-struct (Wrapper :a) (inner :a))
+      (define-class (Next :a :b (:a -> :b)) (next-val (:a -> :b)))
+      (define-instance (Next (List :x) Integer) (define (next-val _) 42))
+      (define-class (Sink :b) (sink (:b -> Integer))) (define-instance (Sink Integer) (define (sink x) x))
+      (declare run-cb ((forall (:q) (:q -> Integer)) -> Integer)) (define (run-cb f) (f True))
+      (define (fold-one)
+        (run-cb (fn (q) (coalton/classes:fold (fn (acc w) (+ acc (sink (next-val (.inner w)))))
+                                              0 [(Wrapper (Cons q Nil))]))))")
+    (is (= 42 (codegen-test-eval "(fold-one)")))))
+
+(deftest named-keys-precede-dependent-aliases-across-groups ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-struct Point (px Integer)) (define-type OnlyI (declare OnlyI OnlyI))
+      (define-class (Route :a :b (:a -> :b)) (route (:a * :b -> Unit)))")
+    (let* ((qual (tc:parse-qualified-type-info
+                  (parse-form "((Route :k Point) (Route :j Point) => Point * :j -> Integer)" #'parser:parse-qualified-type)
+                  entry:*global-environment* nil nil))
+           (expected (tc:quantify (tc:type-variables qual) qual)))
+      (dolist (entry '(("together" "(route _k x) (route Unit d)
+                                   (match OnlyI ((OnlyI) (route d x) (route _j (Point 1))))")
+                       ("separate" "(route _k x) (match OnlyI ((OnlyI) (route Unit d)))
+                                   (match OnlyI ((OnlyI) (route d x) (route _j (Point 1))))")
+                       ("reordered" "(match OnlyI ((OnlyI) (route _j (Point 1)) (route d x)))
+                                    (match OnlyI ((OnlyI) (route Unit d))) (route _k x)")))
+        (codegen-test-compile
+         (format nil "(declare ~A ((Route :k :p) (Route Unit :j) => :k * :p * :j -> coalton/types:TypeScheme))
+                      (define (~A _k _p _j) (type-of (fn (x d) ~A (.px x))))" (first entry) (first entry) (second entry))))
+      (codegen-test-compile
+       "(define-instance (Route Char String) (define (route _ _) Unit))
+        (define-instance (Route Unit Boolean) (define (route _ _) Unit))")
+      (dolist (name '("together" "separate" "reordered"))
+        (let ((got (codegen-test-eval (format nil "(~A #\\a \"s\" True)" name))))
+          (is (tc:ty-scheme= expected got) "Reflected ~A as ~A" name got))))))
+
+(deftest inner-givens-name-outer-private-fields-only-locally ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-struct Point (px Integer))
+      (define-class (Key :q :p (:q -> :p)))
+      (define-class (GetR :h :r (:h -> :r)) (get-r (:h -> :r)))
+      (define-class ((Key :q :h) (GetR :h Point) => Hide :q))
+      (declare by-rank (forall (:q) (Hide :q => :q * ((forall (:p) (Key :q :p => :q * :p -> Integer)) -> Integer) -> Integer)))
+      (define (by-rank _q run) (run (fn (_q p) (.px (get-r p)))))
+      (declare by-local (forall (:q) (Hide :q => :q * ((forall (:p) (Key :q :p => :q * :p -> Integer)) -> Integer) -> Integer)))
+      (define (by-local _q run)
+        (let ((declare f (forall (:p) (Key :q :p => :q * :p -> Integer)))
+              (f (fn (_q p) (let ((n (.px (get-r p)))) n))))
+          (run f)))")
+    (signals tc:tc-error
+      (codegen-test-inspect
+       "(declare leak (forall (:q :other) (Hide :q => :q * :other *
+                         ((forall (:p) (Key :q :p => :q * :p -> Integer)) -> Integer) -> Integer)))
+        (define (leak q other run) (by-rank q run) (.px (get-r other)))"))
+    (signals tc:tc-error
+      (codegen-test-inspect
+       "(declare unrelated (forall (:q :r) (Hide :q => :q * :r *
+                         ((forall (:p) (Key :r :p => :r * :p -> Integer)) -> Integer) -> Integer)))
+        (define (unrelated _q _r run) (run (fn (_r p) (.px (get-r p)))))"))
+    (codegen-test-compile
+     "(define-instance (Key Char Boolean))
+      (define-instance (GetR Boolean Point) (define (get-r b) (Point (if b 43 71))))
+      (define-instance (Hide Char))")
+    (is (= 43 (codegen-test-eval "(by-rank #\\a (fn (f) (f #\\a True)))")))
+    (is (= 71 (codegen-test-eval "(noinline (by-local #\\a (fn (f) (f #\\a False))))")))))
+
 (deftest supplied-output-aliases-wait-for-independent-wanteds ()
   (with-codegen-test-environment
     (codegen-test-compile

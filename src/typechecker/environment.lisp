@@ -264,12 +264,14 @@
    #:instantiate-context-superclasses       ; FUNCTION
    #:refine-given-superclasses              ; FUNCTION
    #:pattern-given-equations                ; FUNCTION
+   #:given-evidence-equations               ; FUNCTION
    #:given-predicate=                       ; FUNCTION
    #:context-superclasses                   ; FUNCTION
    #:*given-superclass-expansions*          ; VARIABLE
    #:update-instance-fundeps                ; FUNCTION
    #:check-instance-fundep-consistency      ; FUNCTION
    #:scoped-fundep-substitutions            ; FUNCTION
+   #:ready-alias-variables                  ; FUNCTION
    #:pattern-input-scope                    ; FUNCTION
    #:improve-instance-parameters            ; FUNCTION
    #:solve-fundeps                          ; FUNCTION
@@ -2805,6 +2807,27 @@ For evidence comparison only: never apply these to inference or instance selecti
           ;; An inconsistent context is not a proof of an arbitrary conversion.
           (context-fundep-conflict () nil))))))
 
+(defun given-evidence-equations (env givens &optional freeze)
+  "Conversions available when comparing actual dictionary fields in this scope, never inference bindings."
+  (let* ((private
+           (when (and (rest givens) (some #'ty-predicate-superclass-evidence givens)
+                      (not (every #'pattern-given-p givens)))
+             ;; Only field-only names may move. In particular an inner given
+             ;; can name an older witness without assigning it in the caller.
+             (handler-case
+                 (scoped-fundep-substitutions env (instantiate-context-superclasses env givens) nil nil 0 :facts-only ':given
+                                              :fixed-variables (type-variables givens))
+               ;; Inconsistent givens do not justify an arbitrary conversion.
+               (context-fundep-conflict () nil))))
+         (pattern (when (some #'pattern-given-p givens)
+                    (pattern-given-equations env (apply-substitution freeze (apply-substitution private givens)))))
+         (local (if (and freeze private)
+                    (loop :for s :in private
+                          :collect (make-substitution :from (apply-substitution freeze (substitution-from s))
+                                                      :to (apply-substitution freeze (substitution-to s))))
+                    private)))
+    (if (and pattern local) (compose-substitution-lists pattern local) (or pattern local))))
+
 (defun given-predicate= (wanted given equations)
   "Compare a request with a real field; neither predicate supplies new equations."
   (or (type-predicate= wanted given)
@@ -3256,14 +3279,38 @@ that variable, so this falls back to the full instance list."
             :when (or (not blocked) (equalp subs next)) :return (values next blocked)
             :do (setf subs next)))))
 
-(defun ready-supplied-aliases (env facts aliases)
+(defun match-supplied-outputs (subs left right untouchables &optional independent remember-alias)
+  (loop :with blocked := nil :for l :in left :for r :in right
+        :do (cond
+              ((not untouchables) (setf subs (try-unify subs l r)))
+              (t (handler-case
+                     (multiple-value-bind (next deferred)
+                         (unify-scoped-outputs subs (list l) (list r) untouchables :independent independent)
+                       (setf subs next)
+                       (when deferred
+                         (setf blocked t)
+                         (when remember-alias (funcall remember-alias l r))))
+                   ;; A different supplied output does not prove this wanted.
+                   (coalton-internal-type-error () nil))))
+        :finally (return (values subs blocked))))
+
+(defun match-supplied-fundeps (env facts available subs equations untouchables remember-alias)
+  (unless available (return-from match-supplied-fundeps subs))
+  (flet ((compare (s unify) (compare-predicate-fundeps env facts s available equations unify))
+         (full (s l r) (match-supplied-outputs s l r untouchables)))
+    (if untouchables
+        (improve-independent-outputs #'compare subs
+                                     (lambda (s l r) (match-supplied-outputs s l r untouchables t remember-alias)))
+        (compare subs #'full))))
+
+(defun ready-alias-variables (env facts variables)
   "Release actual supplied names for determinants before names for their dependents.
 This only schedules existing equations; dependency edges are not type equalities."
-  (unless (rest aliases) (return-from ready-supplied-aliases aliases))
+  (unless (rest variables) (return-from ready-alias-variables variables))
   (let ((inputs (make-hash-table :test #'eql)) (ready (make-hash-table :test #'eql))
         (upstream (make-hash-table :test #'eql)))
-    (dolist (s aliases)
-      (let ((id (tyvar-id (substitution-from s))))
+    (dolist (v variables)
+      (let ((id (tyvar-id v)))
         (setf (gethash id inputs) nil (gethash id ready) t)))
     (loop :for (from . to) :in (collect-fundep-vars env facts)
           :for keys := (mapcar #'tyvar-id (remove-if #'tyvar-rigid-p from))
@@ -3279,7 +3326,36 @@ This only schedules existing equations; dependency edges are not type equalities
           (dolist (id component)
             (setf (gethash id upstream) t)
             (when wait (remhash id ready))))))
-    (remove-if-not (lambda (s) (gethash (tyvar-id (substitution-from s)) ready)) aliases)))
+    (remove-if-not (lambda (v) (gethash (tyvar-id v) ready)) variables)))
+
+(defun select-supplied-aliases (env facts pairs subs untouchables select)
+  (let ((aliases nil))
+    (dolist (pair (reverse pairs))
+      (setf aliases (match-supplied-outputs aliases (list (apply-substitution subs (car pair)))
+                                            (list (apply-substitution subs (cdr pair))) untouchables)))
+    (when aliases
+      (let* ((vars (mapcar #'substitution-from aliases))
+             (ready (if (rest vars) (ready-alias-variables env (apply-substitution subs facts) vars) vars))
+             (allowed (if select (funcall select ready subs) ready)))
+        (remove-if-not (lambda (s) (member (substitution-from s) allowed :test #'ty=)) aliases)))))
+
+(defun public-supplied-substitutions (env wanted available equations untouchables select)
+  (let* ((pairs nil)
+         (subs (match-supplied-fundeps env wanted available nil equations untouchables
+                                       (lambda (l r) (push (cons l r) pairs)))))
+    (compose-substitution-lists (select-supplied-aliases env wanted pairs subs untouchables select) subs)))
+
+(defun scoped-alias-selector (select local)
+  (when select
+    (lambda (candidates subs)
+      ;; The outer scheduler knows public variables, not the solver's
+      ;; current representatives. Purely internal aliases need not wait.
+      (let* ((owners (loop :for v :in local
+                           :for reps := (intersection candidates (type-variables (apply-substitution subs v)) :test #'ty=)
+                           :when reps :collect (cons v reps)))
+             (allowed (when owners (funcall select (mapcar #'car owners))))
+             (blocked (loop :for (v . reps) :in owners :unless (member v allowed :test #'ty=) :append reps)))
+        (set-difference candidates blocked :test #'ty=)))))
 
 (defun improve-predicate-fundeps (env preds subs &key (unify-outputs #'unify-list) against equations untouchables supplied-p)
   (flet ((compare (s unify) (compare-predicate-fundeps env preds s against equations unify)))
@@ -3314,18 +3390,20 @@ This only schedules existing equations; dependency edges are not type equalities
 
 (defun scoped-fundep-substitutions (env preds givens subs watermark
                                     &key private-parameters fixed-variables scope-watermark protected-inputs possible-fields
-                                      pattern-scope facts-only defer-aliases)
+                                      pattern-scope facts-only select-aliases)
   "Improve fresh variables in PREDS without specializing the enclosing scope.
 A private instance parameter may name a dictionary's hidden field; a reflected type may not.
 FACTS-ONLY compares the heads and inherited FDs without selecting instances.
 With :GIVEN, improve the actual dictionaries' own fresh field types rather than opening hypothetical fields.
+With :SUPPLIED, compare only the public wanted heads against fields available at this site.
 The second value lists frozen operand variables opened only for hypothetical supplier matches."
   (unless preds (return-from scoped-fundep-substitutions nil))
   (when (and facts-only (not (context-has-fundeps-p env preds)))
     (return-from scoped-fundep-substitutions nil))
   (let* ((wanted (if subs (apply-substitution subs preds) preds))
          (given-facts-p (eq facts-only ':given))
-         (facts (when facts-only
+         (supplied-p (eq facts-only ':supplied))
+         (facts (when (and facts-only (not supplied-p))
                   (distinct-superclass-predicates env wanted (if given-facts-p #'context-superclasses #'instantiate-superclasses))))
          (vars (type-variables (if given-facts-p facts wanted))))
     (when (and private-parameters (notany (lambda (v) (>= (tyvar-id v) watermark)) vars))
@@ -3351,9 +3429,11 @@ The second value lists frozen operand variables opened only for hypothetical sup
                                      :from v :to (make-skolem :kind (kind-of v) :source-name (tyvar-source-name v)
                                                               :allow-result-p (tyvar-allow-result-p v)))))
            (names (loop :for s :in freeze :collect (make-substitution :from (substitution-to s) :to (substitution-from s))))
-           (equations (let ((proofs (cond (given-facts-p wanted) ((not facts-only) givens))))
-                        (when (some #'pattern-given-p proofs)
-                          (pattern-given-equations env (apply-substitution freeze proofs)))))
+           (equations (cond
+                        (given-facts-p
+                         (when (some #'pattern-given-p wanted)
+                           (pattern-given-equations env (apply-substitution freeze wanted))))
+                        ((or supplied-p (not facts-only)) (given-evidence-equations env givens freeze))))
            ;; An input allocated inside the operand can still coincide with a
            ;; supplier after the arm. It remains rigid for the actual FD solve.
            (matchable
@@ -3367,18 +3447,23 @@ The second value lists frozen operand variables opened only for hypothetical sup
                                   (not (member v fixed-variables :test #'ty=)))
                          :collect s))))
            (untouchables (mapcar #'substitution-to freeze))
-           (improved (if facts-only
-                         (close-predicate-fundeps env (apply-substitution freeze facts) #'unify-list
-                                                 :untouchables untouchables :supplied-p given-facts-p :equations equations)
-                         (nth-value 1 (solve-fundeps env (apply-substitution freeze wanted) nil
-                                       :available (apply-substitution freeze available)
-                                       :possible-fields (apply-substitution freeze possible-fields)
-                                       :given-equations equations
-                                       :supplier-equations (if matchable
-                                                               (compose-substitution-lists matchable equations)
-                                                               equations)
-                                       :defer-aliases defer-aliases
-                                       :untouchables untouchables))))
+           (select (scoped-alias-selector select-aliases local))
+           (improved (cond
+                       (supplied-p
+                        (public-supplied-substitutions env (apply-substitution freeze wanted) (apply-substitution freeze available)
+                                                       equations untouchables select))
+                       (facts-only
+                        (close-predicate-fundeps env (apply-substitution freeze facts) #'unify-list
+                                                 :untouchables untouchables :supplied-p given-facts-p :equations equations))
+                       (t
+                        (nth-value 1 (solve-fundeps env (apply-substitution freeze wanted) nil
+                                                   :available (apply-substitution freeze available)
+                                                   :possible-fields (apply-substitution freeze possible-fields)
+                                                   :given-equations equations
+                                                   :supplier-equations (if matchable
+                                                                           (compose-substitution-lists matchable equations)
+                                                                           equations)
+                                                   :select-aliases select :untouchables untouchables)))))
            (visible (unless private-parameters (union-tys vars (type-variables givens))))
            (hidden (unless private-parameters
                      (set-difference field-vars visible :test #'ty=)))
@@ -3493,14 +3578,14 @@ The second value lists frozen operand variables opened only for hypothetical sup
               :when common :collect (make-substitution :from v :to common))))))
 
 (defun common-fallback-improvement (env goal suppliers available possible-fields equations supplier-equations untouchables history
-                                    defer-aliases)
+                                    select-aliases)
   "Try the static alternative in isolation. Keep only a refinement of GOAL valid for every possible supplier."
   (let* ((hook *instance-selection-hook*) (selections nil)
          (*instance-selection-hook* (and hook (lambda (p inst) (push (cons p inst) selections))))
          (trial (handler-case
                     (nth-value 1 (solve-fundeps env (list goal) nil :available available :possible-fields possible-fields
                                                :given-equations equations :supplier-equations supplier-equations
-                                               :untouchables untouchables :defer-aliases defer-aliases
+                                               :untouchables untouchables :select-aliases select-aliases
                                                :fallback-trial (cons goal history)))
                   ;; Failure of this unselected path does not rule out a supplied dictionary.
                   ((or ambiguous-instance-error context-fundep-conflict fundep-nontermination) () nil)))
@@ -3512,7 +3597,7 @@ The second value lists frozen operand variables opened only for hypothetical sup
         common))))
 
 (defun solve-fundeps (env preds subs &key given-expansions available possible-fields given-equations
-                                       (supplier-equations given-equations) untouchables fallback-trial defer-aliases)
+                                       (supplier-equations given-equations) untouchables fallback-trial select-aliases)
   "First, this function creates and applies substitutions to preds based
 on functional dependencies that constrain them with respect to one
 another, and then this function creates and applies substitutions to
@@ -3527,7 +3612,7 @@ POSSIBLE-FIELDS only constrain hypothetical fallback comparisons; they are not F
 GIVEN-EQUATIONS compare arguments under pattern evidence, not instance heads.
 SUPPLIER-EQUATIONS may additionally open protected variables for hypothetical matches only.
 UNTOUCHABLES are temporary skolems whose possible equality remains a constraint.
-When DEFER-ALIASES is supplied, notify it instead of committing a protected field alias: the caller has more goals.
+SELECT-ALIASES, if supplied, selects which ready alias domains may be released in the caller's wider scope.
 FALLBACK-TRIAL is (GOAL . HISTORY) when probing a static alternative without nested probes.
 
 Signal FUNDEP-NONTERMINATION if improvement keeps specializing PREDS
@@ -3617,34 +3702,16 @@ without reaching a fixed point within +FUNDEP-MAX-DEPTH+ rounds."
                         (multiple-value-bind (origin present) (gethash p origins)
                           (and present (eq (car origin) (cdr fallback-trial))))))
                  (remember-alias (l r)
-             (unless seen-aliases (setf seen-aliases (make-hash-table :test #'equalp)))
-             (let ((pair (cons l r)))
-               (unless (gethash pair seen-aliases)
-                 (setf (gethash pair seen-aliases) t)
-                 (push pair deferred-aliases))))
-           (match-outputs (subs left right &optional independent)
-                   (loop :with blocked := nil :for l :in left :for r :in right
-                         :do (cond
-                               ((not untouchables) (setf subs (try-unify subs l r)))
-                               (t (handler-case
-                                      (multiple-value-bind (next deferred)
-                                          (unify-scoped-outputs subs (list l) (list r) untouchables :independent independent)
-                                        (setf subs next)
-                                        (when deferred
-                                          (setf blocked t)
-                                          (when independent (remember-alias l r))))
-                                    ;; A different supplied output does not prove this wanted.
-                                    (coalton-internal-type-error () nil))))
-                         :finally (return (values subs blocked))))
+                   (unless seen-aliases (setf seen-aliases (make-hash-table :test #'equalp)))
+                   (let ((pair (cons l r)))
+                     (unless (gethash pair seen-aliases)
+                       (setf (gethash pair seen-aliases) t)
+                       (push pair deferred-aliases))))
                  (match-available (facts subs)
                    ;; A static alternative cannot get its root output from
                    ;; the very supplier it is being compared with.
                    (when fallback-trial (setf facts (remove-if #'trial-root-p facts)))
-                   (flet ((compare (s unify)
-                            (compare-predicate-fundeps env facts s available given-equations unify)))
-                     (if untouchables
-                         (improve-independent-outputs #'compare subs (lambda (s l r) (match-outputs s l r t)))
-                         (compare subs #'match-outputs))))
+                   (match-supplied-fundeps env facts available subs given-equations untouchables #'remember-alias))
                  (relate (facts subs &optional against)
                    (improve-predicate-fundeps env facts subs :against against :equations given-equations
                                               :untouchables untouchables))
@@ -3792,23 +3859,14 @@ without reaching a fixed point within +FUNDEP-MAX-DEPTH+ rounds."
                              (setf suppliers (possible-suppliers goal candidates supplier-equations)))
                            (when suppliers
                              (let ((common (common-fallback-improvement env goal suppliers available possible-fields given-equations
-                                                                        supplier-equations untouchables history defer-aliases)))
+                                                                        supplier-equations untouchables history select-aliases)))
                                (when common (setf new-subs (compose-substitution-lists common new-subs)))))))))
                    ;; A later round can expose a determinant, even after the
                    ;; original goal has reduced to its instance prerequisites.
                    (when (and deferred-aliases (not preds-generated) (equalp new-subs subs))
-                     (let ((aliases nil))
-                       (dolist (pair (reverse deferred-aliases))
-                         (setf aliases (match-outputs aliases (list (apply-substitution subs (car pair)))
-                                                              (list (apply-substitution subs (cdr pair))))))
-                       (cond
-                         ((null aliases) (setf deferred-aliases nil seen-aliases nil))
-                         (defer-aliases (funcall defer-aliases))
-                         (t (let ((ready (if (rest aliases)
-                                             (ready-supplied-aliases env (apply-substitution subs (append input-preds preds passive-fields))
-                                                                     aliases)
-                                             aliases)))
-                              (setf new-subs (compose-substitution-lists ready subs)))))))
+                     (let ((aliases (select-supplied-aliases env (append input-preds preds passive-fields)
+                                                             deferred-aliases subs untouchables select-aliases)))
+                       (when aliases (setf new-subs (compose-substitution-lists aliases subs)))))
                    (cond
                      ((equalp new-subs subs)
                       (unless preds-generated (return-from solve-fundeps (values preds subs)))

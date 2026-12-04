@@ -57,7 +57,11 @@ the Unicode alias `∀` for `forall`.
 - An explicitly quantified type may also refer to enclosing scoped variables.
   Any other type variable must appear in its binder list.
 - A polymorphic callback can use dictionaries supplied by an enclosing function
-  together with its own constraints. A field lookup in the callback can wait
+  together with its own constraints. For example, a callback constraint can name
+  the result type of an enclosing dictionary's functional dependency. That name
+  is available inside the callback, not to the code that follows it.
+- A field lookup can determine the key of another overloaded call, whose result
+  can in turn determine the next field. A lookup in the callback can wait
   for the enclosing expression to determine the struct only if neither the
   receiver nor the field result depends on a type local to the callback.
 
