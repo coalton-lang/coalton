@@ -47,7 +47,7 @@
 
 \title{The type system of Coalton}
 \author{}
-\date{Source revision \texttt{0b0eeffefa95}, based on \texttt{fd01c1db}}
+\date{Source revision \texttt{40158c6d2dad}, based on \texttt{fd01c1db}}
 \begin{document}
 \maketitle
 
@@ -756,9 +756,15 @@ given expansions when supplied). \src{solve-fundeps} iterates:
       \emph{equal} determinant vectors, unify its dependent vectors,
       signalling a conflict on failure. In scoped improvement, a comparison
       that would require changing a protected input stays a constraint;
-      incompatible concrete outputs still conflict. Even a hypothetical
-      assignment must satisfy the whole dependent vector at once. In a
-      pattern scope, compare arguments under the equations of the supplied dictionaries.
+      other components of the same output can still improve. For example,
+      comparing pairs $(p,x)$ and $(\Int,\mathsf{Point})$ can fix
+      $x$ to $\mathsf{Point}$ without assigning $\Int$ to a protected $p$.
+      If any equation was deferred, check the compared facts again under
+      one hypothetical substitution, opening only the temporarily protected
+      variables. Repeat until no new determinants coincide. A contradiction
+      rejects the context; neither the trial assignments nor the equalities
+      exposed only by them are exported. Pairwise satisfiability is not
+      sufficient. In a pattern scope, compare arguments under the equations of the supplied dictionaries.
       This lets a fresh intermediate type use a proved output equality;
       the equations are not substitutions on the caller or on a candidate
       instance head.
@@ -1207,6 +1213,10 @@ arm or reflected operand bounds which variables may improve; an
 intervening local binding is not such a boundary. With no dictionaries
 in ordinary code, the usual instance-based improvement still applies.
 Thus an FD may determine an enclosing flexible receiver before checking its accessor.
+In an ordinary indexed arm, a block binding can also pass a pending field
+lookup on a captured receiver to the enclosing check. Hold its field type
+fixed for generalization, transitively for a chain of fields. A receiver
+local to the initializer and not so determined is still ambiguous.
 The initializer's own boundary still limits private choices to proved
 uses that do not determine its outward interface.
 If collection defaulting exposes another prerequisite, it inherits the
@@ -1357,6 +1367,11 @@ names to $\bar s$, and check with a private result-proof scope. Resolve its
 saved branch predicates before relaxing any skolem. Improve wanteds
 before and after accessor solving with the quantified and enclosing
 dictionaries; an unresolved receiver involving a local skolem is ambiguous.
+The quantified predicates are supplied hypotheses. Compare their own FDs
+using the actual superclass fields: two dictionaries can name different
+outputs of the same dependency and so determine each other's fresh hidden
+types. This requires neither selecting instances nor assigning variables
+from before the rank check.
 The rank check and its builder-defaulting pass respect the same protected
 inputs and arm guards as a local declaration. For every substitution
 whose domain was allocated before $m$, inspect the substituted range; also
@@ -1740,8 +1755,11 @@ transfer control. \code{catch}/\code{handle} check their guarded expression
 and every handler body at one result (including a pack); their patterns
 are restricted to admissible exception tests, optionally typed, or
 wildcards. \code{resumable} requires a \emph{single} result for its guarded
-expression and branches, and resumption-constructor patterns. These
-checks do not ensure that a dynamically applicable handler exists.
+expression and branches, and resumption-constructor patterns. A hidden
+type opened by a nested payload pattern belongs to that handler. A sibling
+that opens no hidden type does not freeze the surrounding inference inputs,
+even when its payload constructor uses a declared signature. These checks do
+not ensure that a dynamically applicable handler exists.
 \code{protect} preserves the guarded expression's result sequence and
 discards the cleanup result. \code{type-of} checks its operand with the
 lexical givens and index equations, but with its own result choices and
