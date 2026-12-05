@@ -3439,12 +3439,17 @@ materialized AVAILABLE fields and comparison EQUATIONS, never hypothetical suppl
           (lambda (members)
             ;; Release the keys of enabled comparisons, not an unrelated
             ;; member of the same cycle whose output may settle next round.
-            (flet ((unlocks-p (v)
-                     (loop :for (from . to) :in comparisons
-                           :thereis (and (member v from :test #'ty=)
-                                         (some (lambda (w) (and (not (ty= v w)) (member w members :test #'ty=))) to)))))
-              (let ((ready (ready-dependency-variables members comparisons)))
-                (or (remove-if-not #'unlocks-p ready) ready)))))))))
+            (let ((ready (ready-dependency-variables members comparisons))
+                  (complete nil) (partial nil))
+              (loop :for (need . outputs) :in comparisons
+                    :for affected := (intersection outputs members :test #'ty=)
+                    :when affected
+                      :do (let ((whole-key-p (subsetp need ready :test #'ty=)))
+                            (dolist (v need)
+                              (when (and (member v ready :test #'ty=)
+                                         (some (lambda (w) (not (ty= v w))) affected))
+                                (if whole-key-p (pushnew v complete :test #'ty=) (pushnew v partial :test #'ty=))))))
+              (or complete partial ready))))))))
 
 (defun select-supplied-aliases (env facts pairs subs untouchables select available equations)
   (let ((aliases nil))
@@ -3810,9 +3815,9 @@ without reaching a fixed point within +FUNDEP-MAX-DEPTH+ rounds."
                                 1
                                 (improve-predicate-with-index pred subs index)))))
 
-      ;; If no predicates have fundeps or instance-head improvements,
-      ;; then exit early.
-      (unless (or (context-has-fundeps-p env preds) (context-has-fundeps-p env candidates)
+      ;; Even a class with no FDs may have a selected dictionary whose
+      ;; prerequisites determine the type of a captured field or collection.
+      (unless (or on-parameters (context-has-fundeps-p env preds) (context-has-fundeps-p env candidates)
                   (instance-improvementp preds))
         (return-from solve-fundeps (values preds subs)))
 

@@ -43,6 +43,7 @@ weight: 160
 - Local [`declare`](/manual/operators/declare/) forms in the binding list constrain the named bindings.
 - Non-expansive bindings (functions, variables, literals, and constructor applications) are generalized to polymorphic types inside the body; expansive bindings follow the relaxed value restriction.
 - A local function shares the type of a value it captures. If field lookup or collection defaulting determines that the value is an `Optional :a`, every call uses the same `:a`, even if it was an unknown type when the initializer was first checked. An independent argument of the function can still be polymorphic. Inside an indexed match, the enclosing expression can determine a receiver's struct type without turning an unresolved field into a polymorphic accessor.
+- A field lookup can wait for a captured argument's type when a selected instance prerequisite determines the receiver from that argument. This works for a local binding or a `rec` initializer; it does not require a collection literal in the initializer.
 - Use [`let*`](/manual/operators/let-star/) when you want strict top-to-bottom sequential evaluation without mutual visibility across bindings.
 
 ### Shorthand `let` in bodies

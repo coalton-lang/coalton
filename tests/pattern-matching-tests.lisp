@@ -2038,6 +2038,104 @@
     (is (= 8 (codegen-test-eval "(snd (rec-rows (ARow 1)))")))
     (is (= 4 (codegen-test-eval "(supplied-rows Unit)")))))
 
+(deftest a-later-builder-can-belong-to-the-caller ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-struct Flag (keep Boolean))
+      (define (prepend-zero x)
+        (let ((f (fn (y) (fold (fn (acc item) (if True acc item)) x [(Some [y])]))))
+          (match (f (the Integer 1)) ((Some xs) (Cons 0 xs)) ((None) Nil))))
+      (define (after-field x)
+        (let ((f (fn (y) (fold (fn (acc flag) (if (.keep flag) acc (fold (fn (a v) (if True a v)) acc [(Some [y])])))
+                                x [(Flag True)]))))
+          (the (Optional (List Integer)) (f (the Integer 3)))))")
+    (dolist (case '(("PREPEND-ZERO" "(Optional (List Integer) -> List Integer)")
+                    ("AFTER-FIELD" "(Optional (List Integer) -> Optional (List Integer))")))
+      (let ((actual (tc:lookup-value-type entry:*global-environment* (intern (first case))))
+            (expected (tc:parse-ty-scheme (parse-form (second case) #'parser:parse-qualified-type) entry:*global-environment*)))
+        (is (tc:ty-scheme= expected actual) "The caller's list was defaulted or generalized: ~A" actual)))
+    (is (codegen-test-eval "(== (Cons 0 (Cons 7 Nil)) (prepend-zero (Some (Cons (the Integer 7) Nil))))"))))
+
+(deftest builders-can-determine-one-another-without-field-lookups ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-class (Pick :k :c (:k -> :c)) (pick (:k * :c -> Boolean)))
+      (define-instance (Pick Unit (List Boolean)) (define (pick _ c) (== c (Cons True Nil))))
+      (declare fold-first (Foldable :t => :t :a * (:b * :a -> :b) * :b -> :b))
+      (define (fold-first xs f init) (fold f init xs))
+      (define (items-last b) (fold (fn (_ k) (pick k [b])) False [Unit]))
+      (define (items-first b) (fold-first [Unit] (fn (_ k) (pick k [b])) False))")
+    (let ((expected (tc:parse-ty-scheme (parse-form "(Boolean -> Boolean)" #'parser:parse-qualified-type) entry:*global-environment*)))
+      (dolist (name '("ITEMS-LAST" "ITEMS-FIRST"))
+        (is (tc:ty-scheme= expected (tc:lookup-value-type entry:*global-environment* (intern name))))))
+    (is (codegen-test-eval "(items-last True)"))
+    (is (not (codegen-test-eval "(noinline (items-first False))")))
+    (let ((source (source:make-source-string "(fold (fn (_ k) (pick k [True])) False [Unit])")))
+      (with-open-stream (stream (source:source-stream source))
+        (is (eval (entry:expression-entry-point (parser:with-reader-context stream (parser:read-expression stream source)))))))))
+
+(deftest selected-inputs-can-defer-a-field-without-a-literal ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-struct Row (px Integer))
+      (define-class (Key :k :v (:k -> :v) (:v -> :k)) (get-row (:k -> :v)))
+      (define-instance (Key Unit Row) (define (get-row _) (Row 17)))
+      (define-class (Via :k :v (:v -> :k)) (via (:k -> :v)))
+      (define-instance (Key :k :v => Via :k :v) (define (via k) (get-row k)))
+      (define-class (Relay :k :v) (relay-row (:k -> :v)))
+      (define-instance (Via :k :v => Relay :k :v) (define (relay-row k) (via k)))
+      (define (plain k) (let ((n (.px (via k)))) (the Unit k) n))
+      (define (via-relay k) (let ((declare n Integer) (n (.px (relay-row k)))) (the Unit k) n))")
+    (is (= 17 (codegen-test-eval "(noinline (plain Unit))")))
+    (is (= 17 (codegen-test-eval "(via-relay Unit)")))
+    (signals tc:tc-error
+      (codegen-test-inspect "(declare not-a-row (Relay :k :v => :k * :v -> Integer))
+                             (define (not-a-row k v) (.px (if True v (relay-row k))))"))))
+
+(deftest rec-initializer-inputs-can-determine-a-body-literal ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-struct ARow (av Integer)) (define-struct BRow (bv Integer))
+      (define-class (ChooseRows :a :c (:a -> :c)) (select-rows (:a * :c -> :c)) (make-rows (:a -> :c)))
+      (define-instance (ChooseRows ARow (List BRow))
+        (define (select-rows _ c) c) (define (make-rows _) (Cons (BRow 11) Nil)))
+      (define-class (PassRows :a :c) (pass-rows (:a * :c -> :c)) (initial-rows (:a -> :c)))
+      (define-instance (ChooseRows :a :c => PassRows :a :c)
+        (define (pass-rows a c) (select-rows a c)) (define (initial-rows a) (make-rows a)))
+      (define (loop-rows flag k)
+        (let n = (rec again ((xs (initial-rows k)))
+                   (fold (fn (m b) (+ m (.bv b))) (the Integer 0) (if flag xs [(BRow 8)]))))
+        (Tuple (the ARow k) n))
+      (define (count-rows flag k)
+        (let n = (rec again ((xs (initial-rows k)))
+                   (fold (fn (m _) (+ m 1)) (the Integer 0) (if flag xs [(BRow 8) (BRow 9)]))))
+        (Tuple (the ARow k) n))")
+    (is (= 11 (codegen-test-eval "(snd (loop-rows True (ARow 1)))")))
+    (is (= 8 (codegen-test-eval "(snd (noinline (loop-rows False (ARow 1))))")))
+    (is (= 1 (codegen-test-eval "(snd (count-rows True (ARow 1)))")))
+    (is (= 2 (codegen-test-eval "(snd (count-rows False (ARow 1)))")))))
+
+(deftest cyclic-comparisons-wait-for-the-whole-key ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-struct Row (px Integer))
+      (define-class (Route :a :b (:a -> :b)) (route (:a * :b -> Unit)))
+      (declare inspect-keys ((Route Unit :j) (Route Char :q) (Route String :p) => :j * :q * :p -> coalton/types:TypeScheme))
+      (define (inspect-keys _j _q _p)
+        (type-of (fn (d e x) (route Unit d) (route #\\c e) (route \"\" x) (route d e) (route _j True)
+                    (route e x) (route True (Row 1)) (route x d)
+                    (route (Tuple e x) e) (route (Tuple _q _p) True) (.px x))))")
+    (let* ((qual (tc:parse-qualified-type-info
+                  (parse-form "((Route Char Boolean) (Route String Row) (Route :j Boolean) (Route Boolean Row)
+                                (Route Row :j) (Route (Tuple Boolean Row) Boolean) (Route (Tuple :q :p) Boolean)
+                                => :j * Boolean * Row -> Integer)" #'parser:parse-qualified-type) entry:*global-environment* nil nil))
+           (expected (tc:quantify (tc:type-variables qual) qual)))
+      (codegen-test-compile "(define-instance (Route Unit Char) (define (route _ _) Unit))
+                             (define-instance (Route Char String) (define (route _ _) Unit))
+                             (define-instance (Route String Integer) (define (route _ _) Unit))")
+      (let ((got (codegen-test-eval "(inspect-keys #\\j \"q\" (the Integer 0))")))
+        (is (tc:ty-scheme= expected got) "A partially known compound key changed the public scheme: ~A" got)))))
+
 (deftest unchanged-output-components-do-not-order-aliases ()
   (with-codegen-test-environment
     (codegen-test-compile

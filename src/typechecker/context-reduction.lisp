@@ -17,7 +17,8 @@
    #:substitution-list)
   (:import-from
    #:coalton-impl/typechecker/fundeps
-   #:closure)
+   #:closure
+   #:generic-closure)
   (:local-nicknames
    (#:util #:coalton-impl/util))
   (:export
@@ -30,7 +31,8 @@
    #:split-context                      ; FUNCTION
    #:default-preds                      ; FUNCTION
    #:builder-context-p                  ; FUNCTION
-   #:builder-representation-defaults    ; FUNCTION
+   #:field-input-closure                ; FUNCTION
+   #:next-builder-default               ; FUNCTION
    #:default-builder-context            ; FUNCTION
    #:default-subs                       ; FUNCTION
    ))
@@ -295,27 +297,54 @@ Returns (VALUES deferred-preds retained-preds defaultable-preds)"
         :when candidates
           :append (ambiguity-preds ambig)))
 
-(defun default-builder-subs (env tvars preds choose)
-  "Default unknown collection heads, leaving heads in TVARS for their caller."
-  (declare (type environment env)
-           (type tyvar-list tvars)
-           (type ty-predicate-list preds)
-           (values substitution-list &optional))
-  (loop :with subs := nil :with choices := nil
-        :for pred :in preds
-        :for applied-pred := (apply-substitution subs pred)
-        :for default := (builder-default-type env applied-pred)
-        :for collection := (and default (first (ty-predicate-types applied-pred)))
+(defun builder-default-choices (env fixed preds)
+  "Propose a complete unifier for each eligible literal without applying it to the others."
+  (loop :for pred :in preds
+        :for default := (builder-default-type env pred)
+        :for collection := (and default (first (ty-predicate-types pred)))
         :for head := (and collection (first (flatten-type collection)))
-        :when (and default (tyvar-p head) (not (member head tvars :test #'ty=)))
-          ;; Unify the whole type: a Foldable consumer exposes :f :a, and
-          ;; defaulting :f to Seq must also relate :a to the builder's elements.
-          :do (let ((step (handler-case (unify nil collection default)
-                            ((or unification-error infinite-type-unification-error kind-mismatch-error) () nil))))
-                (when step
-                  (if choose (push (cons head step) choices)
-                      (setf subs (compose-substitution-lists step subs)))))
-        :finally (return (if (and choose choices) (funcall choose (nreverse choices)) subs))))
+        :for step := (when (and (tyvar-p head) (not (member head fixed :test #'ty=)))
+                       (handler-case (unify nil collection default)
+                         ((or unification-error infinite-type-unification-error kind-mismatch-error) () nil)))
+        :when step :collect (cons head step)))
+
+(defun field-input-closure (vars deps)
+  ;; A concrete FD key may improve a type, but does not make it caller-owned.
+  (when vars (generic-closure vars (remove-if-not #'car deps) :test #'ty=)))
+
+(defun builder-choice-variables (choice)
+  ;; Either side of an element equation may contain the next determinant.
+  (destructuring-bind (head . step) choice
+    (union-tys (list head)
+               (loop :for s :in step :for from := (substitution-from s)
+                     :unless (ty= from head) :append (cons from (type-variables (substitution-to s)))))))
+
+(defun next-builder-default (env fixed preds subs links parameters)
+  "Return one representation unifier and the reduced context. The next choice
+must use fresh dependencies and ownership, even when no field is pending."
+  (let* ((*builder-class-cache* nil)
+         (reduced (reduce-context env preds subs)))
+    (unless (some (lambda (p) (builder-class-kind (ty-predicate-class p))) reduced)
+      (return-from next-builder-default (values nil reduced)))
+    (let* ((fds (collect-fundep-vars env (apply-substitution subs (append preds parameters))))
+           (deps (append links fds))
+           (fixed (field-input-closure (type-variables (apply-substitution subs fixed)) deps))
+           (choices (builder-default-choices env fixed reduced)))
+      (unless (rest choices) (return-from next-builder-default (values (cdar choices) reduced)))
+      (let* ((effects (mapcar #'builder-choice-variables choices))
+             (steps (loop :for (head) :in choices :for vs :in effects :collect (cons (list head) vs)))
+             (heads (ready-dependency-variables (mapcar #'car choices) (append deps steps)))
+             (ready (remove-if-not (lambda (c) (member (car c) heads :test #'ty=)) choices)))
+        (unless (and links (rest ready)) (return-from next-builder-default (values (cdar ready) reduced)))
+        (let* ((waiting (field-input-closure (loop :for (nil . results) :in links :append results) deps))
+               (upstream (or (remove-if (lambda (c) (member (car c) waiting :test #'ty=)) ready) ready))
+               (receivers (loop :for (inputs) :in links :append inputs))
+               (needed (field-input-closure receivers
+                         (loop :for (from . to) :in fds :append (loop :for v :in to :collect (cons (list v) from))))))
+          (values (cdr (or (loop :for choice :in choices :for vars :in effects
+                                 :when (and (member choice upstream) (intersection vars needed :test #'ty=)) :return choice)
+                           (first upstream)))
+                  reduced))))))
 
 (defun expand-defaulted-builder-preds (env preds)
   (declare (type environment env)
@@ -331,36 +360,36 @@ Returns (VALUES deferred-preds retained-preds defaultable-preds)"
         :else
           :collect pred))
 
-(defun builder-representation-defaults (env fixed preds subs &key choose)
-  "Default eligible collection heads, or use CHOOSE to select a complete (HEAD . SUBSTITUTIONS) proposal.
-Return the substitutions and the reduced context."
-  (let* ((*builder-class-cache* nil)
-         (reduced (reduce-context env preds subs)))
-    (values (default-builder-subs env (type-variables (apply-substitution subs fixed)) reduced choose)
-            reduced)))
-
-(defun default-builder-context (env tvars preds subs &key improve)
+(defun default-builder-context (env tvars preds subs &key improve accessor-links)
   "Default builder representations before checking ambiguity or numeric defaults.
 
 TVARS protects collection heads belonging to the surrounding environment or an
 explicit signature. Solve the chosen representations' functional dependencies
 and expose their element constraints for the caller's generalization policy.
-IMPROVE, when supplied, solves the residual predicates in the caller's dictionary scope."
+IMPROVE returns residual predicates, substitutions and selected dictionary inputs
+in the caller's scope. ACCESSOR-LINKS supplies field dependencies at the current substitution."
   (declare (type environment env)
            (type tyvar-list tvars)
            (type ty-predicate-list preds)
            (type substitution-list subs)
            (values ty-predicate-list substitution-list &optional))
-  (multiple-value-bind (defaults reduced) (builder-representation-defaults env tvars preds subs)
-    (setf preds reduced subs (compose-substitution-lists defaults subs))
-    ;; The collection determines its builder state; defaulting these variables
-    ;; independently would report a spurious ambiguity in the builder state.
-    (if improve
-        (multiple-value-setq (preds subs) (funcall improve preds subs))
-        (setf subs (nth-value 1 (solve-fundeps env preds subs))))
-    (let ((*builder-class-cache* nil))
-      (setf preds (expand-defaulted-builder-preds env (apply-substitution subs preds))))
-    (values (reduce-context env preds nil) subs)))
+  (flet ((improve-globally (wanted subs)
+           (let* ((parameters nil)
+                  (observe (when (builder-context-p wanted)
+                             (lambda (ps) (setf parameters (revappend ps parameters)))))
+                  (improved (nth-value 1 (solve-fundeps env wanted subs :on-parameters observe))))
+             (values wanted improved parameters))))
+    (loop
+      (multiple-value-bind (wanted improved parameters)
+          (funcall (or improve #'improve-globally) (apply-substitution subs preds) subs)
+        (multiple-value-bind (step residual)
+            (next-builder-default env tvars wanted improved (when accessor-links (funcall accessor-links improved)) parameters)
+          (unless step
+            ;; Final reduction also preserves diagnostic order when no builder expands.
+            (let ((*builder-class-cache* nil))
+              (return (values (reduce-context env (expand-defaulted-builder-preds env residual) nil)
+                              improved))))
+          (setf subs (compose-substitution-lists step improved)))))))
 
 (defun default-subs (env tvars preds)
   (declare (type environment env)
