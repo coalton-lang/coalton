@@ -47,7 +47,7 @@
 
 \title{The type system of Coalton}
 \author{}
-\date{Source revision \texttt{071ab0a098fa}, based on \texttt{fd01c1db}}
+\date{Source revision \texttt{d0d620678257}, based on \texttt{fd01c1db}}
 \begin{document}
 \maketitle
 
@@ -803,11 +803,15 @@ given expansions when supplied). \src{solve-fundeps} iterates:
       not candidate aliases.
       Such an output may be an intermediate key rather than a candidate
       alias. Follow its possible influence through FD positions to the next
-      candidate; do not follow a competing alias around the cycle.
+      candidate; do not follow a competing alias around the cycle. If
+      two scopes propose different targets for one variable, neither is
+      a key hint, but the variable is still a candidate output.
       Order the strongly connected components of the combined dependency
-      graph before releasing aliases. Within a ready component prefer keys
-      that enable comparisons; this cannot bypass a predecessor outside the
-      component. Leave indistinguishable cycles together.
+      graph before releasing aliases. If a comparison distinguishes keys
+      within a ready cycle, release only its ready keys, then compare
+      again: another member may receive its type on the next pass.
+      Other ready components can proceed independently. This cannot bypass
+      a predecessor outside the component. Leave indistinguishable cycles together.
       Influence through one position of a compound key only schedules work:
       equality still requires the \emph{whole} determinant, and the test
       itself provides neither an output substitution nor evidence.
@@ -1259,7 +1263,8 @@ an unprotected unknown collection head, by unifying the \emph{whole}
 collection type, solving FDs and exposing the builder's prerequisites.
 \item Start the fixed variables $F$ with variables free in substituted
 pre-group environment bindings, scoped type variables and relevant open
-origins. Use the substitution \emph{after} field and builder improvement:
+origins. Use the substitution \emph{after} field improvement and again
+after defaulting the remaining collection builders, even without accessors:
 if a captured $x$ now has type $\mathsf{Optional}\,a$, then $a$ is fixed
 even if it did not occur in the initial environment. Independent argument
 types of a local function can still be generalized. Enclosing dictionary
@@ -1281,9 +1286,12 @@ of another FD. Alternate improvement and field resolution before deciding
 which lookups to defer at a local generalization boundary. If a lookup
 remains, apply at most one eligible collection default before improving
 again. Its unifier covers the whole collection application, including its
-element type. Each proposed head choice can therefore settle other variables
-of its unifier. Order the choices by those variables' dependencies on fields
-and FDs: a choice that determines another head precedes that head, even
+element type. An element equation can expose variables on either side:
+$e=\mathsf{Tuple}\,a\,\Int$ may make $a$ the next determinant.
+Order choices by those variables' dependencies on fields and FDs, including
+those of instantiated prerequisites encountered on selected instance paths.
+A supplied dictionary or a hypothetical fallback does not contribute the
+prerequisites of an unselected instance. A choice that determines another head precedes that head, even
 when both expose receivers. Among ready choices prefer one that exposes a
 receiver to one whose representation a field may determine.
 For example, a fold can default its
@@ -1299,9 +1307,14 @@ The initializer's own boundary still limits private choices to proved
 uses that do not determine its outward interface.
 If collection defaulting exposes another prerequisite, it inherits the
 builder occurrence's guards, and its FDs are solved in the same scope.
-Let $L$ be variables/origins of the inferred types outside $F$. Under the
-relevant substitutions enlarge $L$ by FD closure minus $F$, then $F$ by
-FD closure minus the enlarged $L$. In the reduced context split off
+After builder defaulting, apply the new substitution to the enclosing
+environment and refresh $F$, preserving deferred field types and proof
+obligations. Close $F$ first under FDs with nonempty variable determinants:
+a ground key alone does not make its result a captured variable.
+Close the local candidates together with $F$ under all residual FDs, then
+remove $F$, obtaining $L$. A joint key can use a fixed and a local input.
+An inferred, declared or dynamic binding cannot reclaim a captured type by
+subtracting its local candidates from $F$. In the reduced context split off
 $D=\{p:\fv(p)\subseteq F\}$ (defer to caller); the rest $P$ is retained
 provisionally.
 \item A predicate variable not known from $F\cup L$ must be defaultable or
