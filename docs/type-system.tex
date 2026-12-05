@@ -47,7 +47,7 @@
 
 \title{The type system of Coalton}
 \author{}
-\date{Source revision \texttt{f637870e6cfa}, based on \texttt{fd01c1db}}
+\date{Source revision \texttt{e71c880c7815}, based on \texttt{fd01c1db}}
 \begin{document}
 \maketitle
 
@@ -810,8 +810,9 @@ given expansions when supplied). \src{solve-fundeps} iterates:
       graph before releasing aliases. If a comparison distinguishes keys
       within a ready cycle, consider its inclusion-minimal enabling key
       sets first: if $\{d\}$ suffices, a comparison requiring $\{d,x\}$
-      need not commit $x$. Release the keys of wholly ready comparisons
-      and compare again. If only part of a key is ready, omit that edge
+      need not commit $x$. Among wholly ready keys prefer those requiring
+      the fewest choices, then compare again. If a key is only partly
+      ready, omit that edge
       when looking for a cycle of complete comparisons it would otherwise
       block. If none emerges, use the initially ready contributors, or
       the component's ordinary order when there are none.
@@ -1297,30 +1298,26 @@ most one eligible representation \emph{head} before improving again.
 Its unifier must fit every literal with that head, including all their
 element equations. Thus defaulting both $f\,a$ and $f\,b$ to sequences
 does not equate $a$ and $b$, but neither literal's elements are ignored.
-An element equation can expose variables on either side:
-$e=\mathsf{Tuple}\,a\,\Int$ may make $a$ the next determinant.
-Order choices by those variables' dependencies on fields and FDs, including
-those of instantiated prerequisites encountered on selected instance paths.
-A set of choices can make two previously different keys of the same FD
-equal. Look for inclusion-minimal sets whose joint unifier makes the
-\emph{whole} determinant vectors equal; do not unify the vectors to
-make a choice succeed. For example, if two defaults establish the two
-components of a key, a third incompatible default does not defeat that
-comparison. Follow both sides of element equations under the trial
-substitution: $x=y$ and $x=\Int$ can establish $y=\Int$ regardless of
-which variable names their common type. Discard incompatible trials and
-supersets of an already enabling set. Order enabling heads before the
-differing outputs, following intermediate keys up to the next candidate.
-Within a ready dependency cycle this gives priority to a key that exposes
-an output, including for bidirectional FDs. Compare wanteds with actual
-lexical dictionary fields as well: the field may already have discharged
-the other occurrence. Use only the conversions justified in that scope.
-Still commit only one head and improve again. The trial itself supplies
-neither an output equation nor a dictionary.
-A supplied dictionary or a hypothetical fallback does not contribute the
-prerequisites of an unselected instance. A choice that determines another head precedes that head, even
-when both expose receivers. Among ready choices prefer one that exposes a
-receiver to one whose representation a field may determine.
+Order choices by fields, FDs and element equations. Include the instantiated
+prerequisites of selected dictionaries, never those of an unselected fallback.
+For a comparison, find inclusion-minimal compatible sets of defaults that
+make the \emph{whole} determinant vectors equal without unifying the keys
+themselves. Two defaults can suffice despite a conflicting third.
+Follow both sides of element equations: $x=y$ and $x=\Int$ establish
+$y=\Int$ regardless of which variable names their common type.
+Trace changed components back to their original variables. If a trial
+exposes $w=\mathsf{Tuple}\,a\,b$, a change to $b$ also affects a lookup
+keyed by $w$. Follow intermediate keys to the heads or element equations
+they affect. This orders the literals without making shared elements FDs.
+Compare wanteds with one another and with actual lexical dictionary fields
+under the scope's justified conversions, even if a matching wanted was
+already discharged. All comparisons order components. Within a ready
+cycle prefer comparisons whose outputs would not already agree at their
+proposed defaults, then the shortest wholly ready keys. Thus repeated
+calls cannot force a sequence where another lookup determines a list.
+No trial supplies an output binding or a dictionary.
+A head that determines another precedes it, even when both expose receivers;
+among ready choices prefer one that exposes a receiver to one its field may determine.
 For example, a fold can default its
 input to a sequence of rows without defaulting a separate literal constrained
 to the list stored in a row. Even without a pending lookup, reapply the
