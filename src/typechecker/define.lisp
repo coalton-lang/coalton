@@ -1524,7 +1524,7 @@ as a third value for field ownership and builder ordering, not as new requiremen
       (tc:field-input-closure vars (append (accessor-dependencies accessors subs)
                                            (tc:collect-fundep-vars env (tc:apply-substitution subs preds)))))))
 
-(defun solve-fields-with-improvement (accessors subs env improve builder-fixed)
+(defun solve-fields-with-improvement (accessors subs env improve builder-fixed givens)
   "Alternate predicate improvement and field resolution. IMPROVE returns residual predicates,
 substitutions, selected builder dependencies, and optionally a request to retry FD alignment."
   (loop :with fuel := tc:+fundep-max-depth+
@@ -1538,7 +1538,7 @@ substitutions, selected builder dependencies, and optionally a request to retry 
                   (retry (when (zerop (decf fuel)) (error 'tc:fundep-nontermination :preds preds)))
                   (t (let ((step (when (and remaining (tc:builder-context-p preds))
                                    (tc:next-builder-default env builder-fixed preds subs
-                                                            (accessor-dependencies remaining subs) parameters))))
+                                                            (accessor-dependencies remaining subs) parameters givens))))
                        (unless step (return (values preds remaining subs parameters)))
                        (setf subs (tc:compose-substitution-lists step subs) fuel tc:+fundep-max-depth+))))))))
 
@@ -1547,7 +1547,7 @@ substitutions, selected builder dependencies, and optionally a request to retry 
     (lambda (remaining subs)
       (prepare-local-predicates (tc:apply-substitution subs required) subs watermark (cons outward remaining) env givens
                                 (or remaining builder-fixed)))
-    builder-fixed))
+    builder-fixed givens))
 
 (defun solve-expression-fields (preds accessors subs env)
   (prepare-local-fields preds accessors subs nil nil env nil nil))
@@ -1565,7 +1565,7 @@ substitutions, selected builder dependencies, and optionally a request to retry 
     (tc:union-tys fixed known)))
 
 (defun default-local-builder-context (env captured preds subs watermark outward &optional (givens *enclosing-predicates*) accessors protected)
-  (tc:default-builder-context env captured preds subs :protected protected :outward outward
+  (tc:default-builder-context env captured preds subs :protected protected :outward outward :givens givens
     :accessor-links (when accessors (lambda (s) (accessor-dependencies accessors s)))
     :improve (lambda (wanted subs collect-parameters)
                (when (and collect-parameters givens (not watermark)) (setf watermark tc:*next-variable-id*))
@@ -2405,7 +2405,7 @@ produces runtime dictionary applications."
                                  (setf subs (tc:compose-substitution-lists aligned subs)
                                        known (tc:union-tys known (tc:type-variables (mapcar #'tc:substitution-to aligned)))))
                                (values wanted subs params aligned))))
-                         (append env-tvars rank-locals)))
+                         (append env-tvars rank-locals) givens))
                      (let ((available (tc:apply-substitution subs givens)))
                        (setf wanted-preds (remove-if (lambda (p) (tc:entail global available p))
                                                      (tc:apply-substitution subs wanted-preds))))))

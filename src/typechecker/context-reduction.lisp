@@ -325,7 +325,7 @@ Returns (VALUES deferred-preds retained-preds defaultable-preds)"
                (loop :for s :in step :for from := (substitution-from s)
                      :unless (ty= from head) :append (cons from (type-variables (substitution-to s)))))))
 
-(defun next-builder-default (env fixed preds subs links parameters)
+(defun next-builder-default (env fixed preds subs links parameters &optional givens)
   "Return one representation unifier and the reduced context. The next choice
 must use fresh dependencies and ownership, even when no field is pending."
   (let* ((*builder-class-cache* nil)
@@ -339,8 +339,8 @@ must use fresh dependencies and ownership, even when no field is pending."
         (unless (rest choices) (return-from next-builder-default (values (cdar choices) reduced)))
         (let* ((effects (mapcar #'builder-choice-variables choices))
                (steps (loop :for (head) :in choices :for vs :in effects :collect (cons (list head) vs)))
-               (comparisons (choice-comparison-dependencies env facts choices deps))
-               (heads (ready-dependency-variables (mapcar #'car choices) (append deps steps comparisons)))
+               (comparisons (choice-comparison-dependencies env facts choices deps (apply-substitution subs givens)))
+               (heads (ready-dependency-variables (mapcar #'car choices) (append deps steps) comparisons))
                (ready (remove-if-not (lambda (c) (member (car c) heads :test #'ty=)) choices)))
           (unless (and links (rest ready)) (return-from next-builder-default (values (cdar ready) reduced)))
           (let* ((waiting (field-input-closure (loop :for (nil . results) :in links :append results) deps))
@@ -381,7 +381,7 @@ must use fresh dependencies and ownership, even when no field is pending."
                              (not (subsetp vars visible :test #'ty=))))))
                 preds)))))
 
-(defun default-builder-context (env captured preds subs &key protected outward improve accessor-links)
+(defun default-builder-context (env captured preds subs &key protected outward givens improve accessor-links)
   "Default builder representations before checking ambiguity or numeric defaults.
 
 CAPTURED and PROTECTED keep collection heads belonging to the surrounding
@@ -389,7 +389,8 @@ environment or an explicit signature. Solve their functional dependencies
 and expose their element constraints for the caller's generalization policy.
 The third value contains the final selected inputs used to establish ownership.
 IMPROVE receives the wanteds, substitution, and whether selected inputs are
-needed for ownership or ambiguity in OUTWARD. ACCESSOR-LINKS supplies current field dependencies."
+needed for ownership or ambiguity in OUTWARD. ACCESSOR-LINKS supplies current
+field dependencies. GIVENS are comparison targets, not additional wanteds."
   (declare (type environment env)
            (type tyvar-list captured protected)
            (type ty-predicate-list preds)
@@ -406,7 +407,7 @@ needed for ownership or ambiguity in OUTWARD. ACCESSOR-LINKS supplies current fi
           :do (multiple-value-bind (wanted improved parameters)
                   (funcall (or improve #'improve-globally) required subs (binding-needs-parameters-p required subs captured outward))
                 (multiple-value-bind (step residual)
-                    (next-builder-default env fixed wanted improved (when accessor-links (funcall accessor-links improved)) parameters)
+                    (next-builder-default env fixed wanted improved (when accessor-links (funcall accessor-links improved)) parameters givens)
                   (unless step
                     ;; Final reduction also preserves diagnostic order when no builder expands.
                     (let ((*builder-class-cache* nil))

@@ -2198,6 +2198,141 @@
     (is (= 9 (codegen-test-eval "(left-first (the Integer 1) #\\c)")))
     (is (= 9 (codegen-test-eval "(noinline (right-first (the Integer 1) #\\c))")))))
 
+(deftest an-association-default-can-wait-for-a-joint-key ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-class (Route :a :b :v (:a :b -> :v)) (route (:a * :b * :v -> Boolean)))
+      (declare pick (:f :a * :g :a * :a -> :g :a)) (define (pick _ ys _) ys)
+      (define (backward x m) (route \"\" (coalton/seq:singleton True) (pick [\"\"] [True => \"built\"] x)) (route x [True] m))
+      (define (forward x m) (route x [True] m) (route \"\" (coalton/seq:singleton True) (pick [\"\"] [True => \"built\"] x)))")
+    (let ((want (tc:parse-ty-scheme
+                 (parse-form "((Route String (coalton/seq:Seq Boolean) (:g String))
+                               (FromItemizedAssociation (:g String) Boolean String :s) => String * :g String -> Boolean)"
+                             #'parser:parse-qualified-type) entry:*global-environment*)))
+      (dolist (name '("FORWARD" "BACKWARD"))
+        (let ((got (tc:lookup-value-type entry:*global-environment* (intern name))))
+          (is (tc:ty-scheme= want got) "The association type belongs to the caller: ~A" got))))
+    (codegen-test-compile
+     "(define-struct (Index :a) (value :a))
+      (define-instance (FromItemizedAssociation (Index String) Boolean String String)
+        (define (begin-association-builder _ _) \"\")
+        (define (adjoin-to-association-builder _ _ _ _ s) s)
+        (define (finalize-association-builder _ s) (Index s)))
+      (define-instance (Route String (coalton/seq:Seq Boolean) (Index String))
+        (define (route _ _ ix) (== (.value ix) \"built\")))")
+    (is (codegen-test-eval "(noinline (forward \"key\" (Index \"caller\")))"))
+    (is (not (codegen-test-eval "(backward \"key\" (Index \"caller\"))")))))
+
+(deftest a-compound-key-can-exclude-a-conflicting-builder ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-struct (Phantom :a) (n Integer))
+      (define-instance (FromItemizedCollection (Phantom Integer) String (List String))
+        (define (begin-collection-builder _ _) Nil)
+        (define (adjoin-to-collection-builder _ acc _ s) (Cons s acc))
+        (define (finalize-collection-builder _ _) (Phantom 9)))
+      (define-class (Route :k :v (:k -> :v)) (route (:k * :v -> Integer)))
+      (declare hold (:f :a * :a -> Unit)) (define (hold _ _) Unit)
+      (declare tie (:g :a * :a -> :g :a)) (define (tie xs _) xs)
+      (declare second-of (:f :a * :g :a * :a -> :g :a)) (define (second-of _ ys _) ys)")
+    (dolist (case '(("(define (two-elements x y k)
+                       (hold [(the Integer 17)] x) (hold [\"str\"] y)
+                       (route (Tuple (the Integer 37) (Tuple \"q\" k)) (tie [\"s\"] x))
+                       (route (Tuple x (Tuple y k)) (Phantom 13)))"
+                    "TWO-ELEMENTS" "(Route (Tuple Integer (Tuple String :k)) (Phantom Integer) => Integer * String * :k -> Integer)")
+                   ("(define (element-and-head x k)
+                       (route (Tuple (Tuple x [True]) k) (Phantom 13))
+                       (route (Tuple (Tuple (the Integer 37) (coalton/seq:singleton True)) k) (second-of [(the Integer 17)] [\"s\"] x)))"
+                    "ELEMENT-AND-HEAD" "(Route (Tuple (Tuple Integer (coalton/seq:Seq Boolean)) :k) (Phantom Integer) => Integer * :k -> Integer)")))
+      (destructuring-bind (definition name scheme) case
+        (codegen-test-compile definition)
+        (let ((got (tc:lookup-value-type entry:*global-environment* (intern name)))
+              (want (tc:parse-ty-scheme (parse-form scheme #'parser:parse-qualified-type) entry:*global-environment*)))
+          (is (tc:ty-scheme= want got) "Wrong compound key in ~A: ~A" name got))))
+    (codegen-test-compile
+     "(define-instance (Route (Tuple Integer (Tuple String Char)) (Phantom Integer)) (define (route _ v) (.n v)))
+      (define-instance (Route (Tuple (Tuple Integer (coalton/seq:Seq Boolean)) Char) (Phantom Integer)) (define (route _ v) (.n v)))")
+    (is (= 13 (codegen-test-eval "(two-elements 1 \"s\" #\\c)")))
+    (is (= 9 (codegen-test-eval "(noinline (element-and-head 1 #\\c))")))))
+
+(deftest a-builder-key-follows-element-equations-in-both-directions ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(declare tag-with (:f :a * :a -> :f :a)) (define (tag-with c _) c)
+      (define-class (Route :k :v (:k -> :v)) (route (:k * :v -> Boolean)))
+      (define (via-element x y v k)
+        (tag-with [y] v) (tag-with [v] (the Integer 0))
+        (route (Tuple y k) (Cons x Nil)) (route (Tuple (the Integer 0) k) [x]))")
+    (let ((want (tc:parse-ty-scheme
+                 (parse-form "(Route (Tuple Integer :k) (List :a) => :a * Integer * Integer * :k -> Boolean)"
+                             #'parser:parse-qualified-type) entry:*global-environment*)))
+      (is (tc:ty-scheme= want (tc:lookup-value-type entry:*global-environment* (intern "VIA-ELEMENT")))))
+    (codegen-test-compile "(define-instance (Route (Tuple Integer Char) (List String)) (define (route _ xs) (== xs [\"a\"])))")
+    (is (codegen-test-eval "(noinline (via-element \"a\" 1 2 #\\k))"))
+    (is (not (codegen-test-eval "(via-element \"b\" 1 2 #\\k)")))))
+
+(deftest a-bidirectional-dependency-defaults-the-comparison-key-first ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-class (Bi :k :v (:k -> :v) (:v -> :k)) (rel (:k * :v -> Boolean)))
+      (define (forward a b) (rel [a] [b]) (rel (coalton/seq:singleton a) (Cons b Nil)))
+      (define (backward a b) (rel (coalton/seq:singleton a) (Cons b Nil)) (rel [a] [b]))")
+    (let ((want (tc:parse-ty-scheme (parse-form "(Bi (coalton/seq:Seq :a) (List :b) => :a * :b -> Boolean)"
+                                                #'parser:parse-qualified-type) entry:*global-environment*)))
+      (dolist (name '("FORWARD" "BACKWARD"))
+        (is (tc:ty-scheme= want (tc:lookup-value-type entry:*global-environment* (intern name))))))
+    (codegen-test-compile
+     "(define-instance (Bi (coalton/seq:Seq Integer) (List String)) (define (rel ks vs) (and (== ks [7]) (== vs [\"yes\"]))))")
+    (is (codegen-test-eval "(forward (the Integer 7) \"yes\")"))
+    (is (not (codegen-test-eval "(noinline (backward (the Integer 0) \"yes\"))")))))
+
+(deftest an-intermediate-comparison-orders-a-cycle-of-builders ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-class (ReadKey :k :m (:k -> :m)) (read-key (:k * :m -> Unit)))
+      (define-class (Next :m :v (:m -> :v)) (next (:m * :v -> Unit)))
+      (define-class (Back :v :k (:v -> :k)) (back (:v * :k -> Boolean)))
+      (declare follow ((ReadKey :k :m) (Next :m :v) (Back :v :k) => :k * :m * :v -> Boolean))
+      (define (follow k m v) (read-key k m) (next m v) (back v k))
+      (declare flipped ((ReadKey :k :m) (Next :m :v) (Back :v :k) => :v * :m * :k -> Boolean))
+      (define (flipped v m k) (follow k m v))")
+    (dolist (case '(("forward" "(follow [a] m [b])") ("reverse-args" "(flipped [b] m [a])")))
+      (codegen-test-compile
+       (format nil "(define (~A a b m) (read-key (coalton/seq:singleton a) True) (next True (Cons b Nil)) ~A)"
+               (first case) (second case))))
+    (codegen-test-compile
+     "(define-instance (ReadKey (coalton/seq:Seq Integer) Boolean) (define (read-key _ _) Unit))
+      (define-instance (Next Boolean (List String)) (define (next _ _) Unit))
+      (define-instance (Back (List String) (coalton/seq:Seq Integer)) (define (back vs ks) (and (== vs [\"yes\"]) (== ks [7]))))")
+    (is (codegen-test-eval "(forward (the Integer 7) \"yes\" False)"))
+    (is (not (codegen-test-eval "(noinline (reverse-args (the Integer 1) \"yes\" True))")))))
+
+(deftest a-supplied-dictionary-orders-a-builder-cycle ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-struct Row (px Integer))
+      (define-class (Bi :k :v (:k -> :v) (:v -> :k)) (rel (:k * :v -> Boolean)))
+      (define-class (Bi (coalton/seq:Seq :a) (List :b) => Shapes :a :b))
+      (define-instance (Bi (coalton/seq:Seq :a) (List :b) => Shapes :a :b))
+      (define-class (View :v :r (:v -> :r)) (view (:v -> :r)))
+      (define-instance (View (List :v) Row) (define (view _) (Row 19)))
+      (declare both ((Bi :k :v) (View :v :r) => :k * :v -> :r))
+      (define (both ks vs) (rel ks vs) (view vs))
+      (declare run ((forall (:q) (:q -> Integer)) -> Integer)) (define (run f) (f True))
+      (declare plain (Bi (coalton/seq:Seq :a) (List :b) => :a * :b -> Boolean))
+      (define (plain a b) (rel [a] [b]))
+      (declare ranked (Shapes :a :b => :a * :b -> Integer))
+      (define (ranked a b) (run (fn (_) (.px (both [a] [b])))))")
+    (signals tc:tc-error
+      (codegen-test-inspect
+       "(declare unrelated (forall (:x :a :b) (Shapes :x :b => :x * :a * :b -> Integer)))
+        (define (unrelated _x a b) (run (fn (_) (.px (both [a] [b])))))"))
+    (codegen-test-compile
+     "(define-instance (Bi (coalton/seq:Seq Integer) (List String)) (define (rel ks vs) (and (== ks [7]) (== vs [\"ok\"]))))")
+    (is (codegen-test-eval "(plain 7 \"ok\")"))
+    (is (not (codegen-test-eval "(plain 8 \"ok\")")))
+    (is (= 19 (codegen-test-eval "(noinline (ranked 7 \"ok\"))")))))
+
 (deftest a-selected-prerequisite-keeps-a-literal-with-its-captured-key ()
   (with-codegen-test-environment
     (codegen-test-compile
