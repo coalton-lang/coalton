@@ -298,15 +298,21 @@ Returns (VALUES deferred-preds retained-preds defaultable-preds)"
           :append (ambiguity-preds ambig)))
 
 (defun builder-default-choices (env fixed preds)
-  "Propose a complete unifier for each eligible literal without applying it to the others."
-  (loop :for pred :in preds
-        :for default := (builder-default-type env pred)
-        :for collection := (and default (first (ty-predicate-types pred)))
-        :for head := (and collection (first (flatten-type collection)))
-        :for step := (when (and (tyvar-p head) (not (member head fixed :test #'ty=)))
-                       (handler-case (unify nil collection default)
-                         ((or unification-error infinite-type-unification-error kind-mismatch-error) () nil)))
-        :when step :collect (cons head step)))
+  "Propose one unifier for all literals sharing a representation head."
+  (let ((groups nil))
+    (loop :for pred :in preds
+          :for default := (builder-default-type env pred)
+          :for collection := (and default (first (ty-predicate-types pred)))
+          :for head := (and collection (first (flatten-type collection)))
+          :when (and (tyvar-p head) (not (member head fixed :test #'ty=)))
+            :do (let ((group (assoc head groups :test #'ty=))
+                      (equation (cons collection default)))
+                  (if group (push equation (cdr group)) (push (list head equation) groups))))
+    (loop :for (head . equations) :in (nreverse groups)
+          :for ordered := (nreverse equations)
+          :for step := (handler-case (unify-list nil (mapcar #'car ordered) (mapcar #'cdr ordered))
+                         ((or unification-error infinite-type-unification-error kind-mismatch-error) () nil))
+          :when step :collect (cons head step))))
 
 (defun field-input-closure (vars deps)
   ;; A concrete FD key may improve a type, but does not make it caller-owned.
@@ -326,25 +332,26 @@ must use fresh dependencies and ownership, even when no field is pending."
          (reduced (reduce-context env preds subs)))
     (unless (some (lambda (p) (builder-class-kind (ty-predicate-class p))) reduced)
       (return-from next-builder-default (values nil reduced)))
-    (let* ((fds (collect-fundep-vars env (apply-substitution subs (append preds parameters))))
-           (deps (append links fds))
-           (fixed (field-input-closure (type-variables (apply-substitution subs fixed)) deps))
-           (choices (builder-default-choices env fixed reduced)))
-      (unless (rest choices) (return-from next-builder-default (values (cdar choices) reduced)))
-      (let* ((effects (mapcar #'builder-choice-variables choices))
-             (steps (loop :for (head) :in choices :for vs :in effects :collect (cons (list head) vs)))
-             (heads (ready-dependency-variables (mapcar #'car choices) (append deps steps)))
-             (ready (remove-if-not (lambda (c) (member (car c) heads :test #'ty=)) choices)))
-        (unless (and links (rest ready)) (return-from next-builder-default (values (cdar ready) reduced)))
-        (let* ((waiting (field-input-closure (loop :for (nil . results) :in links :append results) deps))
-               (upstream (or (remove-if (lambda (c) (member (car c) waiting :test #'ty=)) ready) ready))
-               (receivers (loop :for (inputs) :in links :append inputs))
-               (needed (field-input-closure receivers
-                         (loop :for (from . to) :in fds :append (loop :for v :in to :collect (cons (list v) from))))))
-          (values (cdr (or (loop :for choice :in choices :for vars :in effects
-                                 :when (and (member choice upstream) (intersection vars needed :test #'ty=)) :return choice)
-                           (first upstream)))
-                  reduced))))))
+    (multiple-value-bind (fds facts) (collect-fundep-vars env (apply-substitution subs (append preds parameters)))
+      (let* ((deps (append links fds))
+             (fixed (field-input-closure (type-variables (apply-substitution subs fixed)) deps))
+             (choices (builder-default-choices env fixed reduced)))
+        (unless (rest choices) (return-from next-builder-default (values (cdar choices) reduced)))
+        (let* ((effects (mapcar #'builder-choice-variables choices))
+               (steps (loop :for (head) :in choices :for vs :in effects :collect (cons (list head) vs)))
+               (comparisons (choice-comparison-dependencies env facts choices deps))
+               (heads (ready-dependency-variables (mapcar #'car choices) (append deps steps comparisons)))
+               (ready (remove-if-not (lambda (c) (member (car c) heads :test #'ty=)) choices)))
+          (unless (and links (rest ready)) (return-from next-builder-default (values (cdar ready) reduced)))
+          (let* ((waiting (field-input-closure (loop :for (nil . results) :in links :append results) deps))
+                 (upstream (or (remove-if (lambda (c) (member (car c) waiting :test #'ty=)) ready) ready))
+                 (receivers (loop :for (inputs) :in links :append inputs))
+                 (needed (field-input-closure receivers
+                           (loop :for (from . to) :in fds :append (loop :for v :in to :collect (cons (list v) from))))))
+            (values (cdr (or (loop :for choice :in choices :for vars :in effects
+                                   :when (and (member choice upstream) (intersection vars needed :test #'ty=)) :return choice)
+                             (first upstream)))
+                    reduced)))))))
 
 (defun expand-defaulted-builder-preds (env preds)
   (declare (type environment env)
@@ -360,36 +367,52 @@ must use fresh dependencies and ownership, even when no field is pending."
         :else
           :collect pred))
 
-(defun default-builder-context (env tvars preds subs &key improve accessor-links)
+(defun binding-needs-parameters-p (preds subs captured outward)
+  ;; A selected prerequisite can determine a private predicate variable, or
+  ;; connect a variable in the binding's type to a captured input.
+  (when preds
+    (or (builder-context-p preds)
+        (let ((fixed (type-variables (apply-substitution subs captured)))
+              (visible (type-variables (apply-substitution subs outward))))
+          (some (lambda (p)
+                  (let ((vars (type-variables p)))
+                    (and (not (subsetp vars fixed :test #'ty=))
+                         (or (intersection vars fixed :test #'ty=)
+                             (not (subsetp vars visible :test #'ty=))))))
+                preds)))))
+
+(defun default-builder-context (env captured preds subs &key protected outward improve accessor-links)
   "Default builder representations before checking ambiguity or numeric defaults.
 
-TVARS protects collection heads belonging to the surrounding environment or an
-explicit signature. Solve the chosen representations' functional dependencies
+CAPTURED and PROTECTED keep collection heads belonging to the surrounding
+environment or an explicit signature. Solve their functional dependencies
 and expose their element constraints for the caller's generalization policy.
-IMPROVE returns residual predicates, substitutions and selected dictionary inputs
-in the caller's scope. ACCESSOR-LINKS supplies field dependencies at the current substitution."
+The third value contains the final selected inputs used to establish ownership.
+IMPROVE receives the wanteds, substitution, and whether selected inputs are
+needed for ownership or ambiguity in OUTWARD. ACCESSOR-LINKS supplies current field dependencies."
   (declare (type environment env)
-           (type tyvar-list tvars)
+           (type tyvar-list captured protected)
            (type ty-predicate-list preds)
            (type substitution-list subs)
-           (values ty-predicate-list substitution-list &optional))
-  (flet ((improve-globally (wanted subs)
+           (values ty-predicate-list substitution-list ty-predicate-list &optional))
+  (flet ((improve-globally (wanted subs collect-parameters)
            (let* ((parameters nil)
-                  (observe (when (builder-context-p wanted)
+                  (observe (when collect-parameters
                              (lambda (ps) (setf parameters (revappend ps parameters)))))
                   (improved (nth-value 1 (solve-fundeps env wanted subs :on-parameters observe))))
              (values wanted improved parameters))))
-    (loop
-      (multiple-value-bind (wanted improved parameters)
-          (funcall (or improve #'improve-globally) (apply-substitution subs preds) subs)
-        (multiple-value-bind (step residual)
-            (next-builder-default env tvars wanted improved (when accessor-links (funcall accessor-links improved)) parameters)
-          (unless step
-            ;; Final reduction also preserves diagnostic order when no builder expands.
-            (let ((*builder-class-cache* nil))
-              (return (values (reduce-context env (expand-defaulted-builder-preds env residual) nil)
-                              improved))))
-          (setf subs (compose-substitution-lists step improved)))))))
+    (loop :with fixed := (append captured protected)
+          :for required := (apply-substitution subs preds)
+          :do (multiple-value-bind (wanted improved parameters)
+                  (funcall (or improve #'improve-globally) required subs (binding-needs-parameters-p required subs captured outward))
+                (multiple-value-bind (step residual)
+                    (next-builder-default env fixed wanted improved (when accessor-links (funcall accessor-links improved)) parameters)
+                  (unless step
+                    ;; Final reduction also preserves diagnostic order when no builder expands.
+                    (let ((*builder-class-cache* nil))
+                      (return (values (reduce-context env (expand-defaulted-builder-preds env residual) nil)
+                                      improved parameters))))
+                  (setf subs (compose-substitution-lists step improved)))))))
 
 (defun default-subs (env tvars preds)
   (declare (type environment env)

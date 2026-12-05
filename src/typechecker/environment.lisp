@@ -272,6 +272,7 @@
    #:update-instance-fundeps                ; FUNCTION
    #:check-instance-fundep-consistency      ; FUNCTION
    #:scoped-fundep-substitutions            ; FUNCTION
+   #:choice-comparison-dependencies         ; FUNCTION
    #:ready-alias-variables                  ; FUNCTION
    #:ready-dependency-variables             ; FUNCTION
    #:pattern-input-scope                    ; FUNCTION
@@ -2720,18 +2721,21 @@ This function will return the single functional dependency
                (let ((fields (instantiate-superclasses class pred)))
                  (when fields (push (cons pred fields) (gethash (ty-class-name class) scope)))
                  fields))))
-    (loop :for pred :in (distinct-superclass-predicates env preds #'supers :superclasses-first t)
-          :for types := (ty-predicate-types pred)
-          :for class := (lookup-class env (ty-predicate-class pred))
-          :for vars := (ty-class-class-variables class)
-          :append (loop :for fd :in (ty-class-fundeps class)
-                        :collect (cons (project-elements (fundep-from fd) vars types)
-                                       (project-elements (fundep-to fd) vars types))))))
+    (let ((facts (distinct-superclass-predicates env preds #'supers :superclasses-first t)))
+      (values (loop :for pred :in facts
+                    :for types := (ty-predicate-types pred)
+                    :for class := (lookup-class env (ty-predicate-class pred))
+                    :for vars := (ty-class-class-variables class)
+                    :append (loop :for fd :in (ty-class-fundeps class)
+                                  :collect (cons (project-elements (fundep-from fd) vars types)
+                                                 (project-elements (fundep-to fd) vars types))))
+              facts))))
 
 (defun collect-fundep-vars (env preds &optional (scope (make-hash-table :test #'eq)))
   "Collect the type variable functional dependencies associated with
 PREDs as CONSes of LISTs of TYVARs, recursively expanding to the
-superclass predicates.
+superclass predicates. The second value is the predicate list from that
+expansion, so comparisons can use the same private superclass variables.
 
 For example, with the definitions
 
@@ -2748,8 +2752,9 @@ This function will return the single functional dependency
   (declare (type environment env)
            (type ty-predicate-list preds)
            (type hash-table scope))
-  (loop :for (from . to) :in (collect-fundeps env preds scope)
-        :collect (cons (type-variables from) (type-variables to))))
+  (multiple-value-bind (deps facts) (collect-fundeps env preds scope)
+    (values (loop :for (from . to) :in deps :collect (cons (type-variables from) (type-variables to)))
+            facts)))
 
 (defun close-predicate-fundeps (env facts unify-outputs &key untouchables supplied-p equations)
   (loop :for subs := nil :then new-subs
@@ -3383,7 +3388,56 @@ Within each ready cycle, CHOOSE-IN-CYCLE can postpone some of its candidates."
       (mapc #'visit left right))
     changed))
 
-(defun alias-comparison-dependencies (env facts aliases dependencies available equations)
+(defun choice-comparison-dependencies (env facts choices dependencies)
+  "Order representation choices before outputs of comparisons they enable in the expanded FACTS.
+Trial substitutions test entire keys; they neither equate outputs nor supply evidence."
+  (let ((by-variable (make-hash-table :test #'eql))
+        (inputs (make-hash-table :test #'eql))
+        (edges nil))
+    (dolist (choice choices)
+      (dolist (s (cdr choice)) (push choice (gethash (tyvar-id (substitution-from s)) by-variable))))
+    (loop :for (from) :in dependencies :do (dolist (v from) (setf (gethash (tyvar-id v) inputs) t)))
+    (labels ((relevant-p (v)
+               (or (gethash (tyvar-id v) by-variable) (gethash (tyvar-id v) inputs)))
+             (affecting (l r used)
+               (let ((next nil))
+                 (dolist (v (differing-output-variables l r #'identity) next)
+                   (dolist (c (gethash (tyvar-id v) by-variable))
+                     (unless (member c used) (pushnew c next))))))
+             (extend (trial choices)
+               (when (and (null trial) (not (rest choices))) (return-from extend (cdar choices)))
+               (handler-case
+                   (dolist (c choices trial)
+                     (dolist (s (cdr c)) (setf trial (unify trial (substitution-from s) (substitution-to s)))))
+                 ((or unification-error infinite-type-unification-error kind-mismatch-error) () nil)))
+             (compare (p q keys others left right)
+               (declare (ignore p q))
+               (unless (and (not (every #'ty= keys others))
+                            (or (some #'relevant-p (type-variables left)) (some #'relevant-p (type-variables right))))
+                 (return-from compare))
+               (flet ((enabled (trial choices)
+                        (when (and trial (every #'ty= (apply-substitution trial keys) (apply-substitution trial others)))
+                          (let ((outputs (differing-output-variables (apply-substitution trial left)
+                                                                     (apply-substitution trial right) #'identity)))
+                            (when outputs (push (cons (mapcar #'car choices) outputs) edges)))
+                          t)))
+                 (loop :with used := nil :with trial := nil
+                       :for next := (affecting (apply-substitution trial keys) (apply-substitution trial others) used)
+                       :while next
+                       :do ;; A competing default must not mask one that enables the comparison alone.
+                           (when (and (rest next)
+                                      (plusp (count-if (lambda (c) (enabled (extend trial (list c)) (cons c used))) next)))
+                             (return))
+                           ;; Otherwise a compound key may need several compatible defaults.
+                           (setf trial (extend trial next) used (append next used))
+                           (when (or (null trial) (enabled trial used)) (return))))))
+      ;; Independent literals have fresh builder states. Comparing them
+      ;; cannot order anything unless an output can feed a key or a choice.
+      (when (some (lambda (edge) (some #'relevant-p (cdr edge))) dependencies)
+        (map-fundep-pairs env facts nil #'compare)))
+    edges))
+
+(defun alias-comparison-dependencies (env goals aliases dependencies available equations)
   "Which supplied names would expose an FD comparison with new output information?
 Use their targets only to test keys, never as evidence or as inferred output types."
   (let* ((hints (remove-if (lambda (s)
@@ -3402,7 +3456,6 @@ Use their targets only to test keys, never as evidence or as inferred output typ
          (through (loop :for (from . to) :in dependencies
                         :append (loop :for v :in from :unless (member v vars :test #'ty=)
                                       :collect (cons (list v) to))))
-         (goals (distinct-superclass-predicates env facts #'instantiate-superclasses))
          (edges nil))
     (labels ((normal (ty ss)
                (let ((ty (if ss (apply-substitution ss ty) ty)))
@@ -3422,6 +3475,33 @@ Use their targets only to test keys, never as evidence or as inferred output typ
       (when available (map-fundep-pairs env goals available #'compare)))
     edges))
 
+(defun ready-comparison-keys (members comparisons)
+  "Select the keys of comparisons that can advance this ready component."
+  (flet ((contributors (ready edges)
+           (remove-if-not (lambda (v) (some (lambda (edge) (member v (car edge) :test #'ty=)) edges)) ready)))
+    (let* ((edges (loop :for (need . outputs) :in comparisons
+                        :for affected := (intersection outputs members :test #'ty=)
+                        :when (and affected (intersection need members :test #'ty=)
+                                   (some (lambda (v) (some (lambda (w) (not (ty= v w))) affected)) need))
+                          :collect (cons need affected)))
+           ;; A smaller key can advance the solver without committing the
+           ;; additional aliases in its supersets, even if both look ready.
+           (minimal (remove-if (lambda (edge)
+                                 (some (lambda (other)
+                                         (and (< (length (car other)) (length (car edge)))
+                                              (subsetp (car other) (car edge) :test #'ty=)))
+                                       edges))
+                               edges)))
+      (loop :with fallback := nil
+            :for ready := (ready-dependency-variables members minimal)
+            :for whole := (remove-if-not (lambda (edge) (subsetp (car edge) ready :test #'ty=)) minimal)
+            :when whole :return (contributors ready whole)
+            :do (let ((partial (remove-if-not (lambda (edge) (intersection (car edge) ready :test #'ty=)) minimal)))
+                  (unless partial (return (or fallback ready)))
+                  ;; An incomplete key cannot hold up a wholly enabled cycle.
+                  (unless fallback (setf fallback (contributors ready partial)))
+                  (setf minimal (set-difference minimal partial)))))))
+
 (defun ready-alias-variables (env facts aliases &key givens available equations)
   "Release upstream supplied names first. Within a cycle, prefer the keys of
 comparisons that can actually fire. Supply lexical GIVENS or their already
@@ -3432,24 +3512,10 @@ materialized AVAILABLE fields and comparison EQUATIONS, never hypothetical suppl
       (setf givens (instantiate-context-superclasses env givens)
             available (distinct-superclass-predicates env givens #'context-superclasses)
             equations (given-evidence-equations env givens)))
-    (let* ((deps (collect-fundep-vars env facts))
-           (comparisons (alias-comparison-dependencies env facts aliases deps available equations)))
-      (ready-dependency-variables vars (append comparisons deps)
-        (when comparisons
-          (lambda (members)
-            ;; Release the keys of enabled comparisons, not an unrelated
-            ;; member of the same cycle whose output may settle next round.
-            (let ((ready (ready-dependency-variables members comparisons))
-                  (complete nil) (partial nil))
-              (loop :for (need . outputs) :in comparisons
-                    :for affected := (intersection outputs members :test #'ty=)
-                    :when affected
-                      :do (let ((whole-key-p (subsetp need ready :test #'ty=)))
-                            (dolist (v need)
-                              (when (and (member v ready :test #'ty=)
-                                         (some (lambda (w) (not (ty= v w))) affected))
-                                (if whole-key-p (pushnew v complete :test #'ty=) (pushnew v partial :test #'ty=))))))
-              (or complete partial ready))))))))
+    (multiple-value-bind (deps goals) (collect-fundep-vars env facts)
+      (let ((comparisons (alias-comparison-dependencies env goals aliases deps available equations)))
+        (ready-dependency-variables vars (append comparisons deps)
+          (when comparisons (lambda (members) (ready-comparison-keys members comparisons))))))))
 
 (defun select-supplied-aliases (env facts pairs subs untouchables select available equations)
   (let ((aliases nil))

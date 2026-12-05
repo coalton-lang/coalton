@@ -37,7 +37,8 @@ weight: 145
   - `:with ⟨var-or-_⟩ = ⟨expr⟩` binds `⟨var-or-_⟩` to `⟨expr⟩` for the remaining clauses and `⟨head-expr⟩`.
   - `:when ⟨boolean-expr⟩` filters iterations: subsequent clauses and `⟨head-expr⟩` run only when `⟨boolean-expr⟩` evaluates to `True`.
 - **Type defaulting**: If the surrounding context does not determine a specific collection type `:c`, Coalton defaults `:c` to `(Seq :e)` while still inferring the element type `:e` normally. Empty builders `[]` whose element type is also unconstrained often need [`the`](/manual/operators/the/) (e.g., `(the (Vector Integer) [])`).
-- Choosing a default for one literal does not default the others. For example, a fold over `[Unit]` can establish the key of an overloaded call that requires `[True]` to build a `List Boolean`. No field lookup or type annotation is needed.
+- Literals used at `:f :a` and `:f :b` share the collection constructor `:f`, not necessarily the element type. If `:f` defaults to `Seq`, both literals must fit that choice. Swapping the arguments does not discard either literal's element type.
+- Literals with independent collection types need not take the same default. For example, a fold over `[Unit]` can establish the key of an overloaded call that requires `[True]` to build a `List Boolean`. Likewise, if defaulting makes two lookups use the same key, their functionally determined outputs must agree before another literal is defaulted.
 - A default can also expose an element's field type. If `(.items row)` returns `List Boolean`, `[True]` in `(if b (.items row) [True])` builds a list, not a `Seq`.
 - A collection type fixed by the caller, directly or through a functional dependency, is not defaulted. The element type of one literal can also determine another literal's representation: for example, an instance prerequisite can select a `List` using the first component of a tuple element. The inner literal then builds a list regardless of argument order.
 

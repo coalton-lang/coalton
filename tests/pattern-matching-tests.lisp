@@ -2136,6 +2136,151 @@
       (let ((got (codegen-test-eval "(inspect-keys #\\j \"q\" (the Integer 0))")))
         (is (tc:ty-scheme= expected got) "A partially known compound key changed the public scheme: ~A" got)))))
 
+(deftest a-shared-builder-head-fixes-all-its-elements ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-struct Row (px Integer))
+      (define-type (Tag :a) (declare MkTag (Tag Integer)))
+      (declare *read* (Unit -> Integer)) (define *read* (fn (_) 0))
+      (declare keep-first (:f :a * :f :b -> :f :a)) (define (keep-first xs _) xs)
+      (declare keep-second (:f :a * :f :b -> :f :b)) (define (keep-second _ ys) ys)")
+    (dolist (case '(("row-last" "(keep-second [True] [(Row 42)])")
+                    ("row-first" "(keep-first [(Row 42)] [True])")))
+      (destructuring-bind (name collections) case
+        (codegen-test-compile
+         (format nil "(declare ~A (Eq :z => Tag Integer * :z -> Integer))
+                      (define (~A tag z)
+                        (if (== z z)
+                            ((fn (x) (match tag ((MkTag)
+                               (let ((_u (fold (fn (acc item) (if True acc item)) x ~A)))
+                                 (dynamic-bind ((*read* (fn (_) (.px x)))) (*read* Unit))))))
+                             (Row 42))
+                            0))" name name collections))
+        (is (= 42 (codegen-test-eval (format nil "(noinline (~A MkTag True))" name))))))))
+
+(deftest a-builder-can-enable-a-comparison-between-lookups ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-class (Route :k :v (:k -> :v)) (route (:k * :v -> Boolean)))
+      (define (backward x) (route (coalton/seq:singleton Unit) [x]) (route [Unit] (Cons x Nil)))
+      (define (forward x) (route [Unit] (Cons x Nil)) (route (coalton/seq:singleton Unit) [x]))
+      (define (paired x) (route (Tuple [Unit] [True]) (Cons x Nil))
+                         (route (Tuple (coalton/seq:singleton Unit) (coalton/seq:singleton True)) [x]))")
+    (dolist (case '(("FORWARD" "(coalton/seq:Seq Unit)") ("BACKWARD" "(coalton/seq:Seq Unit)")
+                    ("PAIRED" "(Tuple (coalton/seq:Seq Unit) (coalton/seq:Seq Boolean))")))
+      (let ((expected (tc:parse-ty-scheme
+                       (parse-form (format nil "(Route ~A (List :a) => :a -> Boolean)" (second case)) #'parser:parse-qualified-type)
+                       entry:*global-environment*)))
+        (is (tc:ty-scheme= expected (tc:lookup-value-type entry:*global-environment* (intern (first case)))))))
+    (codegen-test-compile
+     "(define-instance (Route (coalton/seq:Seq Unit) (List Integer))
+        (define (route _ xs) (== xs (Cons 37 Nil))))")
+    (is (codegen-test-eval "(noinline (forward (the Integer 37)))"))
+    (is (not (codegen-test-eval "(backward (the Integer 0))")))))
+
+(deftest one-builder-default-can-rule-out-a-competing-one ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-struct (Phantom :a) (n Integer))
+      (define-instance (FromItemizedCollection (Phantom Integer) String (List String))
+        (define (begin-collection-builder _ _) Nil)
+        (define (adjoin-to-collection-builder _ acc _ s) (Cons s acc))
+        (define (finalize-collection-builder _ _) (Phantom 9)))
+      (declare second-of (:f :a * :g :a * :a -> :g :a)) (define (second-of _ ys _) ys)
+      (declare first-of (:g :a * :f :a * :a -> :g :a)) (define (first-of ys _ _) ys)
+      (define-class (Route :k :v (:k -> :v)) (route (:k * :v -> Integer)))")
+    (dolist (case '(("left-first" "(second-of [(the Integer 17)] [\"s\"] x)")
+                    ("right-first" "(first-of [\"s\"] [(the Integer 17)] x)")))
+      (codegen-test-compile
+       (format nil "(define (~A x k) (route (Tuple x k) (Phantom 13)) (route (Tuple (the Integer 37) k) ~A))"
+               (first case) (second case))))
+    (codegen-test-compile "(define-instance (Route (Tuple Integer Char) (Phantom Integer)) (define (route _ v) (.n v)))")
+    (is (= 9 (codegen-test-eval "(left-first (the Integer 1) #\\c)")))
+    (is (= 9 (codegen-test-eval "(noinline (right-first (the Integer 1) #\\c))")))))
+
+(deftest a-selected-prerequisite-keeps-a-literal-with-its-captured-key ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-class (Key :k :v (:k -> :v)) (get-val (:k -> :v)))
+      (define-instance (Key Unit (List Integer)) (define (get-val _) [17]))
+      (define-class (Relay :k :v) (relay-val (:k -> :v)))
+      (define-instance (Key :k :v => Relay :k :v) (define (relay-val k) (get-val k)))
+      (define-class (Use :v) (use (:v -> Integer)))
+      (define-instance (Use (List Integer)) (define (use xs) (fold + 0 xs)))
+      (declare *read* (Unit -> Integer)) (define *read* (fn (_) 0))
+      (define (local-choice k b)
+        (let ((g (fn (_) (use (if b (relay-val k) [(the Integer 1)]))))) (the Unit k) (g Unit)))
+      (define (declared-choice k b)
+        (let ((declare g (Unit -> Integer)) (g (fn (_) (use (if b (relay-val k) [(the Integer 1)])))))
+          (the Unit k) (g Unit)))
+      (define (dynamic-choice k b)
+        (dynamic-bind ((*read* (fn (_) (use (if b (relay-val k) [(the Integer 1)]))))) (the Unit k) (*read* Unit)))
+      (define (plain k) (let ((g (fn (_) (use (relay-val k))))) (the Unit k) (g Unit)))")
+    (dolist (name '("local-choice" "declared-choice" "dynamic-choice"))
+      (is (= 17 (codegen-test-eval (format nil "(~A Unit True)" name))))
+      (is (= 1 (codegen-test-eval (format nil "(noinline (~A Unit False))" name)))))
+    (is (= 17 (codegen-test-eval "(plain Unit)")))))
+
+(deftest a-compound-comparison-does-not-block-a-ready-key-cycle ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-struct Row (px Integer)) (define-type KeyF KeyF)
+      (define-class (Route :a :b (:a -> :b)) (route (:a * :b -> Unit)))
+      (define-class (Cyc :a :b (:a -> :b)) (cyc (:a * :b -> Unit)))
+      (define-class (Side :a :b (:a -> :b)) (side (:a * :b -> Unit)))
+      (declare inspect-cycle ((Route Unit :j) (Route KeyF :i) (Route Char :q) (Route String :p)
+                              => :j * :i * :q * :p -> coalton/types:TypeScheme))
+      (define (inspect-cycle _j _i _q _p)
+        (type-of (fn (k f e x y1 y2 y3)
+          (route Unit k) (route KeyF f) (route #\\c e) (route \"\" x)
+          (cyc k f) (cyc f e) (route e x) (cyc x k)
+          (side k (Tuple f y1)) (side _j (Tuple _i False)) (cyc y1 f)
+          (side f (Tuple k y2)) (side _i (Tuple _j Unit)) (cyc y2 k)
+          (side (Tuple k x) (Tuple f y3)) (side (Tuple _j _p) (Tuple _i False)) (cyc y3 f)
+          (route k e) (route _j True) (route True (Row 1)) (.px x))))")
+    (let* ((qual (tc:parse-qualified-type-info
+                  (parse-form "((Route Char Boolean) (Route String Row) (Route Boolean Row) (Route :j Boolean)
+                                (Cyc :j :i) (Cyc :i Boolean) (Cyc Row :j) (Cyc Boolean :i) (Cyc Unit :j) (Cyc :y :i)
+                                (Side :j (Tuple :i Boolean)) (Side :i (Tuple :j Unit))
+                                (Side (Tuple :j Row) (Tuple :i :y)) (Side (Tuple :j :p) (Tuple :i Boolean))
+                                => :j * :i * Boolean * Row * Boolean * Unit * :y -> Integer)" #'parser:parse-qualified-type)
+                  entry:*global-environment* nil nil))
+           (expected (tc:quantify (tc:type-variables qual) qual)))
+      (codegen-test-compile "(define-instance (Route Unit Char) (define (route _ _) Unit))
+                             (define-instance (Route KeyF Unit) (define (route _ _) Unit))
+                             (define-instance (Route Char String) (define (route _ _) Unit))
+                             (define-instance (Route String Integer) (define (route _ _) Unit))")
+      (let ((got (codegen-test-eval "(inspect-cycle #\\j Unit \"q\" (the Integer 0))")))
+        (is (tc:ty-scheme= expected got) "A partial key displaced an enabled comparison: ~A" got)))))
+
+(deftest a-redundant-comparison-key-does-not-choose-an-extra-alias ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-struct (Box :a) (v :a))
+      (define-class (Route :a :b (:a -> :b)) (route (:a * :b -> Unit)))")
+    (dolist (case '(("probe" "") ("supplied" "(Route :j (Box :j))")))
+      (codegen-test-compile
+       (format nil "(declare ~A ((Route Unit :j) (Route String :p) ~A => :j * :p -> coalton/types:TypeScheme))
+                    (define (~A _j _p) (type-of (fn (d x)
+                      (route Unit d) (route \"\" x) (route d x) (route _j (Box d))
+                      (route (Tuple d x) x) (route (Tuple _j _p) (Box d)) (.v x))))"
+               (first case) (second case) (first case))))
+    (codegen-test-compile "(define-instance (Route Unit Char) (define (route _ _) Unit))
+                           (define-instance (Route Char (Box Char)) (define (route _ _) Unit))
+                           (define-instance (Route String Integer) (define (route _ _) Unit))")
+    ;; An unproved comparison exposes the box but cannot assign its field
+    ;; to the protected caller type. A supplied dictionary can name it.
+    (dolist (case '(("probe" ":v" "(Route :j (Box :v)) (Route :j (Box :j))")
+                    ("supplied" ":j" "")))
+      (destructuring-bind (name field extra) case
+        (let* ((qual (tc:parse-qualified-type-info
+                      (parse-form (format nil "((Route String (Box ~A)) ~A (Route (Tuple :j (Box ~A)) (Box ~A))
+                                               (Route (Tuple :j :p) (Box :j)) => :j * Box ~A -> ~A)"
+                                          field extra field field field field) #'parser:parse-qualified-type)
+                      entry:*global-environment* nil nil))
+               (got (codegen-test-eval (format nil "(~A #\\j (the Integer 2))" name))))
+          (is (tc:ty-scheme= (tc:quantify (tc:type-variables qual) qual) got) "Wrong retained box field in ~A: ~A" name got))))))
+
 (deftest unchanged-output-components-do-not-order-aliases ()
   (with-codegen-test-environment
     (codegen-test-compile

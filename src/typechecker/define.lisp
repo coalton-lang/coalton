@@ -1564,13 +1564,12 @@ substitutions, selected builder dependencies, and optionally a request to retry 
     (when ambiguous (tc-error "Ambiguous accessor" (tc-note ambiguous "accessor is ambiguous")))
     (tc:union-tys fixed known)))
 
-(defun default-local-builder-context (env variables preds subs watermark outward &optional (givens *enclosing-predicates*) accessors)
-  (tc:default-builder-context env variables preds subs
-                              :accessor-links (when accessors (lambda (s) (accessor-dependencies accessors s)))
-                              :improve (when watermark
-                                         (lambda (wanted subs)
-                                           (prepare-local-predicates wanted subs watermark outward env givens
-                                                                     (tc:builder-context-p wanted))))))
+(defun default-local-builder-context (env captured preds subs watermark outward &optional (givens *enclosing-predicates*) accessors protected)
+  (tc:default-builder-context env captured preds subs :protected protected :outward outward
+    :accessor-links (when accessors (lambda (s) (accessor-dependencies accessors s)))
+    :improve (lambda (wanted subs collect-parameters)
+               (when (and collect-parameters givens (not watermark)) (setf watermark tc:*next-variable-id*))
+               (prepare-local-predicates wanted subs watermark outward env givens collect-parameters))))
 
 (defun reflect-expression-type-scheme (node subs env)
   (declare (type parser:node node)
@@ -2412,8 +2411,8 @@ produces runtime dictionary applications."
                                                      (tc:apply-substitution subs wanted-preds))))))
               (settle wanted-preds)
               (multiple-value-setq (wanted-preds subs)
-                (default-local-builder-context global (append env-tvars rank-locals) wanted-preds subs
-                                               proof-watermark (list skolem-body-ty given-preds accessors) givens accessors))
+                (default-local-builder-context global env-tvars wanted-preds subs
+                                               proof-watermark (list skolem-body-ty given-preds accessors) givens accessors rank-locals))
               (when (or wanted-preds accessors) (settle wanted-preds)))
 
             ;; Neither endpoint of a still-deferred lookup may leave its rank.
@@ -6470,9 +6469,9 @@ as a recursive function rather than a recursive value."
                    (lambda (p) (tc:entail (tc-env-env env) expr-preds p))
                    preds))
 
-            (multiple-value-setq (preds subs)
-              (default-local-builder-context (tc-env-env env) (append env-tvars local-tvars private) preds subs
-                                             watermark (list expr-type expr-preds accessors) givens accessors))
+            (multiple-value-setq (preds subs parameters)
+              (default-local-builder-context (tc-env-env env) env-tvars preds subs watermark (list expr-type expr-preds accessors)
+                                             givens accessors (append local-tvars private)))
             ;; Expanding a builder can expose its instance's element
             ;; constraints, which the declaration may already supply.
             (setf preds
@@ -6481,7 +6480,7 @@ as a recursive function rather than a recursive value."
                    preds))
 
             (multiple-value-setq (env-tvars local-tvars)
-              (binding-variable-partition env bound-variables env-tvars local-tvars preds subs (rest *branch-predicate-scopes*)))
+              (binding-variable-partition env bound-variables env-tvars local-tvars preds subs parameters (rest *branch-predicate-scopes*)))
 
             ;; Split predicates into retained and deferred
             (multiple-value-bind (deferred-preds retained-preds)
@@ -6609,6 +6608,7 @@ value-restriction and variance logic used for implicit bindings."
                  (env-tvars (branch-result-environment-variables (tc-env-bindings-variables env bound-variables) subs))
                  (expr-tvars (remove-duplicates (tc:type-variables expr-ty) :test #'tc:ty=))
                  (local-tvars (set-difference expr-tvars env-tvars :test #'tc:ty=))
+                 (parameters nil)
                  (weak-tvars
                    (intersection
                     (weak-binding-type-variables (list synthetic-binding)
@@ -6621,10 +6621,10 @@ value-restriction and variance logic used for implicit bindings."
 
             ;; Keep dynamic rebinding aligned with ordinary implicit bindings by
             ;; reusing the same fundep, defaulting, and weak-variable handling.
-            (multiple-value-setq (preds subs)
-              (default-local-builder-context (tc-env-env env) (append env-tvars local-tvars) preds subs watermark expr-ty))
+            (multiple-value-setq (preds subs parameters)
+              (default-local-builder-context (tc-env-env env) env-tvars preds subs watermark expr-ty *enclosing-predicates* nil local-tvars))
             (multiple-value-setq (env-tvars local-tvars)
-              (binding-variable-partition env bound-variables env-tvars local-tvars preds subs))
+              (binding-variable-partition env bound-variables env-tvars local-tvars preds subs parameters))
 
             (multiple-value-bind (deferred-preds retained-preds)
                 (tc:split-context (tc-env-env env) env-tvars preds subs)
@@ -6950,11 +6950,11 @@ as a recursive function rather than a recursive value."
 
             (setf preds (tc:apply-substitution subs preds))
 
-        (multiple-value-setq (preds subs)
+        (multiple-value-setq (preds subs parameters)
           (default-local-builder-context (tc-env-env env) env-tvars preds subs watermark (cons expr-tys accessors)
                                          *enclosing-predicates* accessors))
         (multiple-value-setq (env-tvars local-tvars)
-          (binding-variable-partition env bound-variables env-tvars local-tvars preds subs))
+          (binding-variable-partition env bound-variables env-tvars local-tvars preds subs parameters))
 
         (multiple-value-bind (deferred-preds retained-preds)
             (tc:split-context (tc-env-env env) env-tvars preds subs)
@@ -7354,12 +7354,17 @@ as a recursive function rather than a recursive value."
 ;;;   A valid definition for "C :a :b (:a -> :b)"
 ;;;   C :a :b => :a -> Integer
 ;;;
-(defun binding-variable-partition (env bound-names fixed local preds subs &optional (scopes *branch-predicate-scopes*))
+(defun binding-variable-partition (env bound-names fixed local preds subs parameters &optional (scopes *branch-predicate-scopes*))
   "After defaulting, find the variables owned by this binding's environment before closing its local types."
   (when subs (tc:apply-substitution subs env))
-  (let* ((fds (tc:collect-fundep-vars (tc-env-env env) (tc:apply-substitution subs preds)))
+  (let* ((scope (make-hash-table :test #'eq))
+         (fds (tc:collect-fundep-vars (tc-env-env env) (tc:apply-substitution subs preds) scope))
          (fixed (branch-result-environment-variables (append (tc-env-bindings-variables env bound-names) fixed) subs scopes))
-         (fixed (tc:field-input-closure fixed fds))
+         ;; A selected prerequisite can keep a type with a capture, but
+         ;; does not add an FD to the binding's public class context.
+         (fixed (tc:field-input-closure fixed
+                  (append fds (when (and fixed parameters)
+                                (tc:collect-fundep-vars (tc-env-env env) (tc:apply-substitution subs parameters) scope)))))
          (types (tc:apply-substitution subs local))
          (local (tc:union-tys (tc:type-variables types) (tc:open-function-origins types))))
     (values fixed (set-difference (tc:generic-closure (tc:union-tys fixed local) fds :test #'tc:ty=) fixed :test #'tc:ty=))))

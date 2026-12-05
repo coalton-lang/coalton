@@ -231,7 +231,7 @@ contexts mention variables determined only by functional dependencies."
                                     "accessor is ambiguous")))
 
         (multiple-value-setq (preds subs)
-          (tc:default-builder-context env nil preds subs))
+          (tc:default-builder-context env nil preds subs :outward ty))
 
         (let* ((preds (discharge-fundep-preds env (tc:reduce-context env preds subs) subs))
                (subs (tc:compose-substitution-lists
