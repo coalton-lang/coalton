@@ -1343,7 +1343,7 @@ the operator of the expression, used in error messages."
             (component-inputs inputs (first links) (input-link-components links)))
           inputs))))
 
-(defun improve-scoped-predicates (preds givens subs watermark env &optional (alias-watermark watermark))
+(defun improve-scoped-predicates (preds givens subs watermark env &optional (alias-watermark watermark) on-parameters)
   (let* ((groups (scoped-predicate-groups preds))
          (public-fds-p (and (rest preds) (or (rest groups) (caar groups))))
          ;; A guarded occurrence can use a dictionary still present here. Its
@@ -1359,6 +1359,7 @@ the operator of the expression, used in error messages."
                      (tc:scoped-fundep-substitutions env (cdr group) givens subs
                                                      (if (eq group public) alias-watermark cutoff)
                                                      :facts-only (when (eq group public) ':supplied) :select-aliases select
+                                                     :on-parameters on-parameters
                                                      :protected-inputs protected
                                                      :possible-fields (when protected (reflected-arm-suppliers arm))
                                                      :pattern-scope *reflected-pattern-scope* :scope-watermark *reflecting-type-p*)
@@ -1480,22 +1481,27 @@ the operator of the expression, used in error messages."
             (setf subs (tc:compose-substitution-lists private subs))))))
     (values (nreverse residual) subs)))
 
-(defun prepare-local-predicates (preds subs watermark outward env &optional (givens *enclosing-predicates*))
-  "Improve a local initializer with its lexical dictionaries before considering global defaults."
-  (cond
-    ((not watermark)
-     (values preds (nth-value 1 (tc:solve-fundeps env preds subs))))
-    ((not preds) (values nil subs))
-    (t
-     ;; A let does not open an indexed branch. Its older flexible inputs
-     ;; can improve, but private choices must still stay inside the initializer.
-     (let ((cutoff (or *improvement-watermark* 0)))
-       (setf subs (improve-scoped-predicates preds givens subs cutoff env
-                                            (if *reflecting-type-p* (max cutoff watermark) cutoff))))
-     (discharge-scoped-predicates
-      preds givens
-      (branch-result-environment-variables (tc:type-variables (tc:apply-substitution subs outward)) subs)
-      subs watermark env))))
+(defun prepare-local-predicates (preds subs watermark outward env &optional (givens *enclosing-predicates*) builder-facts-p)
+  "Improve a local initializer before defaulting. When requested, return selected dictionary inputs
+as a third value for builder dependencies, not as new requirements or evidence."
+  (let* ((parameters nil)
+         (observe (when (and builder-facts-p (tc:builder-context-p preds))
+                    (lambda (ps) (setf parameters (revappend ps parameters))))))
+    (cond
+      ((not watermark)
+       (setf subs (nth-value 1 (tc:solve-fundeps env preds subs :on-parameters observe))))
+      (preds
+       ;; A let does not open an indexed branch. Its older flexible inputs
+       ;; can improve, but private choices must still stay inside the initializer.
+       (let ((cutoff (or *improvement-watermark* 0)))
+         (setf subs (improve-scoped-predicates preds givens subs cutoff env
+                                              (if *reflecting-type-p* (max cutoff watermark) cutoff) observe)))
+       (multiple-value-setq (preds subs)
+         (discharge-scoped-predicates
+          preds givens
+          (branch-result-environment-variables (tc:type-variables (tc:apply-substitution subs outward)) subs)
+          subs watermark env))))
+    (values preds subs parameters)))
 
 (defun local-predicate-watermark (&optional (givens *enclosing-predicates*))
   (when (or givens *reflecting-type-p*) tc:*next-variable-id*))
@@ -1522,10 +1528,18 @@ the operator of the expression, used in error messages."
       (field-input-closure vars (append (accessor-dependencies accessors subs)
                                         (tc:collect-fundep-vars env (tc:apply-substitution subs preds)))))))
 
-(defun field-builder-default (env fixed preds accessors subs)
+(defun builder-choice-variables (choice)
+  ;; The representation equation itself is a default. The other equations
+  ;; relate elements; either side may contain the next determinant.
+  (destructuring-bind (head . step) choice
+    (tc:union-tys (list head)
+                  (loop :for s :in step :for from := (tc:substitution-from s)
+                        :unless (tc:ty= from head) :append (cons from (tc:type-variables (tc:substitution-to s)))))))
+
+(defun field-builder-default (env fixed preds accessors subs parameters)
   (unless (tc:builder-context-p preds) (return-from field-builder-default nil))
   (let* ((links (accessor-dependencies accessors subs))
-         (fds (tc:collect-fundep-vars env (tc:apply-substitution subs preds)))
+         (fds (tc:collect-fundep-vars env (tc:apply-substitution subs (append preds parameters))))
          (deps (append links fds))
          (fixed (field-input-closure (tc:type-variables (tc:apply-substitution subs fixed)) deps)))
     (tc:builder-representation-defaults env fixed preds subs
@@ -1533,12 +1547,9 @@ the operator of the expression, used in error messages."
       (lambda (choices)
         (if (not (rest choices))
             (cdar choices)
-            (let* (;; Choosing a head also fixes the other domains of its unifier.
-                   ;; One of those types may determine another literal's head.
-                   (heads (tc:ready-dependency-variables
-                           (mapcar #'car choices)
-                           (append deps (loop :for (head . step) :in choices
-                                              :collect (cons (list head) (mapcar #'tc:substitution-from step))))))
+            (let* ((effects (mapcar #'builder-choice-variables choices))
+                   (steps (loop :for (head) :in choices :for vs :in effects :collect (cons (list head) vs)))
+                   (heads (tc:ready-dependency-variables (mapcar #'car choices) (append deps steps)))
                    (ready (remove-if-not (lambda (c) (member (car c) heads :test #'tc:ty=)) choices))
                    (waiting (field-input-closure (loop :for (nil . results) :in links :append results) deps))
                    (upstream (or (remove-if (lambda (c) (member (car c) waiting :test #'tc:ty=)) ready) ready))
@@ -1547,16 +1558,15 @@ the operator of the expression, used in error messages."
                              (loop :for (from . to) :in fds :append (loop :for v :in to :collect (cons (list v) from))))))
               ;; Prefer a representation that exposes a receiver to one that
               ;; the field itself may determine. Keep the whole literal unifier.
-              (cdr (or (find-if (lambda (c) (some (lambda (s) (member (tc:substitution-from s) needed :test #'tc:ty=))
-                                                  (cdr c)))
-                                upstream)
+              (cdr (or (loop :for choice :in choices :for vars :in effects
+                             :when (and (member choice upstream) (intersection vars needed :test #'tc:ty=)) :return choice)
                        (first upstream)))))))))
 
 (defun solve-fields-with-improvement (accessors subs env improve builder-fixed)
-  "Alternate predicate improvement and field resolution. IMPROVE returns residual
-predicates, substitutions, and optionally whether a new FD alignment needs another pass."
+  "Alternate predicate improvement and field resolution. IMPROVE returns residual predicates,
+substitutions, selected builder dependencies, and optionally a request to retry FD alignment."
   (loop :with fuel := tc:+fundep-max-depth+
-        :do (multiple-value-bind (preds improved retry) (funcall improve accessors subs)
+        :do (multiple-value-bind (preds improved parameters retry) (funcall improve accessors subs)
               (multiple-value-bind (remaining fields)
                   (solve-accessors (tc:apply-substitution improved accessors) env)
                 (setf accessors remaining subs improved)
@@ -1565,18 +1575,15 @@ predicates, substitutions, and optionally whether a new FD alignment needs anoth
                   (fields (setf subs (tc:compose-substitution-lists fields subs) fuel tc:+fundep-max-depth+))
                   (retry (when (zerop (decf fuel)) (error 'tc:fundep-nontermination :preds preds)))
                   (t (let ((step (when (and remaining preds)
-                                   (field-builder-default env builder-fixed preds remaining subs))))
-                       (unless step (return (values preds remaining subs)))
+                                   (field-builder-default env builder-fixed preds remaining subs parameters))))
+                       (unless step (return (values preds remaining subs parameters)))
                        (setf subs (tc:compose-substitution-lists step subs) fuel tc:+fundep-max-depth+))))))))
 
 (defun prepare-local-fields (required accessors subs watermark outward env givens builder-fixed)
-  ;; Even a top-level declaration can supply the collection and element
-  ;; dictionaries needed to resolve a field before any default is considered.
-  (when (and (not watermark) givens accessors)
-    (setf watermark tc:*next-variable-id*))
   (solve-fields-with-improvement accessors subs env
     (lambda (remaining subs)
-      (prepare-local-predicates (tc:apply-substitution subs required) subs watermark (cons outward remaining) env givens))
+      (prepare-local-predicates (tc:apply-substitution subs required) subs watermark (cons outward remaining) env givens
+                                (or remaining builder-fixed)))
     builder-fixed))
 
 (defun solve-expression-fields (preds accessors subs env)
@@ -1594,10 +1601,15 @@ predicates, substitutions, and optionally whether a new FD alignment needs anoth
     (when ambiguous (tc-error "Ambiguous accessor" (tc-note ambiguous "accessor is ambiguous")))
     (tc:union-tys fixed known)))
 
-(defun default-local-builder-context (env variables preds subs watermark outward &optional (givens *enclosing-predicates*) accessors)
-  (tc:default-builder-context env (if (and variables (tc:builder-context-p preds))
-                                      (field-fixed-variables variables preds accessors subs env) variables)
-                              preds subs
+(defun default-local-builder-context (env variables preds subs watermark outward
+                                      &optional (givens *enclosing-predicates*) accessors (parameters nil prepared-p))
+  (when (and variables (tc:builder-context-p preds))
+    ;; An explicit declaration may have aligned more keys since field solving.
+    (unless prepared-p
+      (multiple-value-setq (preds subs parameters)
+        (prepare-local-predicates (tc:apply-substitution subs preds) subs watermark outward env givens t)))
+    (setf variables (field-fixed-variables variables (append preds parameters) accessors subs env)))
+  (tc:default-builder-context env variables preds subs
                               :improve (when watermark
                                          (lambda (wanted subs)
                                            (prepare-local-predicates wanted subs watermark outward env givens)))))
@@ -2048,7 +2060,8 @@ other, so they can be inferred monomorphically before the recursive body."
            (type tc:substitution-list subs)
            (type tc-env env)
            (type tc:tyvar-list captured)
-           (values tc:ty-predicate-list node-let-binding tc:qualified-ty tc:ty-scheme tc:substitution-list accessor-list))
+           (values tc:ty-predicate-list node-let-binding tc:qualified-ty tc:ty-scheme tc:substitution-list accessor-list
+                   &optional tc:ty-predicate-list))
   (if declared-type
       (let ((declared-scheme (parse-ty-scheme declared-type (tc-env-parser-env env))))
         (multiple-value-bind (binding-preds typed-binding subs_ accessors)
@@ -2070,11 +2083,11 @@ other, so they can be inferred monomorphically before the recursive body."
              (init-type (tc:make-variable)))
         (multiple-value-bind (binding-preds binding-accessors typed-binding subs_)
             (infer-binding-type binding init-type subs env)
-          (multiple-value-bind (binding-preds binding-accessors subs)
+          (multiple-value-bind (binding-preds binding-accessors subs parameters)
               (prepare-local-fields binding-preds binding-accessors subs_ watermark init-type (tc-env-env env)
                                     *enclosing-predicates* captured)
             (when binding-accessors
-              (local-accessor-fixed-variables binding-accessors captured subs t binding-preds (tc-env-env env)))
+              (local-accessor-fixed-variables binding-accessors captured subs t (append binding-preds parameters) (tc-env-env env)))
 
             (setf binding-preds (tc:apply-substitution subs binding-preds))
             (setf typed-binding (tc:apply-substitution subs typed-binding))
@@ -2085,7 +2098,7 @@ other, so they can be inferred monomorphically before the recursive body."
                       typed-binding
                       binding-qual-ty
                       (tc:to-scheme binding-qual-ty)
-                      subs binding-accessors)))))))
+                      subs binding-accessors parameters)))))))
 
 (defun lower-rec-node-to-let (node)
   "Lower REC to the parser nested-let form used before the refactor."
@@ -2139,6 +2152,7 @@ lowered back to the ordinary nested-let representation and inferred there."
 
   (let ((reversed-preds nil)
         (accessors nil)
+        (init-parameters nil)
         (init-binding-info nil)
         (call-env env)
         ;; Inferring an initializer adds its own binders to ENV. They are
@@ -2156,9 +2170,10 @@ lowered back to the ordinary nested-let representation and inferred there."
       (let ((declared-type
               (gethash (parser:node-variable-name (parser:node-let-binding-name binding))
                        declare-table)))
-        (multiple-value-bind (binding-preds typed-binding binding-qual-ty binding-scheme subs_ fields)
+        (multiple-value-bind (binding-preds typed-binding binding-qual-ty binding-scheme subs_ fields parameters)
             (infer-rec-init-binding-type binding declared-type subs env captured)
           (setf subs subs_)
+          (setf init-parameters (revappend parameters init-parameters))
           (setf accessors (append accessors fields))
           (setf call-env
                 (tc-env-shadow-definition call-env
@@ -2204,12 +2219,18 @@ lowered back to the ordinary nested-let representation and inferred there."
         ;; The loop still takes its dictionaries, even when the enclosing
         ;; initializer can supply them without an outward constraint.
         (setf call-preds binding-preds)
-        (multiple-value-bind (binding-preds binding-accessors subs)
+        (when (and captured binding-accessors)
+          ;; A loop parameter can depend on a captured key through the
+          ;; initializer's chosen dictionary. This does not supply that dictionary to the body.
+          (setf captured (field-fixed-variables
+                          (append captured (tc:type-variables accessors)) (append reversed-preds init-parameters)
+                          accessors subs (tc-env-env env))))
+        (multiple-value-bind (binding-preds binding-accessors subs parameters)
             (prepare-local-fields binding-preds binding-accessors subs watermark rec-function-type (tc-env-env env)
                                   *enclosing-predicates* captured)
           (when binding-accessors
             (setf accessors (append accessors binding-accessors))
-            (local-accessor-fixed-variables accessors captured subs t (append binding-preds reversed-preds) (tc-env-env env)))
+            (local-accessor-fixed-variables accessors captured subs t (append binding-preds reversed-preds parameters) (tc-env-env env)))
 
           (setf binding-preds (tc:apply-substitution subs binding-preds))
           (multiple-value-setq (binding-preds subs)
@@ -2410,22 +2431,23 @@ produces runtime dictionary applications."
           (let* ((global (tc-env-env env))
                  (env-tvars (branch-result-environment-variables
                              (tc-env-bindings-variables env outer-bound-vars) subs (rest *branch-predicate-scopes*)))
-                 (known (tc:union-tys (tc:type-variables skolem-body-ty) env-tvars skolems)))
+                 (known (tc:union-tys (tc:type-variables skolem-body-ty) env-tvars skolems))
+                 (parameters nil))
             (flet ((settle (required)
-                     (multiple-value-setq (wanted-preds accessors subs)
+                     (multiple-value-setq (wanted-preds accessors subs parameters)
                        (solve-fields-with-improvement accessors subs global
                          (lambda (remaining subs)
                            (setf subs (improve-declared-givens given-preds subs watermark global))
-                           (multiple-value-bind (wanted subs)
+                           (multiple-value-bind (wanted subs params)
                                (prepare-local-predicates (tc:apply-substitution subs required) subs proof-watermark
-                                                         (list skolem-body-ty given-preds remaining) global givens)
+                                                         (list skolem-body-ty given-preds remaining) global givens t)
                              (let ((aligned (tc:fundep-entail global (tc:apply-substitution subs givens)
                                                               (tc:apply-substitution subs wanted)
                                                               (tc:type-variables (tc:apply-substitution subs known)))))
                                (when aligned
                                  (setf subs (tc:compose-substitution-lists aligned subs)
                                        known (tc:union-tys known (tc:type-variables (mapcar #'tc:substitution-to aligned)))))
-                               (values wanted subs aligned))))
+                               (values wanted subs params aligned))))
                          (append env-tvars rank-locals)))
                      (let ((available (tc:apply-substitution subs givens)))
                        (setf wanted-preds (remove-if (lambda (p) (tc:entail global available p))
@@ -2433,7 +2455,7 @@ produces runtime dictionary applications."
               (settle wanted-preds)
               (multiple-value-setq (wanted-preds subs)
                 (default-local-builder-context global (append env-tvars rank-locals) wanted-preds subs
-                                               proof-watermark (list skolem-body-ty given-preds accessors) givens accessors))
+                                               proof-watermark (list skolem-body-ty given-preds accessors) givens accessors parameters))
               (when (or wanted-preds accessors) (settle wanted-preds)))
 
             ;; Neither endpoint of a still-deferred lookup may leave its rank.
@@ -6365,7 +6387,11 @@ as a recursive function rather than a recursive value."
       (setf subs (improve-declared-givens fresh-preds subs field-scope (tc-env-env env)))
       (setf preds (tc:instantiate-context-superclasses
                    (tc-env-env env) (tc:apply-substitution subs preds)))
-      (multiple-value-bind (preds accessors subs)
+      ;; A declaration's own dictionary can supply a builder or a call that
+      ;; consumes it. Its static competitor's prerequisites do not apply.
+      (when (and (not watermark) givens (or accessors (tc:builder-context-p preds)))
+        (setf watermark tc:*next-variable-id*))
+      (multiple-value-bind (preds accessors subs parameters)
           (prepare-local-fields preds accessors subs watermark (list fresh-type fresh-preds) (tc-env-env env) givens
                                 (when accessors
                                   (append (tc:type-variables fresh-type) (predicate-and-evidence-variables fresh-preds)
@@ -6398,7 +6424,7 @@ as a recursive function rather than a recursive value."
                (env-tvars (local-accessor-fixed-variables
                            accessors (branch-result-environment-variables (tc-env-bindings-variables env bound-variables)
                                                                           subs (rest *branch-predicate-scopes*))
-                           subs (and defer-accessors (typep binding 'parser:node-let-binding)) preds (tc-env-env env)))
+                           subs (and defer-accessors (typep binding 'parser:node-let-binding)) (append preds parameters) (tc-env-env env)))
                (local-tvars (set-difference (remove-duplicates
                                              (append (tc:type-variables expr-type)
                                                      (tc:type-variables expr-preds))
@@ -6428,8 +6454,7 @@ as a recursive function rather than a recursive value."
                                       (lambda (declared-tvar)
                                         (find declared-tvar generalizable-tvars :test #'tc:ty=))
                                       ordered-explicit-tvars)
-                                     generalizable-tvars))
-               (outer-tvars env-tvars))
+                                     generalizable-tvars)))
 
           (let* ((expr-preds (tc:apply-substitution subs expr-preds))
                  (preds (tc:apply-substitution subs preds))
@@ -6489,7 +6514,7 @@ as a recursive function rather than a recursive value."
 
             (multiple-value-setq (preds subs)
               (default-local-builder-context (tc-env-env env) (append env-tvars local-tvars private) preds subs
-                                             watermark (list expr-type expr-preds accessors) givens))
+                                             watermark (list expr-type expr-preds accessors) givens accessors))
             ;; Expanding a builder can expose its instance's element
             ;; constraints, which the declaration may already supply.
             (setf preds
@@ -6497,17 +6522,8 @@ as a recursive function rather than a recursive value."
                    (lambda (p) (tc:entail (tc-env-env env) (tc:apply-substitution subs expr-preds) p))
                    preds))
 
-            (setf local-tvars
-                  (expand-local-tvars env-tvars
-                                      (tc:type-variables (tc:apply-substitution subs local-tvars))
-                                      preds
-                                      (tc-env-env env)))
-            (setf env-tvars
-                  (expand-local-tvars local-tvars
-                                      (tc:type-variables
-                                       (tc:apply-substitution subs env-tvars))
-                                      preds
-                                      (tc-env-env env)))
+            (multiple-value-setq (env-tvars local-tvars)
+              (binding-variable-partition env bound-variables env-tvars local-tvars preds subs (rest *branch-predicate-scopes*)))
 
             ;; Split predicates into retained and deferred
             (multiple-value-bind (deferred-preds retained-preds)
@@ -6551,7 +6567,7 @@ as a recursive function rather than a recursive value."
                 ;; environment is then no longer quantified, which makes
                 ;; the declaration too general.
                 (let* ((declared-output-scheme (tc:apply-substitution subs declared-ty))
-                       (outer-tvars (tc:type-variables (tc:apply-substitution subs outer-tvars)))
+                       (outer-tvars (tc:type-variables (tc:apply-substitution subs env-tvars)))
                        (quantified-tvars
                          (remove-duplicates
                           (remove-if (lambda (ty)
@@ -6647,21 +6663,13 @@ value-restriction and variance logic used for implicit bindings."
 
             ;; Keep dynamic rebinding aligned with ordinary implicit bindings by
             ;; reusing the same fundep, defaulting, and weak-variable handling.
-            (multiple-value-setq (preds subs)
-              (prepare-local-predicates preds subs watermark expr-ty (tc-env-env env)))
-            (multiple-value-setq (preds subs)
-              (default-local-builder-context (tc-env-env env) (append env-tvars local-tvars) preds subs watermark expr-ty))
-            (setf local-tvars
-                  (expand-local-tvars env-tvars
-                                      (tc:type-variables (tc:apply-substitution subs local-tvars))
-                                      preds
-                                      (tc-env-env env)))
-            (setf env-tvars
-                  (expand-local-tvars local-tvars
-                                      (tc:type-variables
-                                       (tc:apply-substitution subs env-tvars))
-                                      preds
-                                      (tc-env-env env)))
+            (multiple-value-bind (wanted improved parameters)
+                (prepare-local-predicates preds subs watermark expr-ty (tc-env-env env) *enclosing-predicates* t)
+              (multiple-value-setq (preds subs)
+                (default-local-builder-context (tc-env-env env) (append env-tvars local-tvars) wanted improved
+                                               watermark expr-ty *enclosing-predicates* nil parameters)))
+            (multiple-value-setq (env-tvars local-tvars)
+              (binding-variable-partition env bound-variables env-tvars local-tvars preds subs))
 
             (multiple-value-bind (deferred-preds retained-preds)
                 (tc:split-context (tc-env-env env) env-tvars preds subs)
@@ -6963,7 +6971,7 @@ as a recursive function rather than a recursive value."
                              (loop :for p :in preds :when (live-reflected-inputs (tc:predicate-context p) subs)
                                      :append (tc:type-variables p)))))
 
-        (multiple-value-bind (preds accessors subs)
+        (multiple-value-bind (preds accessors subs parameters)
             (prepare-local-fields preds accessors subs watermark expr-tys (tc-env-env env) *enclosing-predicates*
                                   (when accessors (branch-result-environment-variables (tc-env-bindings-variables env bound-variables) subs)))
           (tc:apply-substitution subs env)
@@ -6971,7 +6979,7 @@ as a recursive function rather than a recursive value."
                    (tc:apply-substitution subs expr-tys))
                  (env-tvars (local-accessor-fixed-variables
                              accessors (branch-result-environment-variables (tc-env-bindings-variables env bound-variables) subs)
-                             subs (typep (first bindings) 'parser:node-let-binding) preds (tc-env-env env)))
+                             subs (typep (first bindings) 'parser:node-let-binding) (append preds parameters) (tc-env-env env)))
                  (expr-tvars
                    (remove-duplicates
                     (append (tc:type-variables expr-tys)
@@ -6991,30 +6999,14 @@ as a recursive function rather than a recursive value."
         ;; This effects the inheritance of functional dependencies
         ;; from superclasses and reduces generality with respect to
         ;; instances defined in the environment.
-        (multiple-value-setq (preds subs)
-          (prepare-local-predicates preds subs watermark (cons expr-tys accessors) (tc-env-env env)))
+        (multiple-value-setq (preds subs parameters)
+          (prepare-local-predicates preds subs watermark (cons expr-tys accessors) (tc-env-env env) *enclosing-predicates* env-tvars))
 
         (multiple-value-setq (preds subs)
-          (default-local-builder-context (tc-env-env env) env-tvars preds subs watermark (cons expr-tys accessors)))
-        (setf local-tvars
-              (expand-local-tvars env-tvars
-                                  (remove-duplicates
-                                   (append (tc:type-variables (tc:apply-substitution subs local-tvars))
-                                           (tc:open-function-origins (tc:apply-substitution subs local-tvars)))
-                                   :test #'tc:ty=)
-                                  preds
-                                  (tc-env-env env)))
-
-        (setf env-tvars
-              (expand-local-tvars local-tvars
-                                  (remove-duplicates
-                                   (append (tc:type-variables
-                                            (tc:apply-substitution subs env-tvars))
-                                           (tc:open-function-origins
-                                            (tc:apply-substitution subs env-tvars)))
-                                   :test #'tc:ty=)
-                                  preds
-                                  (tc-env-env env)))
+          (default-local-builder-context (tc-env-env env) env-tvars preds subs watermark (cons expr-tys accessors)
+                                         *enclosing-predicates* accessors parameters))
+        (multiple-value-setq (env-tvars local-tvars)
+          (binding-variable-partition env bound-variables env-tvars local-tvars preds subs))
 
         (multiple-value-bind (deferred-preds retained-preds)
             (tc:split-context (tc-env-env env) env-tvars preds subs)
@@ -7414,14 +7406,12 @@ as a recursive function rather than a recursive value."
 ;;;   A valid definition for "C :a :b (:a -> :b)"
 ;;;   C :a :b => :a -> Integer
 ;;;
-;;; `expand-local-tvars' uses fundeps to compute an extended set of
-;;; unambiguous type variables given a previous such list and the
-;;; binding's predicates.
-
-(defun expand-local-tvars (env-tvars local-tvars preds env)
-  "Expand LOCAL-TVARS over the functional dependencies taken from PREDS
-and return the set difference of the expansion and ENV-TVARS."
-  (let* ((fundeps (tc:collect-fundep-vars env preds))
-         (expansion (tc:generic-closure local-tvars fundeps :test #'tc:ty=))
-         (expansion (remove-duplicates expansion :test #'tc:ty=)))
-    (set-difference expansion env-tvars :test #'tc:ty=)))
+(defun binding-variable-partition (env bound-names fixed local preds subs &optional (scopes *branch-predicate-scopes*))
+  "After defaulting, find the variables owned by this binding's environment before closing its local types."
+  (when subs (tc:apply-substitution subs env))
+  (let* ((fds (tc:collect-fundep-vars (tc-env-env env) (tc:apply-substitution subs preds)))
+         (fixed (branch-result-environment-variables (append (tc-env-bindings-variables env bound-names) fixed) subs scopes))
+         (fixed (field-input-closure fixed fds))
+         (types (tc:apply-substitution subs local))
+         (local (tc:union-tys (tc:type-variables types) (tc:open-function-origins types))))
+    (values fixed (set-difference (tc:generic-closure (tc:union-tys fixed local) fds :test #'tc:ty=) fixed :test #'tc:ty=))))

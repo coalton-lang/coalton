@@ -3331,8 +3331,9 @@ that variable, so this falls back to the full instance list."
                                      (lambda (s l r) (match-supplied-outputs s l r untouchables t remember-alias)))
         (compare subs #'full))))
 
-(defun ready-dependency-variables (variables dependencies)
-  "Return candidates not downstream of a candidate in another strongly connected component."
+(defun ready-dependency-variables (variables dependencies &optional choose-in-cycle)
+  "Return candidates with no upstream candidate outside their component.
+Within each ready cycle, CHOOSE-IN-CYCLE can postpone some of its candidates."
   (let ((inputs (make-hash-table :test #'eql)) (ready (make-hash-table :test #'eql))
         (upstream (make-hash-table :test #'eql)))
     (dolist (v variables)
@@ -3347,11 +3348,15 @@ that variable, so this falls back to the full instance list."
                     (dolist (key keys) (pushnew key (gethash (tyvar-id v) inputs))))))
     (dolist (component (tarjan-scc (loop :for id :being :the :hash-keys :of inputs :using (hash-value keys)
                                          :collect (cons id keys))))
-      (let ((wait (some (lambda (id) (some (lambda (key) (gethash key upstream)) (gethash id inputs))) component)))
-        (when (or wait (some (lambda (id) (gethash id ready)) component))
+      (let ((wait (some (lambda (id) (some (lambda (key) (gethash key upstream)) (gethash id inputs))) component))
+            (members (loop :for id :in component :for v := (gethash id ready) :when v :collect v)))
+        (when (or wait members)
           (dolist (id component)
             (setf (gethash id upstream) t)
-            (when wait (remhash id ready))))))
+            (when wait (remhash id ready)))
+          (when (and (not wait) choose-in-cycle (rest members))
+            (dolist (v (set-difference members (funcall choose-in-cycle members) :test #'ty=))
+              (remhash (tyvar-id v) ready))))))
     (remove-if-not (lambda (v) (gethash (tyvar-id v) ready)) variables)))
 
 (defun differing-output-variables (left right normalize)
@@ -3387,7 +3392,10 @@ Use their targets only to test keys, never as evidence or as inferred output typ
                                           (not (ty= (substitution-to s) (substitution-to other)))))
                                    aliases))
                            aliases))
-         (vars (mapcar #'substitution-from hints))
+         ;; Conflicting targets cannot predict a key, but their shared
+         ;; domain is still an output at which the dependency walk stops.
+         (vars (remove-duplicates (mapcar #'substitution-from aliases) :test #'ty=))
+         (keys-with-hints (mapcar #'substitution-from hints))
          ;; A changed intermediate can participate in a compound key whose
          ;; other positions already agree. Stop at each candidate: its own
          ;; comparisons, not a path through the cycle, decide what follows.
@@ -3406,7 +3414,7 @@ Use their targets only to test keys, never as evidence or as inferred output typ
                  (let* ((changed (differing-output-variables l r (lambda (ty) (normal ty hints))))
                         (outputs (when changed (intersection vars (generic-closure changed through :test #'ty=) :test #'ty=))))
                    (when outputs
-                     (let ((needed (loop :for v :in (intersection vars (type-variables (append keys others)) :test #'ty=)
+                     (let ((needed (loop :for v :in (intersection keys-with-hints (type-variables (append keys others)) :test #'ty=)
                                          :unless (same-keys keys others (remove v hints :key #'substitution-from :test #'ty=))
                                            :collect v)))
                        (when needed (push (cons needed outputs) edges))))))))
@@ -3425,11 +3433,18 @@ materialized AVAILABLE fields and comparison EQUATIONS, never hypothetical suppl
             available (distinct-superclass-predicates env givens #'context-superclasses)
             equations (given-evidence-equations env givens)))
     (let* ((deps (collect-fundep-vars env facts))
-           (comparisons (alias-comparison-dependencies env facts aliases deps available equations))
-           (ready (ready-dependency-variables vars (append comparisons deps))))
-      ;; Actual comparisons can break a cycle, not bypass a prerequisite
-      ;; outside it. Both passes order names; neither provides a dictionary.
-      (if (and comparisons (rest ready)) (ready-dependency-variables ready comparisons) ready))))
+           (comparisons (alias-comparison-dependencies env facts aliases deps available equations)))
+      (ready-dependency-variables vars (append comparisons deps)
+        (when comparisons
+          (lambda (members)
+            ;; Release the keys of enabled comparisons, not an unrelated
+            ;; member of the same cycle whose output may settle next round.
+            (flet ((unlocks-p (v)
+                     (loop :for (from . to) :in comparisons
+                           :thereis (and (member v from :test #'ty=)
+                                         (some (lambda (w) (and (not (ty= v w)) (member w members :test #'ty=))) to)))))
+              (let ((ready (ready-dependency-variables members comparisons)))
+                (or (remove-if-not #'unlocks-p ready) ready)))))))))
 
 (defun select-supplied-aliases (env facts pairs subs untouchables select available equations)
   (let ((aliases nil))
@@ -3503,7 +3518,7 @@ materialized AVAILABLE fields and comparison EQUATIONS, never hypothetical suppl
 
 (defun scoped-fundep-substitutions (env preds givens subs watermark
                                     &key private-parameters fixed-variables scope-watermark protected-inputs possible-fields
-                                      pattern-scope facts-only select-aliases)
+                                      pattern-scope facts-only select-aliases on-parameters)
   "Improve fresh variables in PREDS without specializing the enclosing scope.
 A private instance parameter may name a dictionary's hidden field; a reflected type may not.
 FACTS-ONLY compares the heads and inherited FDs without selecting instances.
@@ -3562,6 +3577,7 @@ The second value lists frozen operand variables opened only for hypothetical sup
            (untouchables (apply-substitution freeze fixed))
            (visible (unless private-parameters (union-tys vars (type-variables givens))))
            (select (scoped-alias-selector select-aliases local names visible))
+           (parameters nil)
            (improved (cond
                        (supplied-p
                         (public-supplied-substitutions env (apply-substitution freeze wanted) (apply-substitution freeze available)
@@ -3577,7 +3593,9 @@ The second value lists frozen operand variables opened only for hypothetical sup
                                                    :supplier-equations (if matchable
                                                                            (compose-substitution-lists matchable equations)
                                                                            equations)
-                                                   :select-aliases select :untouchables untouchables)))))
+                                                   :select-aliases select :untouchables untouchables
+                                                   :on-parameters (when on-parameters
+                                                                    (lambda (ps) (setf parameters (revappend ps parameters)))))))))
            (hidden (unless private-parameters
                      (set-difference field-vars visible :test #'ty=)))
            (aliases (when (and equations hidden)
@@ -3592,6 +3610,8 @@ The second value lists frozen operand variables opened only for hypothetical sup
           (when (and (tyvar-p rep) (not (tyvar-rigid-p rep)) (not (member rep vars :test #'ty=))
                      (not (find rep names :key #'substitution-from :test #'ty=)))
             (push (make-substitution :from rep :to v) names))))
+      ;; Scheduling uses the caller's representatives, not this solve's temporary skolems.
+      (when parameters (funcall on-parameters (apply-substitution names (apply-substitution improved parameters))))
       (let ((outputs (loop :for v :in local :collect (cons v (apply-substitution names (apply-substitution improved v))))))
         (labels ((private-p (ty) (and hidden (intersection hidden (type-variables ty) :test #'ty=)))
                  (name-for (witness)
@@ -3710,7 +3730,7 @@ The second value lists frozen operand variables opened only for hypothetical sup
         common))))
 
 (defun solve-fundeps (env preds subs &key given-expansions available possible-fields given-equations
-                                       (supplier-equations given-equations) untouchables fallback-trial select-aliases)
+                                       (supplier-equations given-equations) untouchables fallback-trial select-aliases on-parameters)
   "First, this function creates and applies substitutions to preds based
 on functional dependencies that constrain them with respect to one
 another, and then this function creates and applies substitutions to
@@ -3728,6 +3748,7 @@ UNTOUCHABLES include already rigid inputs as well as temporary skolems; a possib
 SELECT-ALIASES, if supplied, receives the candidate aliases, substitution and local facts.
 It returns the domains that can be released after considering the caller's wider scope.
 FALLBACK-TRIAL is (GOAL . HISTORY) when probing a static alternative without nested probes.
+ON-PARAMETERS observes instantiated prerequisites of selected dictionaries, not hypothetical fallback trials.
 
 Signal FUNDEP-NONTERMINATION if improvement keeps specializing PREDS
 without reaching a fixed point within +FUNDEP-MAX-DEPTH+ rounds."
@@ -3945,8 +3966,10 @@ without reaching a fixed point within +FUNDEP-MAX-DEPTH+ rounds."
                                   (setf preds-generated t)))
 
                          :when (and instance (not blocked-p))
-                           :do (let ((next-history (acons instance applied-pred history)))
-                                 (dolist (parameter (instantiate-instance-context instance applied-pred))
+                           :do (let ((next-history (acons instance applied-pred history))
+                                     (parameters (instantiate-instance-context instance applied-pred)))
+                                 (when (and on-parameters parameters (not fallback-trial)) (funcall on-parameters parameters))
+                                 (dolist (parameter parameters)
                                    (let ((child (make-ty-predicate :class (ty-predicate-class parameter)
                                                                    :types (ty-predicate-types parameter)
                                                                    :location (source:location pred))))

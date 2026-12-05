@@ -1904,6 +1904,140 @@
                (is nil "A captured element type is not universally quantified"))
       (tc:tc-error (e) (is (string= "Dynamic binding does not preserve variable type" (source:message e)))))))
 
+(deftest defaulted-builders-keep-the-captured-element-type ()
+  (with-codegen-test-environment
+    (codegen-test-inspect
+     "(define-struct Flag (keep Boolean))
+      (define (add-captured x)
+        (let ((f (fn (y) (Tuple (fold (fn (acc item) (if True acc item)) x [(Some y)]) y))))
+          (match (fst (f (the Integer 0))) ((Some n) (+ n 1)) ((None) 0))))
+      (define (nested-capture x)
+        (let ((f (fn (y) (fold (fn (acc row) (if (.keep row) acc (fold (fn (a v) (if True a v)) acc [(Some y)])))
+                                x [(Flag True)]))))
+          (f True)))
+      (define-class (ReadAt :k :v (:k -> :v)) (read-at (:k -> :v)))
+      (define (ground-key x)
+        (let ((f (fn (y) (Tuple y (read-at Unit))))) (Tuple x (Tuple (f True) (f #\\a)))))")
+    (dolist (case '(("ADD-CAPTURED" "(Optional Integer -> Integer)")
+                    ("NESTED-CAPTURE" "(Optional Boolean -> Optional Boolean)")
+                    ("GROUND-KEY" "(ReadAt Unit :v => :x -> Tuple :x (Tuple (Tuple Boolean :v) (Tuple Char :v)))")))
+      (let ((expected (tc:parse-ty-scheme (parse-form (second case) #'parser:parse-qualified-type) entry:*global-environment*))
+            (actual (tc:lookup-value-type entry:*global-environment* (intern (first case)))))
+        (is (tc:ty-scheme= expected actual) "~A inferred ~A instead of ~A" (first case) actual expected)))))
+
+(deftest defaulting-cannot-separate-two-uses-of-a-capture ()
+  (with-codegen-test-environment
+    (codegen-test-inspect
+     "(define-class (Extract :c :e (:c -> :e)) (extract-one (:c -> :e)))
+      (define-instance (Extract (Optional :a) :a)
+        (define (extract-one opt) (match opt ((Some a) a) ((None) (error \"empty\")))))
+      (declare *supply* (forall (:h) (:h -> :h))) (define *supply* (fn (y) y))
+      (define-class (Elem :c :e (:c -> :e)) (contains-item (:c * :e -> Boolean)))
+      (define-instance (Eq :z => Elem (coalton/seq:Seq :z) :z)
+        (define (contains-item c e) (fold (fn (acc z) (or acc (== z e))) False c)))")
+    (signals tc:tc-error
+      (codegen-test-inspect
+       "(define (bad-rebind x)
+          (dynamic-bind ((*supply* (fn (y) (extract-one (fold (fn (acc item) (if True acc item)) x [(Some y)])))))
+            (+ (*supply* (the Integer 0)) 1)))"))
+    (signals tc:tc-error
+      (codegen-test-inspect
+       "(define (mixed-uses x)
+          (let ((f (fn (y) (contains-item [y] x)))) (Tuple (f (the Integer 1)) (f \"other\"))))"))))
+
+(deftest conflicting-arm-aliases-remain-dependent-outputs ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-struct Point (px Integer))
+      (define-type (Tag :t) (declare IntTag (Tag Integer)) (declare StringTag (Tag String)))
+      (define-class (FindKey :u :i (:u -> :i)) (find-at (:u * :i -> Unit)))
+      (define-class (ReadKey :i :d (:i -> :d)) (read-at (:i * :d -> Unit)))
+      (define-class (FirstKey :v :j (:v -> :j)) (first-at (:v -> :j)))
+      (define-class (SecondKey :v :j (:v -> :j)) (second-at (:v -> :j)))
+      (define-class (Noise :d :a (:d -> :a)) (noise (:d * :a -> Unit)))
+      (declare agree (:x * :x -> Unit)) (define (agree _ _) Unit)
+      (declare describe-arms ((FindKey :u :i) (ReadKey :i Point) (FirstKey :v :j1) (SecondKey :v :j2)
+                              => :u * :i * :v * :j1 * :j2 -> coalton/types:TypeScheme))
+      (define (describe-arms _u _i _v _j1 _j2)
+        (type-of (fn (tag c a)
+          (let ((d (match tag ((IntTag) (first-at c)) ((StringTag) (second-at c)))))
+            (agree c _v) (find-at _u a) (read-at a d) (noise d a) (.px d)))))")
+    (let* ((qual (tc:parse-qualified-type-info
+                  (parse-form "((FirstKey :v Point) (SecondKey :v Point) (Noise Point :i) => Tag :t * :v * :i -> Integer)"
+                              #'parser:parse-qualified-type) entry:*global-environment* nil nil))
+           (expected (tc:quantify (tc:type-variables qual) qual)))
+      (codegen-test-compile
+       "(define-instance (FindKey Char Boolean) (define (find-at _ _) Unit))
+        (define-instance (ReadKey Boolean Point) (define (read-at _ _) Unit))
+        (define-instance (FirstKey Unit String) (define (first-at _) \"left\"))
+        (define-instance (SecondKey Unit Char) (define (second-at _) #\\r))")
+      (let ((actual (codegen-test-eval "(describe-arms #\\k True Unit \"left\" #\\r)")))
+        (is (tc:ty-scheme= expected actual) "The independent Point must not discharge either arm: ~A" actual)))))
+
+(deftest a-ready-cycle-releases-its-comparison-key-first ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-struct Row (px Integer))
+      (define-class (Route :a :b (:a -> :b)) (route (:a * :b -> Unit)))
+      (declare cycle-of-three ((Route :u1 :j) (Route :u2 :q) (Route :u3 :p) => :u1 * :j * :u2 * :q * :u3 * :p -> coalton/types:TypeScheme))
+      (define (cycle-of-three _u1 _j _u2 _q _u3 _p)
+        (type-of (fn (d e x) (route _u1 d) (route _u2 e) (route _u3 x)
+                  (route d e) (route _j True) (route e x) (route True (Row 1)) (route x d) (.px x))))")
+    (let* ((qual (tc:parse-qualified-type-info
+                  (parse-form "((Route :u2 Boolean) (Route :u3 Row) (Route :j Boolean) (Route Boolean Row) (Route Row :j)
+                                 => :j * Boolean * Row -> Integer)" #'parser:parse-qualified-type)
+                  entry:*global-environment* nil nil))
+           (expected (tc:quantify (tc:type-variables qual) qual)))
+      (codegen-test-compile
+       "(define-instance (Route Unit Char) (define (route _ _) Unit))
+        (define-instance (Route Char String) (define (route _ _) Unit))
+        (define-instance (Route String Boolean) (define (route _ _) Unit))")
+      (let ((actual (codegen-test-eval "(cycle-of-three Unit #\\j #\\a \"q\" \"k\" True)")))
+        (is (tc:ty-scheme= expected actual) "Committed an output before its key: ~A" actual)))))
+
+(deftest compound-builder-equations-can-determine-another-head ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-struct ARow (av Integer)) (define-struct BRow (bv Integer))
+      (define-class (ChooseRows :a :c (:a -> :c)) (select-rows (:a * :c -> :c)))
+      (define-instance (ChooseRows ARow (List BRow)) (define (select-rows _ c) c))
+      (define-class (FirstElem :p :x (:p -> :x)) (check-first (:p * :x -> Unit)))
+      (define-instance (FirstElem (Tuple :x :y) :x) (define (check-first _ _) Unit))
+      (declare fold-first (Foldable :t => :t :a * (:b * :a -> :b) * :b -> :b))
+      (define (fold-first xs f init) (fold f init xs))
+      (define (tuple-rows e)
+        (check-first e (ARow 1))
+        (fold-first [e] (fn (n (Tuple a k))
+          (+ n (+ (the Integer k) (fold-first (select-rows a [(BRow 5)]) (fn (m b) (+ m (.bv b))) (.av a))))) 0))")
+    (is (= 15 (codegen-test-eval "(noinline (tuple-rows (Tuple (ARow 7) (the Integer 3))))")))))
+
+(deftest builder-order-follows-selected-dictionary-prerequisites ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-struct ARow (av Integer)) (define-struct BRow (bv Integer))
+      (define-class (ChooseRows :a :c (:a -> :c)) (select-rows (:a * :c -> :c)))
+      (define-instance (ChooseRows ARow (List BRow)) (define (select-rows _ c) c))
+      (define-class (PassRows :a :c) (pass-rows (:a * :c -> :c)))
+      (define-instance (ChooseRows :a :c => PassRows :a :c) (define (pass-rows a c) (select-rows a c)))
+      (declare supplied-rows (PassRows :k (coalton/seq:Seq Integer) => :k -> Integer))
+      (define (supplied-rows k) (fold + 0 (pass-rows k [(the Integer 4)])))
+      (declare fold-first (Foldable :t => :t :a * (:b * :a -> :b) * :b -> :b))
+      (define (fold-first xs f init) (fold f init xs))
+      (define (through-pass)
+        (fold-first [(ARow 1)] (fn (n a)
+          (+ n (fold-first (pass-rows a [(BRow 5)]) (fn (m b) (+ m (.bv b))) (.av a)))) 0))
+      (define (pass-later k)
+        (let ((n (fold (fn (m b) (+ m (.bv b))) (the Integer 0) (pass-rows k [(BRow 5)]))))
+          (Tuple (the ARow k) n)))
+      (define (rec-rows k)
+        (let n = (rec again ((xs (pass-rows k [(BRow 8)]))) (fold (fn (m b) (+ m (.bv b))) (the Integer 0) xs)))
+        (Tuple (the ARow k) n))")
+    (codegen-test-compile "(define-instance (ChooseRows Unit (coalton/seq:Seq Integer)) (define (select-rows _ xs) xs))")
+    (is (= 6 (codegen-test-eval "(through-pass)")))
+    (is (= 5 (codegen-test-eval "(snd (noinline (pass-later (ARow 2))))")))
+    (is (= 8 (codegen-test-eval "(snd (rec-rows (ARow 1)))")))
+    (is (= 4 (codegen-test-eval "(supplied-rows Unit)")))))
+
 (deftest unchanged-output-components-do-not-order-aliases ()
   (with-codegen-test-environment
     (codegen-test-compile
