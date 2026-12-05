@@ -47,7 +47,7 @@
 
 \title{The type system of Coalton}
 \author{}
-\date{Source revision \texttt{e71c880c7815}, based on \texttt{fd01c1db}}
+\date{Source revision \texttt{8a5ed31b2862}, based on \texttt{fd01c1db}}
 \begin{document}
 \maketitle
 
@@ -1300,22 +1300,26 @@ element equations. Thus defaulting both $f\,a$ and $f\,b$ to sequences
 does not equate $a$ and $b$, but neither literal's elements are ignored.
 Order choices by fields, FDs and element equations. Include the instantiated
 prerequisites of selected dictionaries, never those of an unselected fallback.
-For a comparison, find inclusion-minimal compatible sets of defaults that
-make the \emph{whole} determinant vectors equal without unifying the keys
-themselves. Two defaults can suffice despite a conflicting third.
-Follow both sides of element equations: $x=y$ and $x=\Int$ establish
-$y=\Int$ regardless of which variable names their common type.
-Trace changed components back to their original variables. If a trial
-exposes $w=\mathsf{Tuple}\,a\,b$, a change to $b$ also affects a lookup
-keyed by $w$. Follow intermediate keys to the heads or element equations
-they affect. This orders the literals without making shared elements FDs.
 Compare wanteds with one another and with actual lexical dictionary fields
-under the scope's justified conversions, even if a matching wanted was
-already discharged. All comparisons order components. Within a ready
-cycle prefer comparisons whose outputs would not already agree at their
-proposed defaults, then the shortest wholly ready keys. Thus repeated
-calls cannot force a sequence where another lookup determines a list.
-No trial supplies an output binding or a dictionary.
+under the scope's justified conversions. Find inclusion-minimal compatible
+sets of defaults making the \emph{whole} determinant vectors equal; do
+not unify the keys to make a trial succeed. The output vectors must
+then admit a joint unifier. A trial that also enables a conflicting
+comparison cannot order the choices. Postpone an individually conflicting
+default while alternatives remain; an unavoidable conflict is still an error.
+Trace changed components back to their original variables. For example,
+if $w=\mathsf{Tuple}\,a\,b$, changing $b$ affects lookups keyed by $w$.
+An intermediate literal can itself be a determinant: propagate a changed
+output through a joint key when its other inputs are available. An element
+equation orders a downstream choice if it restricts the shape or equality
+of these variables, not if it merely renames one of them.
+Inside a ready cycle, prefer comparisons whose outputs do not already
+agree under compatible remaining defaults. Search their element equations
+in either direction, following newly exposed variables; an incompatible
+bystander need not participate. Prefer the shortest key only among
+wholly ready comparisons, after these dependencies. Thus repeated calls
+cannot force a sequence where another lookup determines a list.
+Neither the output unifier nor a trial default supplies a binding or a dictionary.
 A head that determines another precedes it, even when both expose receivers;
 among ready choices prefer one that exposes a receiver to one its field may determine.
 For example, a fold can default its
