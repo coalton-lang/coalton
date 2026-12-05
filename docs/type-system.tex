@@ -47,7 +47,7 @@
 
 \title{The type system of Coalton}
 \author{}
-\date{Source revision \texttt{ba69d884b3ff}, based on \texttt{fd01c1db}}
+\date{Source revision \texttt{f637870e6cfa}, based on \texttt{fd01c1db}}
 \begin{document}
 \maketitle
 
@@ -1301,12 +1301,22 @@ An element equation can expose variables on either side:
 $e=\mathsf{Tuple}\,a\,\Int$ may make $a$ the next determinant.
 Order choices by those variables' dependencies on fields and FDs, including
 those of instantiated prerequisites encountered on selected instance paths.
-A choice can also make two previously different keys of the same FD
-equal. Test the full determinants: one literal may suffice even when a
-competing default is incompatible, while another key may require several
-compatible choices. Order the enabling choices before their differing outputs.
-This test schedules defaults; only the subsequent solver pass may
-use an actual equality or discharge a predicate.
+A set of choices can make two previously different keys of the same FD
+equal. Look for inclusion-minimal sets whose joint unifier makes the
+\emph{whole} determinant vectors equal; do not unify the vectors to
+make a choice succeed. For example, if two defaults establish the two
+components of a key, a third incompatible default does not defeat that
+comparison. Follow both sides of element equations under the trial
+substitution: $x=y$ and $x=\Int$ can establish $y=\Int$ regardless of
+which variable names their common type. Discard incompatible trials and
+supersets of an already enabling set. Order enabling heads before the
+differing outputs, following intermediate keys up to the next candidate.
+Within a ready dependency cycle this gives priority to a key that exposes
+an output, including for bidirectional FDs. Compare wanteds with actual
+lexical dictionary fields as well: the field may already have discharged
+the other occurrence. Use only the conversions justified in that scope.
+Still commit only one head and improve again. The trial itself supplies
+neither an output equation nor a dictionary.
 A supplied dictionary or a hypothetical fallback does not contribute the
 prerequisites of an unselected instance. A choice that determines another head precedes that head, even
 when both expose receivers. Among ready choices prefer one that exposes a
