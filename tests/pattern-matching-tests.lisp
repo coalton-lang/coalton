@@ -2501,6 +2501,97 @@
     (is (codegen-test-eval "(noinline (chained (the Integer 1) \"ok\" 2 3))"))
     (is (= 3 (codegen-test-eval "(coalton/cell:read calls)")))))
 
+(deftest a-pending-literal-can-complete-a-downstream-key ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-class (Lookup :k :v (:k -> :v)) (lookup-at (:k * :v -> Unit)))
+      (define-class (Joint :o :b :e (:o :b -> :e)) (joint (:o * :b * :e -> Unit)))
+      (define-instance (Joint Boolean (coalton/seq:Seq Unit) Boolean) (define (joint _ _ _) Unit))
+      (declare tie (:f :a * :a -> :f :a)) (define (tie c _) c)
+      (declare last-of (Unit * Unit * :a -> :a)) (define (last-of _ _ x) x)
+      (define (build o e k)
+        (last-of (progn (lookup-at (Tuple [Unit] k) o) (lookup-at (Tuple (coalton/seq:singleton Unit) k) True))
+                 (joint o [Unit] e) (tie [\"k\" => True] e)))")
+    (let ((want (tc:parse-ty-scheme
+                 (parse-form "((Lookup (Tuple (coalton/seq:Seq Unit) :k) Boolean)
+                               (FromItemizedAssociation (:f Boolean) String Boolean :s)
+                               => Boolean * Boolean * :k -> :f Boolean)" #'parser:parse-qualified-type) entry:*global-environment*)))
+      (is (tc:ty-scheme= want (tc:lookup-value-type entry:*global-environment* (intern "BUILD")))))
+    (codegen-test-compile
+     "(define-struct (Slot :a) (item :a))
+      (define-instance (FromItemizedAssociation (Slot Boolean) String Boolean Boolean)
+        (define (begin-association-builder _ _) False)
+        (define (adjoin-to-association-builder _ _ _ k b) (and (== k \"k\") b))
+        (define (finalize-association-builder _ b) (Slot b)))
+      (define-instance (Lookup (Tuple (coalton/seq:Seq Unit) Char) Boolean) (define (lookup-at _ _) Unit))")
+    (is (codegen-test-eval "(.item (the (Slot Boolean) (noinline (build False False #\\a))))"))))
+
+(deftest an-unchanged-component-can-complete-a-downstream-key ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-class (PairAt :p :q :z (:p :q -> :z) (:z -> :p :q)) (pair-at (:p * :q * :z -> Unit)))
+      (define-class (Link :z :x (:z -> :x) (:x -> :z)) (link (:z * :x -> Unit)))
+      (define-instance (Link (Tuple (List Unit) :a) (List :a)) (define (link _ _) Unit))
+      (define-instance (Link (Tuple (coalton/seq:Seq Unit) :a) (coalton/seq:Seq :a)) (define (link _ _) Unit))
+      (define-class (ReadAt :x :y (:x -> :y) (:y -> :x)) (read-at (:x * :y -> Boolean)))
+      (define (read-through p q z x y)
+        (pair-at (coalton/seq:singleton p) (coalton/seq:singleton q) (Tuple (Cons Unit Nil) z))
+        (read-at (coalton/seq:singleton x) (Cons y Nil))
+        ((fn (xs ys ps qs zs) (pair-at ps qs (Tuple zs z)) (link (Tuple zs z) xs) (read-at xs ys))
+         [x] [y] [p] [q] [Unit]))")
+    (let ((want (tc:parse-ty-scheme
+                 (parse-form "((PairAt (coalton/seq:Seq :p) (coalton/seq:Seq :q) (Tuple (List Unit) :z))
+                               (ReadAt (coalton/seq:Seq :z) (List :y)) (ReadAt (List :z) (coalton/seq:Seq :y))
+                               => :p * :q * :z * :z * :y -> Boolean)" #'parser:parse-qualified-type) entry:*global-environment*)))
+      (is (tc:ty-scheme= want (tc:lookup-value-type entry:*global-environment* (intern "READ-THROUGH")))))
+    (codegen-test-compile
+     "(define-instance (PairAt (coalton/seq:Seq Integer) (coalton/seq:Seq Boolean) (Tuple (List Unit) String))
+        (define (pair-at _ _ _) Unit))
+      (define-instance (ReadAt (coalton/seq:Seq String) (List Char)) (define (read-at _ _) False))
+      (define-instance (ReadAt (List String) (coalton/seq:Seq Char))
+        (define (read-at xs ys) (and (== xs [\"ok\"]) (== ys [#\\y]))))")
+    (is (codegen-test-eval "(read-through (the Integer 1) True \"z\" \"ok\" #\\y)"))
+    (is (not (codegen-test-eval "(noinline (read-through (the Integer 1) True \"ok\" \"z\" #\\y))")))))
+
+(deftest a-literal-cannot-identify-two-separately-determined-elements ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-class (LeftAt :k :v (:k -> :v)) (left-at (:k * :v -> Unit)))
+      (define-class (RightAt :k :v (:k -> :v)) (right-at (:k * :v -> Unit)))
+      (declare tie (:f :a * :a -> :f :a)) (define (tie c _) c)
+      (define (build y t k1 k2)
+        (left-at (Tuple [Unit] k1) t) (left-at (Tuple (coalton/seq:singleton Unit) k1) True)
+        (right-at (Tuple [Unit] k2) y) (right-at (Tuple (coalton/seq:singleton Unit) k2) \"ok\")
+        (tie [y] t))")
+    (let ((want (tc:parse-ty-scheme
+                 (parse-form "((LeftAt (Tuple (coalton/seq:Seq Unit) :k1) Boolean) (RightAt (Tuple (coalton/seq:Seq Unit) :k2) String)
+                               (FromItemizedCollection (:f Boolean) String :s) => String * Boolean * :k1 * :k2 -> :f Boolean)"
+                             #'parser:parse-qualified-type) entry:*global-environment*)))
+      (is (tc:ty-scheme= want (tc:lookup-value-type entry:*global-environment* (intern "BUILD")))))
+    (codegen-test-compile
+     "(define-struct (Seen :a) (value :a))
+      (define-instance (FromItemizedCollection (Seen Boolean) String Boolean)
+        (define (begin-collection-builder _ _) False)
+        (define (adjoin-to-collection-builder _ _ _ s) (== s \"ok\"))
+        (define (finalize-collection-builder _ b) (Seen b)))
+      (define-instance (LeftAt (Tuple (coalton/seq:Seq Unit) Char) Boolean) (define (left-at _ _) Unit))
+      (define-instance (RightAt (Tuple (coalton/seq:Seq Unit) Unit) String) (define (right-at _ _) Unit))")
+    (is (codegen-test-eval "(.value (the (Seen Boolean) (noinline (build \"ok\" False #\\a Unit))))"))
+    (is (not (codegen-test-eval "(.value (the (Seen Boolean) (build \"no\" True #\\a Unit)))")))))
+
+(deftest a-default-must-satisfy-comparisons-from-different-classes-together ()
+  (check-coalton-types
+   "(define-class (Rel :k :v (:k -> :v)) (rel (:k * :v -> Unit)))
+    (define-class (Other :k :v (:k -> :v)) (other-at (:k * :v -> Unit)))
+    (define (choose a v)
+      (rel (coalton/seq:singleton a) (Cons a Nil))
+      (rel (Tuple (coalton/seq:singleton a) (coalton/seq:singleton a)) (Cons a Nil))
+      ((fn (z y x) (other-at (coalton/seq:singleton a) (Some (Tuple y z)))
+         (rel x v) (other-at x v) (rel (Tuple y z) x)) [a] [a] [a]))"
+   '("choose" . "((Rel (coalton/seq:Seq :a) (List :a)) (Rel (Tuple (coalton/seq:Seq :a) (coalton/seq:Seq :a)) (List :a))
+                  (Other (coalton/seq:Seq :a) (Optional (Tuple (coalton/seq:Seq :a) (coalton/seq:Seq :a))))
+                  (Rel (List :a) :v) (Other (List :a) :v) => :a * :v -> Unit)")))
+
 (deftest a-selected-prerequisite-keeps-a-literal-with-its-captured-key ()
   (with-codegen-test-environment
     (codegen-test-compile
