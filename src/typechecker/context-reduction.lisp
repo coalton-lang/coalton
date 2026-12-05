@@ -339,9 +339,14 @@ must use fresh dependencies and ownership, even when no field is pending."
         (unless (rest choices) (return-from next-builder-default (values (cdar choices) reduced)))
         (let* ((effects (mapcar #'builder-choice-variables choices))
                (steps (loop :for (head) :in choices :for vs :in effects :collect (cons (list head) vs)))
-               (heads (multiple-value-bind (comparisons default-agreements)
+               (heads (multiple-value-bind (comparisons default-agreements conflicting)
                           (choice-comparison-dependencies env facts choices deps (apply-substitution subs givens))
-                        (ready-dependency-variables (mapcar #'car choices) deps comparisons steps default-agreements)))
+                        ;; If every remaining default conflicts, let the real
+                        ;; solver report it at the source, not in a trial.
+                        (let ((eligible (or (and conflicting
+                                                 (remove-if (lambda (step) (member (caar step) conflicting :test #'ty=)) steps))
+                                            steps)))
+                          (ready-dependency-variables (mapcar #'caar eligible) (append deps eligible) comparisons default-agreements))))
                (ready (remove-if-not (lambda (c) (member (car c) heads :test #'ty=)) choices)))
           (unless (and links (rest ready)) (return-from next-builder-default (values (cdar ready) reduced)))
           (let* ((waiting (field-input-closure (loop :for (nil . results) :in links :append results) deps))

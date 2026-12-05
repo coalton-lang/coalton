@@ -113,6 +113,33 @@
                                    (null (set-exclusive-or (mapcar #'car wanted) (car edge) :test #'tc:ty=))))
                             edges)))))))))))
 
+(deftest builder-output-agreement-needs-a-compatible-chain ()
+  (with-codegen-test-environment
+    (codegen-test-compile "(define-class (Lookup :k :v (:k -> :v))) (define-class (PairAt :k :l :r (:k -> :l :r)))")
+    (let* ((env entry:*global-environment*) (seq (tc:type-entry-type (tc:lookup-type env 'coalton/seq:Seq)))
+           (k (tc:make-variable)) (x (tc:make-variable)) (y (tc:make-variable))
+           (out (tc:make-variable)))
+      (flet ((choice (from to)
+               (let ((h (tc:make-variable :kind (tc:make-kfun :from tc:+kstar+ :to tc:+kstar+))))
+                 (cons h (tc:unify-list nil (list h from) (list seq to)))))
+             (pred (name &rest args) (tc:make-ty-predicate :class (intern name) :types args)))
+        (let* ((key (choice k tc:*unit-type*)) (link (choice x y)) (finish (choice x tc:*integer-type*))
+               (rival (choice x tc:*string-type*)) (direct (choice y tc:*integer-type*))
+               (facts (list (pred "LOOKUP" k y) (pred "LOOKUP" tc:*unit-type* tc:*integer-type*)))
+               ;; The outputs of the two PairAt goals can unify independently but not together.
+               (bad (list (pred "PAIRAT" (tc:apply-type-argument (car finish) tc:*unit-type*) out out)
+                          (pred "PAIRAT" (tc:apply-type-argument seq tc:*unit-type*) tc:*unit-type* tc:*boolean-type*))))
+          (dolist (case (list (list facts (list key link rival finish) t)
+                              (list (append facts bad) (list key link finish rival) nil)
+                              (list (append facts bad) (list key link finish direct rival) t)))
+            (destructuring-bind (ps cs expect) case
+              (multiple-value-bind (deps goals) (tc:collect-fundep-vars env ps)
+                (multiple-value-bind (edges agreements conflicting) (tc:choice-comparison-dependencies env goals cs deps)
+                  (let ((edge (find-if (lambda (e) (equal (car e) (list (car key)))) edges)))
+                    (is edge)
+                    (is (eq expect (and agreements (gethash (car edge) agreements))))
+                    (is (eq (not (eq ps facts)) (not (null (member (car finish) conflicting :test #'tc:ty=)))))))))))))))
+
 (deftest context-reduction-applies-substitutions-once ()
   (let* ((a (tc:make-variable))
          (b (tc:make-variable))

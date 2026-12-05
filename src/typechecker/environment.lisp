@@ -3337,36 +3337,29 @@ that variable, so this falls back to the full instance list."
                                      (lambda (s l r) (match-supplied-outputs s l r untouchables t remember-alias)))
         (compare subs #'full))))
 
-(defun comparison-edges-to-candidates (variables dependencies comparisons &optional steps)
-  "Follow each changed output to the first candidate or to a literal whose element equations touch it."
-  (when (or (null comparisons)
-            (and (null steps) (every (lambda (edge) (subsetp (cdr edge) variables :test #'ty=)) comparisons)))
+(defun comparison-edges-to-candidates (variables dependencies comparisons)
+  "Follow each changed output through intermediate keys up to the first candidates."
+  (when (every (lambda (edge) (subsetp (cdr edge) variables :test #'ty=)) comparisons)
     (return-from comparison-edges-to-candidates comparisons))
   (let ((through (loop :for (from . to) :in dependencies
                        :append (loop :for v :in from :unless (member v variables :test #'ty=)
                                      :collect (cons (list v) to)))))
     (loop :for (need . changed) :in comparisons
           :for reached := (if (subsetp changed variables :test #'ty=) changed (generic-closure changed through :test #'ty=))
-          ;; These are endpoints of this comparison, not reverse FDs: literals
-          ;; that merely share a variable need not wait for one another.
-          :for outputs := (if steps
-                              (loop :for ((head) . effects) :in steps
-                                    :when (intersection effects reached :test #'ty=) :collect head)
-                              (intersection variables reached :test #'ty=))
+          :for outputs := (intersection variables reached :test #'ty=)
           :when outputs :collect (cons need outputs))))
 
-(defun ready-dependency-variables (variables dependencies &optional comparisons steps default-agreements)
+(defun ready-dependency-variables (variables dependencies &optional comparisons default-agreements)
   "Return candidates with no upstream candidate outside their component.
-STEPS maps each literal head to the variables its unifier affects. Within a
-ready cycle, use COMPARISONS to order choices; DEFAULT-AGREEMENTS identifies
+Within a ready cycle, use COMPARISONS to order choices; DEFAULT-AGREEMENTS identifies
 comparisons whose outputs would already agree under their pending defaults."
-  (let ((comparisons (comparison-edges-to-candidates variables dependencies comparisons steps))
+  (let ((comparisons (comparison-edges-to-candidates variables dependencies comparisons))
         (inputs (make-hash-table :test #'eql)) (ready (make-hash-table :test #'eql))
         (upstream (make-hash-table :test #'eql)))
     (dolist (v variables)
       (let ((id (tyvar-id v)))
         (setf (gethash id inputs) nil (gethash id ready) v)))
-    (loop :for (from . to) :in (append comparisons steps dependencies)
+    (loop :for (from . to) :in (append comparisons dependencies)
           :for keys := (mapcar #'tyvar-id (remove-if #'tyvar-rigid-p from))
           :when keys
             :do (dolist (key keys) (unless (nth-value 1 (gethash key inputs)) (setf (gethash key inputs) nil)))
@@ -3417,18 +3410,19 @@ comparisons whose outputs would already agree under their pending defaults."
   (append (type-variables type) (open-function-origins type)))
 
 (defun choice-extension (choice trial)
-  "Return the additional equations imposed by CHOICE under TRIAL, and whether they are compatible."
-  (unless trial (return-from choice-extension (values (cdr choice) t)))
+  "Additional equations imposed by CHOICE under TRIAL; NIL if redundant or incompatible."
+  (unless trial (return-from choice-extension (cdr choice)))
   (handler-case
       (loop :with delta := nil :for s :in (cdr choice)
             :do (setf delta (unify delta (apply-substitution trial (substitution-from s))
                                          (apply-substitution trial (substitution-to s))))
-            :finally (return (values delta t)))
-    ((or unification-error infinite-type-unification-error kind-mismatch-error) () (values nil nil))))
+            :finally (return delta))
+    ((or unification-error infinite-type-unification-error kind-mismatch-error) () nil)))
 
-(defun minimal-enabling-choices (keys others choices incidence equations)
+(defun minimal-enabling-choices (keys others choices incidence equations &key first-only (initial-mask 0) conflicts)
   "Return (CHOICE-MASK . UNIFIER) pairs for the inclusion-minimal sets that make the keys equal.
-Masks index CHOICES, not type-variable IDs. EQUATIONS are already justified in the comparison scope."
+Masks index CHOICES, not type-variable IDs. EQUATIONS are already justified in the comparison scope.
+With FIRST-ONLY, stop at any compatible witness extending INITIAL-MASK without completing a known CONFLICT."
   (let ((visited (make-hash-table :test #'eql)) (solutions nil))
     (labels ((representative-index (trial)
                ;; An unused equation mentioning X now mentions the variables
@@ -3455,11 +3449,13 @@ Masks index CHOICES, not type-variable IDs. EQUATIONS are already justified in t
                        (when (or (not best) (< (logcount mask) (logcount best))) (setf best mask)))))
                  (or best (logandc2 open used))))
              (walk (used trial &optional partners)
-               (when (or (gethash used visited) (some (lambda (s) (= (logand used (car s)) (car s))) solutions))
+               (when (or (gethash used visited) (some (lambda (mask) (= mask (logand used mask))) conflicts)
+                         (some (lambda (s) (= (logand used (car s)) (car s))) solutions))
                  (return-from walk))
                (setf (gethash used visited) t)
                (let ((left (apply-substitution trial keys)) (right (apply-substitution trial others)))
                  (when (every #'ty= left right)
+                   (when first-only (return-from minimal-enabling-choices (list (cons used trial))))
                    (setf solutions (delete-if (lambda (s) (= used (logand used (car s)))) solutions))
                    (push (cons used trial) solutions)
                    (return-from walk))
@@ -3479,7 +3475,7 @@ Masks index CHOICES, not type-variable IDs. EQUATIONS are already justified in t
                                                        (logandc2 (incident bound index) next))))
                                        (unless (eql partners 0)
                                          (walk next (compose-substitution-lists delta trial) partners))))))))))))
-      (walk 0 equations))
+      (walk initial-mask equations))
     solutions))
 
 (defun given-comparison-fields (env givens)
@@ -3487,24 +3483,52 @@ Masks index CHOICES, not type-variable IDs. EQUATIONS are already justified in t
     (values (distinct-superclass-predicates env givens #'context-superclasses)
             (given-evidence-equations env givens))))
 
-(defun outputs-agree-at-defaults-p (left right mask choices trial)
-  "Test pending output defaults without unifying the outputs or committing any choice."
-  (when (zerop mask) (return-from outputs-agree-at-defaults-p nil))
-  (let ((used nil))
-    (loop :for c :across choices :for i :from 0 :when (logbitp i mask)
-          :do (multiple-value-bind (delta compatible) (choice-extension c trial)
-                (unless compatible (return-from outputs-agree-at-defaults-p nil))
-                (when delta (setf trial (compose-substitution-lists delta trial) used t))))
-    (and used (every #'ty= (apply-substitution trial left) (apply-substitution trial right)))))
+(defun compatible-comparison-outputs-p (left right)
+  ;; Check the entire vector with one disposable unifier. This is not an
+  ;; equation on the caller, or evidence that the comparison can be used.
+  (handler-case (progn (unify-list nil left right) t)
+    ((or unification-error infinite-type-unification-error kind-mismatch-error) () nil)))
+
+(defun independent-choice-inputs (dependencies affected-p)
+  "Determinant variables that no pending default can change, even indirectly."
+  (let* ((inputs (remove-duplicates (loop :for (from) :in dependencies :append from) :test #'ty=))
+         (varying (generic-closure (remove-if-not affected-p inputs)
+                    (loop :for (from . to) :in dependencies
+                          :append (loop :for v :in from :collect (cons (list v) to)))
+                    :test #'ty=)))
+    (set-difference inputs varying :test #'ty=)))
+
+(defun dependent-choice-variables (changed keys dependencies)
+  "Follow changes through whole determinants. The comparison's keys are
+already available, not new outputs to propagate around a dependency cycle."
+  (loop :with reached := changed :with known := (union-tys reached keys)
+        :for before := reached
+        :do (loop :for (from . to) :in dependencies
+                  :when (and (intersection from reached :test #'ty=) (subsetp from known :test #'ty=))
+                    :do (dolist (v to)
+                          (unless (member v known :test #'ty=) (push v reached) (push v known))))
+        :when (eq before reached) :return reached))
+
+(defun choice-restricts-variables-p (choice variables)
+  "Does CHOICE impose a shape or an equality on VARIABLES, rather than merely rename one?"
+  (loop :with seen := nil :for s :in (cdr choice)
+        :for from := (substitution-from s) :for to := (substitution-to s)
+        :when (and (member from variables :test #'ty=) (not (ty= from to)))
+          :do (when (or (not (tyvar-p to)) (tyvar-rigid-p to)
+                        (and (tyvar-allow-result-p from) (not (tyvar-allow-result-p to)))
+                        (member to variables :test #'ty=) (member to seen :test #'ty=))
+                (return t))
+              (push to seen)))
 
 (defun choice-comparison-dependencies (env facts choices dependencies &optional givens)
   "Order representation choices before outputs of comparisons they enable in the expanded FACTS.
 Trial substitutions test entire keys; they neither equate outputs nor supply evidence.
-The second value marks each key list whose outputs would already agree at their defaults."
+The second value marks comparisons that can agree at compatible defaults.
+The third lists heads whose default alone would force inconsistent outputs."
   (let ((choices (coerce choices 'vector))
         (by-variable (make-hash-table :test #'eql))
         (relevant (make-hash-table :test #'eql))
-        (available nil) (equations nil) (edges nil) (default-agreements nil))
+        (available nil) (equations nil) (trials nil) (conflicts nil))
     (when givens (multiple-value-setq (available equations) (given-comparison-fields env givens)))
     (loop :for c :across choices :for i :from 0 :for bit := (ash 1 i)
           :do (dolist (s (cdr c))
@@ -3527,35 +3551,58 @@ The second value marks each key list whose outputs would already agree at their 
              (affected-choices (vars)
                (let ((bits 0))
                  (dolist (v vars bits) (setf bits (logior bits (gethash (tyvar-id v) relevant 0))))))
+             (heads-in (mask)
+               (loop :for c :across choices :for i :from 0 :when (logbitp i mask) :collect (car c)))
              (local (types) (if equations (apply-substitution equations types) types))
              (compare (p q keys others left right)
                (declare (ignore p q))
                (unless (and (not (every #'ty= (local keys) (local others)))
                             (or (some #'relevant-p (differing-output-variables left right #'identity))
-                                (some #'relevant-p (open-function-origins (append left right)))))
+                                (some #'relevant-p (open-function-origins (append left right)))
+                                (not (compatible-comparison-outputs-p (local left) (local right)))))
                  (return-from compare))
                (loop :for (mask . trial) :in (minimal-enabling-choices keys others choices by-variable equations)
-                     :for changed := (differing-output-variables (apply-substitution trial left) (apply-substitution trial right) #'identity)
-                     :when changed
-                       :do (let* ((heads (loop :for c :across choices :for i :from 0 :when (logbitp i mask) :collect (car c)))
-                                  ;; A downstream lookup may use the whole tuple, not its changed field.
-                                  (originals (loop :for s :in trial
-                                                   :when (intersection (choice-equation-variables (substitution-to s)) changed :test #'ty=)
-                                                     :collect (substitution-from s)))
-                                  (outputs (append originals changed)))
-                             (when (outputs-agree-at-defaults-p left right (logandc2 (affected-choices outputs) mask) choices trial)
-                               ;; Projection preserves the key list of each comparison.
-                               (unless default-agreements (setf default-agreements (make-hash-table :test #'eq)))
-                               (setf (gethash heads default-agreements) t))
-                             (push (cons heads outputs) edges)))))
+                     :for l := (apply-substitution trial left) :for r := (apply-substitution trial right)
+                     :unless (compatible-comparison-outputs-p l r)
+                       :do (pushnew mask conflicts)
+                     :else :do (let ((changed (differing-output-variables l r #'identity)))
+                                 (when changed (push (list mask trial changed keys others left right) trials))))))
       ;; Independent literals have fresh builder states. Comparing them
       ;; cannot order anything unless an output can feed a key or a choice.
       (when (some (lambda (edge) (some #'relevant-p (cdr edge))) dependencies)
         (map-fundep-pairs env facts nil #'compare))
       ;; A supplied field may have discharged the second occurrence already.
       ;; Compare against it without adding it to the residual requirements.
-      (when available (map-fundep-pairs env facts available #'compare)))
-    (values edges default-agreements)))
+      (when available (map-fundep-pairs env facts available #'compare))
+      ;; One trial can enable several different comparisons. If any of them
+      ;; is impossible, another comparison cannot make that same trial useful.
+      (let ((independent (when (and trials (some (lambda (d) (rest (car d))) dependencies))
+                           (independent-choice-inputs dependencies (lambda (v) (plusp (gethash (tyvar-id v) relevant 0))))))
+            (edges nil) (default-agreements nil))
+        (loop :for (mask trial changed keys others left right) :in (nreverse trials)
+              :unless (some (lambda (bad) (= bad (logand mask bad))) conflicts)
+                :do (let* ((heads (heads-in mask))
+                           ;; A downstream lookup may use the whole tuple, not its changed field.
+                           (originals (loop :for s :in trial
+                                            :when (intersection (choice-equation-variables (substitution-to s)) changed :test #'ty=)
+                                              :collect (substitution-from s)))
+                           (outputs (append originals changed))
+                           (known (append independent heads (choice-equation-variables (append keys others))
+                                          (choice-equation-variables (apply-substitution trial keys))))
+                           (determined (dependent-choice-variables outputs known dependencies)))
+                      (when (and (plusp (logandc2 (affected-choices outputs) mask))
+                                 (minimal-enabling-choices left right choices by-variable trial
+                                                           :first-only t :initial-mask mask :conflicts conflicts))
+                        ;; Projection preserves the key list of each comparison.
+                        (unless default-agreements (setf default-agreements (make-hash-table :test #'eq)))
+                        (setf (gethash heads default-agreements) t))
+                      (push (cons heads (union-tys outputs
+                                         (loop :for c :across choices :for i :from 0
+                                               :when (and (not (logbitp i mask)) (choice-restricts-variables-p c determined))
+                                                 :collect (car c))))
+                            edges)))
+        (values edges default-agreements
+                (loop :for c :across choices :for i :from 0 :when (member (ash 1 i) conflicts) :collect (car c)))))))
 
 (defun alias-comparison-dependencies (env goals aliases available equations)
   "Which supplied names would expose an FD comparison with new output information?
