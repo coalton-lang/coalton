@@ -2333,6 +2333,81 @@
     (is (not (codegen-test-eval "(plain 8 \"ok\")")))
     (is (= 19 (codegen-test-eval "(noinline (ranked 7 \"ok\"))")))))
 
+(deftest a-compound-builder-output-remains-a-lookup-key ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-class (ReadKey :k :w (:k -> :w)) (read-key (:k * :w -> Unit)))
+      (define-class (Next :w :v (:w -> :v)) (next (:w * :v -> Unit)))
+      (define-class (Back :v :k (:v -> :k)) (back (:v * :k -> Boolean)))
+      (define-instance (ReadKey (coalton/seq:Seq (Tuple Integer Boolean)) (Tuple Integer Boolean))
+        (define (read-key _ _) Unit))
+      (define-instance (Next (Tuple Integer Boolean) (List String)) (define (next _ _) Unit))
+      (define-instance (Back (List String) (coalton/seq:Seq (Tuple Integer Boolean)))
+        (define (back vs ks) (and (== vs [\"ok\"]) (== ks [(Tuple 1 True)]))))
+      (declare tag-with (:f :x * :x -> :f :x)) (define (tag-with xs _) xs)
+      (declare follow ((ReadKey :k :w) (Next :w :v) (Back :v :k) => :k * :w * :v -> Boolean))
+      (define (follow k w v) (read-key k w) (next w v) (back v k))
+      (define (forward a b e w)
+        (read-key (coalton/seq:singleton (Tuple a b)) (Tuple (the Integer 1) True))
+        (next (Tuple (the Integer 1) True) (Cons e Nil))
+        (follow (tag-with [(Tuple a b)] w) w [e]))")
+    (let ((want (tc:parse-ty-scheme (parse-form "(Integer * Boolean * String * Tuple Integer Boolean -> Boolean)"
+                                                #'parser:parse-qualified-type) entry:*global-environment*)))
+      (is (tc:ty-scheme= want (tc:lookup-value-type entry:*global-environment* (intern "FORWARD")))))
+    (is (codegen-test-eval "(noinline (forward 1 True \"ok\" (Tuple 0 False)))"))
+    (is (not (codegen-test-eval "(forward 1 True \"no\" (Tuple 0 False))")))))
+
+(deftest a-lookup-can-determine-an-association-literals-element ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-class (Rel :k :v (:k -> :v)) (relate (:k * :v -> Unit)))
+      (declare tie (:f :a * :a -> :f :a)) (define (tie c _) c)
+      (define (build y k)
+        (relate (Tuple [Unit] k) y)
+        (relate (Tuple (coalton/seq:singleton Unit) k) True)
+        (tie [\"k\" => True] y))")
+    (let ((want (tc:parse-ty-scheme
+                 (parse-form "((Rel (Tuple (coalton/seq:Seq Unit) :k) Boolean)
+                               (FromItemizedAssociation (:f Boolean) String Boolean :s) => Boolean * :k -> :f Boolean)"
+                             #'parser:parse-qualified-type) entry:*global-environment*)))
+      (is (tc:ty-scheme= want (tc:lookup-value-type entry:*global-environment* (intern "BUILD")))))
+    (codegen-test-compile
+     "(define-struct (Slot :a) (item :a))
+      (define-instance (FromItemizedAssociation (Slot Boolean) String Boolean Boolean)
+        (define (begin-association-builder _ _) False)
+        (define (adjoin-to-association-builder _ _ _ k b) (and (== k \"k\") b))
+        (define (finalize-association-builder _ b) (Slot b)))
+      (define-instance (Rel (Tuple (coalton/seq:Seq Unit) Char) Boolean) (define (relate _ _) Unit))")
+    (is (codegen-test-eval "(.item (the (Slot Boolean) (noinline (build False #\\c))))"))))
+
+(deftest repeated-bidirectional-calls-keep-the-same-collection-types ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-class (Bi :k :v (:k -> :v) (:v -> :k)) (rel (:k * :v -> Boolean)))
+      (define (twice a b) (rel [a] [b]) (rel [a] [b]) (rel (coalton/seq:singleton a) (Cons b Nil)))
+      (declare supplied (Bi (coalton/seq:Seq :a) (List :b) => :a * :b -> Boolean))
+      (define (supplied a b) (rel [a] [b]) (rel [a] [b]))")
+    (let ((want (tc:parse-ty-scheme (parse-form "(Bi (coalton/seq:Seq :a) (List :b) => :a * :b -> Boolean)"
+                                                #'parser:parse-qualified-type) entry:*global-environment*)))
+      (dolist (name '("TWICE" "SUPPLIED"))
+        (is (tc:ty-scheme= want (tc:lookup-value-type entry:*global-environment* (intern name))))))
+    (codegen-test-compile
+     "(define calls (coalton/cell:new (the Integer 0)))
+      (define-instance (Bi (coalton/seq:Seq Integer) (List String))
+        (define (rel ks vs) (coalton/cell:increment! calls) (and (== ks [7]) (== vs [\"ok\"]))))")
+    (is (codegen-test-eval "(twice (the Integer 7) \"ok\")"))
+    (is (= 3 (codegen-test-eval "(coalton/cell:read calls)")))
+    (is (not (codegen-test-eval "(noinline (supplied (the Integer 7) \"no\"))")))
+    (is (= 5 (codegen-test-eval "(coalton/cell:read calls)")))))
+
+(deftest repeated-bidirectional-calls-can-have-joint-keys ()
+  (check-coalton-types
+   "(define-class (Joint :a :b :v (:a :b -> :v) (:v -> :a :b)) (rel (:a * :b * :v -> Boolean)))
+    (define (repeated a b v)
+      (rel [a] [b] [v]) (rel [a] [b] [v]) (rel [a] [b] [v])
+      (rel (coalton/seq:singleton a) (coalton/seq:singleton b) (Cons v Nil)))"
+   '("repeated" . "(Joint (coalton/seq:Seq :a) (coalton/seq:Seq :b) (List :v) => :a * :b * :v -> Boolean)")))
+
 (deftest a-selected-prerequisite-keeps-a-literal-with-its-captured-key ()
   (with-codegen-test-environment
     (codegen-test-compile

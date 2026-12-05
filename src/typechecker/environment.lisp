@@ -272,6 +272,7 @@
    #:update-instance-fundeps                ; FUNCTION
    #:check-instance-fundep-consistency      ; FUNCTION
    #:scoped-fundep-substitutions            ; FUNCTION
+   #:choice-equation-variables              ; FUNCTION
    #:choice-comparison-dependencies         ; FUNCTION
    #:ready-alias-variables                  ; FUNCTION
    #:ready-dependency-variables             ; FUNCTION
@@ -3336,27 +3337,36 @@ that variable, so this falls back to the full instance list."
                                      (lambda (s l r) (match-supplied-outputs s l r untouchables t remember-alias)))
         (compare subs #'full))))
 
-(defun comparison-edges-to-candidates (variables dependencies comparisons)
-  "Follow each changed output through intermediate keys up to the first candidates."
-  (when (every (lambda (edge) (subsetp (cdr edge) variables :test #'ty=)) comparisons)
+(defun comparison-edges-to-candidates (variables dependencies comparisons &optional steps)
+  "Follow each changed output to the first candidate or to a literal whose element equations touch it."
+  (when (or (null comparisons)
+            (and (null steps) (every (lambda (edge) (subsetp (cdr edge) variables :test #'ty=)) comparisons)))
     (return-from comparison-edges-to-candidates comparisons))
   (let ((through (loop :for (from . to) :in dependencies
                        :append (loop :for v :in from :unless (member v variables :test #'ty=)
                                      :collect (cons (list v) to)))))
     (loop :for (need . changed) :in comparisons
-          :for outputs := (intersection variables (generic-closure changed through :test #'ty=) :test #'ty=)
+          :for reached := (if (subsetp changed variables :test #'ty=) changed (generic-closure changed through :test #'ty=))
+          ;; These are endpoints of this comparison, not reverse FDs: literals
+          ;; that merely share a variable need not wait for one another.
+          :for outputs := (if steps
+                              (loop :for ((head) . effects) :in steps
+                                    :when (intersection effects reached :test #'ty=) :collect head)
+                              (intersection variables reached :test #'ty=))
           :when outputs :collect (cons need outputs))))
 
-(defun ready-dependency-variables (variables dependencies &optional comparisons)
+(defun ready-dependency-variables (variables dependencies &optional comparisons steps default-agreements)
   "Return candidates with no upstream candidate outside their component.
-Within a ready cycle, prefer keys that enable one of the COMPARISONS."
-  (let ((comparisons (comparison-edges-to-candidates variables dependencies comparisons))
+STEPS maps each literal head to the variables its unifier affects. Within a
+ready cycle, use COMPARISONS to order choices; DEFAULT-AGREEMENTS identifies
+comparisons whose outputs would already agree under their pending defaults."
+  (let ((comparisons (comparison-edges-to-candidates variables dependencies comparisons steps))
         (inputs (make-hash-table :test #'eql)) (ready (make-hash-table :test #'eql))
         (upstream (make-hash-table :test #'eql)))
     (dolist (v variables)
       (let ((id (tyvar-id v)))
         (setf (gethash id inputs) nil (gethash id ready) v)))
-    (loop :for (from . to) :in (append comparisons dependencies)
+    (loop :for (from . to) :in (append comparisons steps dependencies)
           :for keys := (mapcar #'tyvar-id (remove-if #'tyvar-rigid-p from))
           :when keys
             :do (dolist (key keys) (unless (nth-value 1 (gethash key inputs)) (setf (gethash key inputs) nil)))
@@ -3372,7 +3382,7 @@ Within a ready cycle, prefer keys that enable one of the COMPARISONS."
             (setf (gethash id upstream) t)
             (when wait (remhash id ready)))
           (when (and (not wait) comparisons (rest members))
-            (dolist (v (set-difference members (ready-comparison-keys members comparisons) :test #'ty=))
+            (dolist (v (set-difference members (ready-comparison-keys members comparisons default-agreements) :test #'ty=))
               (remhash (tyvar-id v) ready))))))
     (remove-if-not (lambda (v) (gethash (tyvar-id v) ready)) variables)))
 
@@ -3407,14 +3417,14 @@ Within a ready cycle, prefer keys that enable one of the COMPARISONS."
   (append (type-variables type) (open-function-origins type)))
 
 (defun choice-extension (choice trial)
-  "Additional equations imposed by CHOICE under TRIAL; NIL if redundant or incompatible."
-  (unless trial (return-from choice-extension (cdr choice)))
+  "Return the additional equations imposed by CHOICE under TRIAL, and whether they are compatible."
+  (unless trial (return-from choice-extension (values (cdr choice) t)))
   (handler-case
       (loop :with delta := nil :for s :in (cdr choice)
             :do (setf delta (unify delta (apply-substitution trial (substitution-from s))
                                          (apply-substitution trial (substitution-to s))))
-            :finally (return delta))
-    ((or unification-error infinite-type-unification-error kind-mismatch-error) () nil)))
+            :finally (return (values delta t)))
+    ((or unification-error infinite-type-unification-error kind-mismatch-error) () (values nil nil))))
 
 (defun minimal-enabling-choices (keys others choices incidence equations)
   "Return (CHOICE-MASK . UNIFIER) pairs for the inclusion-minimal sets that make the keys equal.
@@ -3477,32 +3487,46 @@ Masks index CHOICES, not type-variable IDs. EQUATIONS are already justified in t
     (values (distinct-superclass-predicates env givens #'context-superclasses)
             (given-evidence-equations env givens))))
 
+(defun outputs-agree-at-defaults-p (left right mask choices trial)
+  "Test pending output defaults without unifying the outputs or committing any choice."
+  (when (zerop mask) (return-from outputs-agree-at-defaults-p nil))
+  (let ((used nil))
+    (loop :for c :across choices :for i :from 0 :when (logbitp i mask)
+          :do (multiple-value-bind (delta compatible) (choice-extension c trial)
+                (unless compatible (return-from outputs-agree-at-defaults-p nil))
+                (when delta (setf trial (compose-substitution-lists delta trial) used t))))
+    (and used (every #'ty= (apply-substitution trial left) (apply-substitution trial right)))))
+
 (defun choice-comparison-dependencies (env facts choices dependencies &optional givens)
   "Order representation choices before outputs of comparisons they enable in the expanded FACTS.
-Trial substitutions test entire keys; they neither equate outputs nor supply evidence."
+Trial substitutions test entire keys; they neither equate outputs nor supply evidence.
+The second value marks each key list whose outputs would already agree at their defaults."
   (let ((choices (coerce choices 'vector))
         (by-variable (make-hash-table :test #'eql))
         (relevant (make-hash-table :test #'eql))
-        (available nil) (equations nil) (edges nil))
+        (available nil) (equations nil) (edges nil) (default-agreements nil))
     (when givens (multiple-value-setq (available equations) (given-comparison-fields env givens)))
     (loop :for c :across choices :for i :from 0 :for bit := (ash 1 i)
           :do (dolist (s (cdr c))
                 (dolist (v (cons (substitution-from s) (choice-equation-variables (substitution-to s))))
                   (let ((id (tyvar-id v))) (setf (gethash id by-variable) (logior bit (gethash id by-variable 0)))))))
-    ;; Incidence is symmetric for key search. For ordering outputs, a
-    ;; private H = Seq A cannot constrain A. If a second choice mentions
-    ;; H, however, their joint equations can constrain its components.
-    (loop :for c :across choices :for i :from 0 :for bit := (ash 1 i)
-          :do (dolist (s (cdr c))
-                (let ((id (tyvar-id (substitution-from s))) (to (substitution-to s)))
-                  (setf (gethash id relevant) t)
-                  (when (or (tyvar-p to) (/= bit (gethash id by-variable)))
-                    (dolist (v (choice-equation-variables to)) (setf (gethash (tyvar-id v) relevant) t))))))
-    (loop :for (from) :in dependencies :do (dolist (v from) (setf (gethash (tyvar-id v) relevant) t)))
-    (dolist (s equations)
-      (dolist (v (cons (substitution-from s) (choice-equation-variables (substitution-to s))))
-        (setf (gethash (tyvar-id v) relevant) t)))
+    ;; A zero mask marks a relevant lookup input without attributing a
+    ;; default to it. A private H = Seq A, by itself, does not constrain A.
+    (flet ((mark (v mask)
+             (let ((id (tyvar-id v))) (setf (gethash id relevant) (logior mask (gethash id relevant 0))))))
+      (loop :for c :across choices :for i :from 0 :for bit := (ash 1 i)
+            :do (dolist (s (cdr c))
+                  (let ((from (substitution-from s)))
+                    (mark from bit)
+                    (when (or (not (ty= from (car c))) (/= bit (gethash (tyvar-id from) by-variable)))
+                      (dolist (v (choice-equation-variables (substitution-to s))) (mark v bit))))))
+      (loop :for (from) :in dependencies :do (dolist (v from) (mark v 0)))
+      (dolist (s equations)
+        (dolist (v (cons (substitution-from s) (choice-equation-variables (substitution-to s)))) (mark v 0))))
     (labels ((relevant-p (v) (gethash (tyvar-id v) relevant))
+             (affected-choices (vars)
+               (let ((bits 0))
+                 (dolist (v vars bits) (setf bits (logior bits (gethash (tyvar-id v) relevant 0))))))
              (local (types) (if equations (apply-substitution equations types) types))
              (compare (p q keys others left right)
                (declare (ignore p q))
@@ -3511,15 +3535,19 @@ Trial substitutions test entire keys; they neither equate outputs nor supply evi
                                 (some #'relevant-p (open-function-origins (append left right)))))
                  (return-from compare))
                (loop :for (mask . trial) :in (minimal-enabling-choices keys others choices by-variable equations)
-                     :for changed := (differing-output-variables (apply-substitution trial left)
-                                                                 (apply-substitution trial right) #'identity)
+                     :for changed := (differing-output-variables (apply-substitution trial left) (apply-substitution trial right) #'identity)
                      :when changed
-                       :do (let ((heads (loop :for c :across choices :for i :from 0 :when (logbitp i mask) :collect (car c)))
-                                 ;; Schedule in the original graph, irrespective of which
-                                 ;; variable represents an output under this trial.
-                                 (aliases (loop :for s :in trial :when (member (substitution-to s) changed :test #'ty=)
-                                                :collect (substitution-from s))))
-                             (push (cons heads (append aliases changed)) edges)))))
+                       :do (let* ((heads (loop :for c :across choices :for i :from 0 :when (logbitp i mask) :collect (car c)))
+                                  ;; A downstream lookup may use the whole tuple, not its changed field.
+                                  (originals (loop :for s :in trial
+                                                   :when (intersection (choice-equation-variables (substitution-to s)) changed :test #'ty=)
+                                                     :collect (substitution-from s)))
+                                  (outputs (append originals changed)))
+                             (when (outputs-agree-at-defaults-p left right (logandc2 (affected-choices outputs) mask) choices trial)
+                               ;; Projection preserves the key list of each comparison.
+                               (unless default-agreements (setf default-agreements (make-hash-table :test #'eq)))
+                               (setf (gethash heads default-agreements) t))
+                             (push (cons heads outputs) edges)))))
       ;; Independent literals have fresh builder states. Comparing them
       ;; cannot order anything unless an output can feed a key or a choice.
       (when (some (lambda (edge) (some #'relevant-p (cdr edge))) dependencies)
@@ -3527,7 +3555,7 @@ Trial substitutions test entire keys; they neither equate outputs nor supply evi
       ;; A supplied field may have discharged the second occurrence already.
       ;; Compare against it without adding it to the residual requirements.
       (when available (map-fundep-pairs env facts available #'compare)))
-    edges))
+    (values edges default-agreements)))
 
 (defun alias-comparison-dependencies (env goals aliases available equations)
   "Which supplied names would expose an FD comparison with new output information?
@@ -3557,7 +3585,7 @@ Use their targets only to test keys, never as evidence or as inferred output typ
       (when available (map-fundep-pairs env goals available #'compare)))
     edges))
 
-(defun ready-comparison-keys (members comparisons)
+(defun ready-comparison-keys (members comparisons &optional default-agreements)
   "Select the keys of comparisons that can advance this ready component."
   (flet ((contributors (ready edges)
            (remove-if-not (lambda (v) (some (lambda (edge) (member v (car edge) :test #'ty=)) edges)) ready)))
@@ -3566,6 +3594,10 @@ Use their targets only to test keys, never as evidence or as inferred output typ
                         :when (and affected (intersection need members :test #'ty=)
                                    (some (lambda (v) (some (lambda (w) (not (ty= v w))) affected)) need))
                           :collect (cons need affected)))
+           ;; All comparisons already ordered the outer components. Inside a
+           ;; cycle, a duplicate call whose outputs agree at their defaults
+           ;; must not block the key that can establish a different representation.
+           (edges (or (and default-agreements (remove-if (lambda (e) (gethash (car e) default-agreements)) edges)) edges))
            ;; A smaller key can advance the solver without committing the
            ;; additional aliases in its supersets, even if both look ready.
            (minimal (remove-if (lambda (edge)
@@ -3577,7 +3609,9 @@ Use their targets only to test keys, never as evidence or as inferred output typ
       (loop :with fallback := nil
             :for ready := (ready-dependency-variables members minimal)
             :for whole := (remove-if-not (lambda (edge) (subsetp (car edge) ready :test #'ty=)) minimal)
-            :when whole :return (contributors ready whole)
+            :when whole
+              :return (let ((fewest (loop :for (need) :in whole :minimize (length need))))
+                        (contributors ready (remove-if-not (lambda (edge) (= fewest (length (car edge)))) whole)))
             :do (let ((partial (remove-if-not (lambda (edge) (intersection (car edge) ready :test #'ty=)) minimal)))
                   (unless partial (return (or fallback ready)))
                   ;; An incomplete key cannot hold up a wholly enabled cycle.

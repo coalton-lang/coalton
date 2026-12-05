@@ -323,7 +323,7 @@ Returns (VALUES deferred-preds retained-preds defaultable-preds)"
   (destructuring-bind (head . step) choice
     (union-tys (list head)
                (loop :for s :in step :for from := (substitution-from s)
-                     :unless (ty= from head) :append (cons from (type-variables (substitution-to s)))))))
+                     :unless (ty= from head) :append (cons from (choice-equation-variables (substitution-to s)))))))
 
 (defun next-builder-default (env fixed preds subs links parameters &optional givens)
   "Return one representation unifier and the reduced context. The next choice
@@ -339,8 +339,9 @@ must use fresh dependencies and ownership, even when no field is pending."
         (unless (rest choices) (return-from next-builder-default (values (cdar choices) reduced)))
         (let* ((effects (mapcar #'builder-choice-variables choices))
                (steps (loop :for (head) :in choices :for vs :in effects :collect (cons (list head) vs)))
-               (comparisons (choice-comparison-dependencies env facts choices deps (apply-substitution subs givens)))
-               (heads (ready-dependency-variables (mapcar #'car choices) (append deps steps) comparisons))
+               (heads (multiple-value-bind (comparisons default-agreements)
+                          (choice-comparison-dependencies env facts choices deps (apply-substitution subs givens))
+                        (ready-dependency-variables (mapcar #'car choices) deps comparisons steps default-agreements)))
                (ready (remove-if-not (lambda (c) (member (car c) heads :test #'ty=)) choices)))
           (unless (and links (rest ready)) (return-from next-builder-default (values (cdar ready) reduced)))
           (let* ((waiting (field-input-closure (loop :for (nil . results) :in links :append results) deps))
