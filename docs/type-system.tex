@@ -47,7 +47,7 @@
 
 \title{The type system of Coalton}
 \author{}
-\date{Source revision \texttt{d0d620678257}, based on \texttt{fd01c1db}}
+\date{Source revision \texttt{3c74607ca476}, based on \texttt{fd01c1db}}
 \begin{document}
 \maketitle
 
@@ -808,8 +808,11 @@ given expansions when supplied). \src{solve-fundeps} iterates:
       a key hint, but the variable is still a candidate output.
       Order the strongly connected components of the combined dependency
       graph before releasing aliases. If a comparison distinguishes keys
-      within a ready cycle, release only its ready keys, then compare
-      again: another member may receive its type on the next pass.
+      within a ready cycle, prefer comparisons for which \emph{all}
+      required aliases are ready. Release their keys and compare again:
+      the next pass may determine a member of a different, still-partial
+      key. If none is wholly ready, keep the ready contributors of partial
+      keys before falling back to the component's ordinary order.
       Other ready components can proceed independently. This cannot bypass
       a predecessor outside the component. Leave indistinguishable cycles together.
       Influence through one position of a compound key only schedules work:
@@ -838,7 +841,10 @@ given expansions when supplied). \src{solve-fundeps} iterates:
       type facts: a sibling prerequisite can fix their determinants
       in a later round. Apply the accumulated substitution and coalesce
       equal facts; they are neither supplied dictionaries nor residual
-      requests. A retained field's FD table can improve its type, but if
+      requests. When determining which field types belong to captured
+      inputs, follow selected prerequisites even if the initial class
+      has no FD. This does not depend on the presence of a collection literal.
+      A retained field's FD table can improve its type, but if
       a lexical dictionary could supply that field, keep only the part of
       the improvement shared with every such dictionary. An exactly
       supplied field needs no table lookup. If selection is stuck and no
@@ -1283,9 +1289,10 @@ intervening local binding is not such a boundary. With no dictionaries
 in ordinary code, the usual instance-based improvement still applies.
 An FD can determine a flexible receiver, and its field can expose the key
 of another FD. Alternate improvement and field resolution before deciding
-which lookups to defer at a local generalization boundary. If a lookup
-remains, apply at most one eligible collection default before improving
-again. Its unifier covers the whole collection application, including its
+which lookups to defer at a local generalization boundary. During field
+resolution, and again when defaulting the remaining context, choose at
+most one eligible collection representation before improving again.
+Its unifier covers the whole collection application, including its
 element type. An element equation can expose variables on either side:
 $e=\mathsf{Tuple}\,a\,\Int$ may make $a$ the next determinant.
 Order choices by those variables' dependencies on fields and FDs, including
@@ -1296,11 +1303,15 @@ when both expose receivers. Among ready choices prefer one that exposes a
 receiver to one whose representation a field may determine.
 For example, a fold can default its
 input to a sequence of rows without defaulting a separate literal constrained
-to the list stored in a row. Do not default heads fixed by the environment
-or an explicit signature, including those determined through FDs and fields.
+to the list stored in a row. Even without a pending lookup, reapply the
+substitution to the original fixed types after each choice. If an outer
+default identifies a captured type with $\mathsf{Optional}\,c$, the next
+literal cannot default $c$. This also protects heads fixed through FDs,
+fields, or an explicit signature.
 Outside reflection, a local binding can forward a lookup whose receiver
 is so determined by captured inputs. The same applies to a \code{rec}
-initializer and its body. Keep the receiver, result and their determined
+initializer and its body: a prerequisite of the initializer may determine
+the type of a literal in the loop body. Keep the receiver, result and their determined
 types fixed for generalization; a genuinely local, unresolved receiver
 is still ambiguous.
 The initializer's own boundary still limits private choices to proved
@@ -1464,11 +1475,11 @@ Specifically, snapshot the next fresh ID $m$ and outer bindings, scope the
 names to $\bar s$, and check with a private result-proof scope. Resolve its
 saved branch predicates before relaxing any skolem. Alternate improvement
 from the quantified and enclosing dictionaries with accessor resolution
-until neither exposes another equation, interleaving individual eligible
-builder defaults with unresolved fields as for a local initializer.
+until neither exposes another equation.
 Even the last field can expose the determinant of a pending predicate.
-Default builders on the residual
-constraints, then settle them by the same procedure before checking escape.
+As at a local binding, improve between individual builder defaults,
+whether or not a field remains. Settle the residual constraints before
+checking escape.
 A lookup can leave the rank only if
 both its receiver and its result are independent of rank-local types.
 The quantified predicates are supplied hypotheses. Before checking the
