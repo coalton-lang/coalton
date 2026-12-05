@@ -47,7 +47,7 @@
 
 \title{The type system of Coalton}
 \author{}
-\date{Source revision \texttt{3c74607ca476}, based on \texttt{fd01c1db}}
+\date{Source revision \texttt{ba69d884b3ff}, based on \texttt{fd01c1db}}
 \begin{document}
 \maketitle
 
@@ -808,11 +808,13 @@ given expansions when supplied). \src{solve-fundeps} iterates:
       a key hint, but the variable is still a candidate output.
       Order the strongly connected components of the combined dependency
       graph before releasing aliases. If a comparison distinguishes keys
-      within a ready cycle, prefer comparisons for which \emph{all}
-      required aliases are ready. Release their keys and compare again:
-      the next pass may determine a member of a different, still-partial
-      key. If none is wholly ready, keep the ready contributors of partial
-      keys before falling back to the component's ordinary order.
+      within a ready cycle, consider its inclusion-minimal enabling key
+      sets first: if $\{d\}$ suffices, a comparison requiring $\{d,x\}$
+      need not commit $x$. Release the keys of wholly ready comparisons
+      and compare again. If only part of a key is ready, omit that edge
+      when looking for a cycle of complete comparisons it would otherwise
+      block. If none emerges, use the initially ready contributors, or
+      the component's ordinary order when there are none.
       Other ready components can proceed independently. This cannot bypass
       a predecessor outside the component. Leave indistinguishable cycles together.
       Influence through one position of a compound key only schedules work:
@@ -1291,12 +1293,20 @@ An FD can determine a flexible receiver, and its field can expose the key
 of another FD. Alternate improvement and field resolution before deciding
 which lookups to defer at a local generalization boundary. During field
 resolution, and again when defaulting the remaining context, choose at
-most one eligible collection representation before improving again.
-Its unifier covers the whole collection application, including its
-element type. An element equation can expose variables on either side:
+most one eligible representation \emph{head} before improving again.
+Its unifier must fit every literal with that head, including all their
+element equations. Thus defaulting both $f\,a$ and $f\,b$ to sequences
+does not equate $a$ and $b$, but neither literal's elements are ignored.
+An element equation can expose variables on either side:
 $e=\mathsf{Tuple}\,a\,\Int$ may make $a$ the next determinant.
 Order choices by those variables' dependencies on fields and FDs, including
 those of instantiated prerequisites encountered on selected instance paths.
+A choice can also make two previously different keys of the same FD
+equal. Test the full determinants: one literal may suffice even when a
+competing default is incompatible, while another key may require several
+compatible choices. Order the enabling choices before their differing outputs.
+This test schedules defaults; only the subsequent solver pass may
+use an actual equality or discharge a predicate.
 A supplied dictionary or a hypothetical fallback does not contribute the
 prerequisites of an unselected instance. A choice that determines another head precedes that head, even
 when both expose receivers. Among ready choices prefer one that exposes a
@@ -1320,7 +1330,10 @@ If collection defaulting exposes another prerequisite, it inherits the
 builder occurrence's guards, and its FDs are solved in the same scope.
 After builder defaulting, apply the new substitution to the enclosing
 environment and refresh $F$, preserving deferred field types and proof
-obligations. Close $F$ first under FDs with nonempty variable determinants:
+obligations. Close $F$ first under FDs with nonempty variable determinants,
+including those of selected dictionary inputs that linked a type to a
+capture. These inputs neither enter the public context nor justify
+quantifying additional local types. In particular,
 a ground key alone does not make its result a captured variable.
 Close the local candidates together with $F$ under all residual FDs, then
 remove $F$, obtaining $L$. A joint key can use a fixed and a local input.
