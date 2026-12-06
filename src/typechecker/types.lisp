@@ -17,6 +17,7 @@
    #:tyvar-source-name                  ; ACCESSOR
    #:tyvar-allow-result-p               ; ACCESSOR
    #:tyvar-rigid-p                      ; ACCESSOR
+   #:tyvar-existential-p                ; ACCESSOR
    #:tyvar-p                            ; FUNCTION
    #:tyvar-list                         ; TYPE
    #:make-skolem                        ; FUNCTION
@@ -65,6 +66,8 @@
    #:type-constructors                  ; FUNCTION
    #:ty=                                ; FUNCTION
    #:union-tys                          ; FUNCTION
+   #:type-variable-components           ; FUNCTION
+   #:map-monotype-components            ; FUNCTION
    #:*boolean-type*                     ; VARIABLE
    #:*unit-type*                        ; VARIABLE
    #:*char-type*                        ; VARIABLE
@@ -178,6 +181,8 @@
   ;; True when this variable is a rigid skolem constant that cannot be
   ;; bound during unification.
   (rigid-p        nil                   :type boolean            :read-only t)
+  ;; Diagnostic provenance, independent of the variable's identity and kind.
+  (existential-p  nil                   :type boolean            :read-only t)
   ;; The original programmer-written name, if this type variable originated
   ;; from source rather than anonymous inference state.
   (source-name    nil                   :type (or null symbol)   :read-only t))
@@ -223,6 +228,25 @@
 (defmethod make-load-form ((self tgen) &optional env)
   (make-load-form-saving-slots self :environment env))
 
+(defun map-monotype-components (function ty)
+  "Map the immediate components of a monotype, leaving leaves and quantified scopes intact."
+  (declare (type function function) (type ty ty) (values ty &optional))
+  (typecase ty
+    (tapp
+     (make-tapp :alias (ty-alias ty) :from (funcall function (tapp-from ty)) :to (funcall function (tapp-to ty))))
+    (function-ty
+     (make-function-ty :alias (ty-alias ty)
+                       :positional-input-types (mapcar function (function-ty-positional-input-types ty))
+                       :keyword-input-types
+                       (loop :for entry :in (function-ty-keyword-input-types ty)
+                             :collect (make-keyword-ty-entry :keyword (keyword-ty-entry-keyword entry)
+                                                             :type (funcall function (keyword-ty-entry-type entry))))
+                       :keyword-open-p (function-ty-keyword-open-p ty) :origin (function-ty-origin ty)
+                       :output-types (mapcar function (function-ty-output-types ty))))
+    (result-ty
+     (make-result-ty :alias (ty-alias ty) :output-types (mapcar function (result-ty-output-types ty))))
+    (t ty)))
+
 ;;;
 ;;; Type Variables
 ;;;
@@ -236,11 +260,12 @@
                            (:kind kind)
                            (:source-name (or null symbol))
                            (:allow-result-p boolean)
-                           (:rigid-p boolean))
+                           (:rigid-p boolean)
+                           (:existential-p boolean))
                           tyvar)
                 make-variable))
 (declaim (inline make-variable))
-(defun make-variable (&key (kind +kstar+) source-name (allow-result-p nil) (rigid-p nil))
+(defun make-variable (&key (kind +kstar+) source-name (allow-result-p nil) (rigid-p nil) (existential-p nil))
   "Create a fresh type variable with optional KIND and source metadata.
 
 SOURCE-NAME preserves the programmer-written binder for later pretty
@@ -252,15 +277,17 @@ when KIND and SOURCE-NAME are the same."
                      :kind kind
                      :allow-result-p allow-result-p
                      :rigid-p rigid-p
+                     :existential-p existential-p
                      :source-name source-name)
     (incf *next-variable-id*)))
 
 (declaim (inline make-skolem))
-(defun make-skolem (&key (kind +kstar+) source-name (allow-result-p nil))
+(defun make-skolem (&key (kind +kstar+) source-name (allow-result-p nil) (existential-p nil))
   "Create a fresh rigid skolem type variable."
   (make-variable :kind kind
                  :source-name source-name
                  :allow-result-p allow-result-p
+                 :existential-p existential-p
                  :rigid-p t))
 
 (defun ensure-next-variable-id-at-least (minimum-id)
@@ -403,6 +430,7 @@ Throws an error if applied to a malformed type application.")
    :kind (apply-ksubstitution subs (tyvar-kind type))
    :allow-result-p (tyvar-allow-result-p type)
    :rigid-p (tyvar-rigid-p type)
+   :existential-p (tyvar-existential-p type)
    :source-name (tyvar-source-name type)))
 
 (defmethod apply-ksubstitution (subs (type tycon))
@@ -579,6 +607,28 @@ Examples:
   (declare (values ty-list))
   (remove-duplicates (apply #'append ty-lists)
                      :test #'ty=))
+
+(defun type-variable-components (links)
+  "Index each variable by the connected component of links that mention it."
+  (let ((incident (make-hash-table :test #'eql)) (components (make-hash-table :test #'eql))
+        (visited (make-hash-table :test #'eq)))
+    (dolist (link links)
+      (dolist (v link) (push link (gethash (tyvar-id v) incident))))
+    (dolist (link links)
+      (when (and link (not (gethash link visited)))
+        (let ((pending (list link)) (component nil) (ids nil))
+          (loop :while pending :for next := (pop pending)
+                :unless (gethash next visited)
+                  :do (setf (gethash next visited) t)
+                      (push next component)
+                      (dolist (v next)
+                        (let* ((id (tyvar-id v)) (neighbors (gethash id incident)))
+                          (when neighbors
+                            (remhash id incident)
+                            (push id ids)
+                            (setf pending (nconc neighbors pending))))))
+          (dolist (id ids) (setf (gethash id components) component)))))
+    components))
 
 ;;;
 ;;; Early types
@@ -978,10 +1028,20 @@ the list (T1 T2 T3 T4 ...). Otherwise, return (LIST TYPE)."
   (let ((value (gethash (tyvar-id tvar) *pprint-tyvar-dict*)))
     (or value
         (let* ((preferred-name (tyvar-source-name tvar))
+               (name (and preferred-name
+                          ;; A distinct variable with a taken source name keeps
+                          ;; that name with a suffix, e.g. :E and :E1.
+                          (loop :for suffix :from 0
+                                :for name := (if (zerop suffix)
+                                                 preferred-name
+                                                 (let ((text (format nil "~A~D" (symbol-name preferred-name) suffix))
+                                                       (package (symbol-package preferred-name)))
+                                                   (if package (intern text package) (make-symbol text))))
+                                :unless (pprint-variable-name-used-p name)
+                                  :return name)))
                (pretty-tyvar
-                 (if (and preferred-name
-                          (not (pprint-variable-name-used-p preferred-name)))
-                     (make-tycon :name preferred-name :kind (tyvar-kind tvar))
+                 (if name
+                     (make-tycon :name name :kind (tyvar-kind tvar))
                      (next-pprint-variable-as-tvar (tyvar-kind tvar)))))
           (setf (gethash (tyvar-id tvar) *pprint-tyvar-dict*)
                 pretty-tyvar)))))

@@ -73,6 +73,30 @@
                   (partial-class-method-outer-tvars method)
                   :test #'tc:ty=))
 
+(defun name-method-superclass-types (method head supers)
+  ;; A method can expose a type mentioned by a superclass but absent from
+  ;; the class head. The public method must name its determining predicate;
+  ;; otherwise its result would be quantified independently of the dictionary.
+  (let* ((public (tc:type-variables head))
+         (outer (partial-class-method-outer-tvars method))
+         (hidden (set-difference outer public :test #'tc:ty=)))
+    (unless hidden (return-from name-method-superclass-types method))
+    (let* ((qual (partial-class-method-type method))
+           (context (tc:qualified-ty-predicates qual))
+           (fields (loop :for super :in supers :collect (cons super (set-difference (tc:type-variables super) public :test #'tc:ty=))))
+           ;; A second field can connect the first field's hidden key to the class head.
+           (links (loop :for (nil . vars) :in fields :append (loop :for v :in vars :collect (cons (list v) vars))))
+           (needed (tc:generic-closure hidden links :test #'tc:ty=))
+           (extra (loop :for (super . vars) :in fields
+                        :when (and (intersection needed vars :test #'tc:ty=) (not (member super context :test #'tc:type-predicate=)))
+                          :collect super)))
+      (if extra
+          (make-partial-class-method :type (tc:qualify (append context extra) (tc:qualified-ty-type qual))
+                                     :outer-tvars (tc:union-tys outer (tc:type-variables extra))
+                                     :explicit-tvars (partial-class-method-explicit-tvars method)
+                                     :explicit-p (partial-class-method-explicit-p method))
+          method))))
+
 (defun make-unqualified-class-method-scheme (method)
   (declare (type partial-class-method method)
            (values tc:ty-scheme &optional))
@@ -280,11 +304,8 @@
                                                             #'parser:method-definition-name)
                                         (parser:toplevel-define-class-methods class))
 
-           :for unqualifed-methods
-             := (loop :for method-info :in (partial-class-method-tys partial)
-                      :for method-name :in method-names
-
-                      :collect (cons method-name (partial-class-method-type method-info)))
+           :for methods := (loop :for method :in (partial-class-method-tys partial)
+                                 :collect (name-method-superclass-types method pred (partial-class-superclasses partial)))
 
            :for superclass-dict
              := (loop :for super :in (partial-class-superclasses partial)
@@ -311,7 +332,7 @@
                   :superclasses (partial-class-superclasses partial)
                   :class-variables class-vars
                   :fundeps fundeps
-                  :unqualified-methods (loop :for method-info :in (partial-class-method-tys partial)
+                  :unqualified-methods (loop :for method-info :in methods
                                              :for method :in (parser:toplevel-define-class-methods class)
 
                                              :for method-name := (parser:identifier-src-name
@@ -328,7 +349,7 @@
                   :docstring (source:docstring class)
                   :location (source:location class))
 
-           :for method-tys := (loop :for method-info :in (partial-class-method-tys partial)
+           :for method-tys := (loop :for method-info :in methods
                                     :collect (make-qualified-class-method-scheme pred method-info))
 
            :for class-arity := (+ (length (partial-class-superclasses partial))

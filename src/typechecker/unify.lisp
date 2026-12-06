@@ -8,14 +8,18 @@
    #:coalton-impl/typechecker/predicate)
   (:export
    #:unify                              ; FUNCTION
+   #:unify-given                        ; FUNCTION
+   #:unify-pattern-result               ; FUNCTION
    #:try-unify                          ; FUNCTION
    #:match                              ; FUNCTION
    #:predicate-mgu                      ; FUNCTION
    #:predicate-match                    ; FUNCTION
    #:predicate-match-impossible-p       ; PREDICATE
+   #:match-impossible-p                 ; PREDICATE
    #:match-list                         ; FUNCTION
    #:match-list-p                       ; PREDICATE
    #:unify-list                         ; FUNCTION
+   #:unify-scoped-outputs               ; FUNCTION
    ))
 
 (in-package #:coalton-impl/typechecker/unify)
@@ -30,7 +34,51 @@
                          (apply-substitution substs type2))))
     (compose-substitution-lists new-substs substs)))
 
-(defun try-unify (subs type1 type2)
+(defun unify-given (subs result input refinable)
+  "Accumulate a proven equality, allowing only REFINABLE skolems to change."
+  (let* ((input (apply-substitution subs input))
+         (result (apply-substitution subs result))
+         (vars (loop :for var :in (type-variables (list input result))
+                     :when (and (tyvar-rigid-p var)
+                                (or (eq refinable ':all) (member var refinable :test #'ty=)))
+                       :collect var)))
+    (unless vars
+      (return-from unify-given (unify subs result input)))
+    (let* ((open (loop :for var :in vars
+                       :collect (make-substitution :from var :to (fresh-type-renamer var))))
+           (given (unify nil (apply-substitution open result) (apply-substitution open input)))
+           (close nil))
+      ;; Close the *surviving representative* of each still-abstract skolem.
+      ;; Unification may have oriented an opened variable toward a fresh
+      ;; constructor variable. Merely inverting OPEN leaves that type flexible.
+      (dolist (sub open)
+        (let ((rep (apply-substitution given (substitution-to sub))))
+          (when (and (tyvar-p rep) (not (tyvar-rigid-p rep))
+                     (not (find rep close :key #'substitution-from :test #'ty=)))
+            (push (make-substitution :from rep :to (substitution-from sub)) close))))
+      (compose-substitution-lists
+       (loop :for sub :in (compose-substitution-lists (compose-substitution-lists close given) open)
+             :for var := (substitution-from sub)
+             :unless (or (find var open :key #'substitution-to :test #'ty=)
+                         (ty= var (substitution-to sub)))
+               :collect sub)
+       subs))))
+
+(defun unify-pattern-result (subs result input refinable)
+  "A pattern may provide evidence about the indices of a known datatype,
+never about its head. Ordinary unification still checks that head."
+  (unless refinable
+    (return-from unify-pattern-result (unify subs result input)))
+  (let ((input (apply-substitution subs input))
+        (result (apply-substitution subs result)))
+    (compose-substitution-lists
+     (if (and (tapp-p input)
+              (ty= (first (flatten-type input)) (first (flatten-type result))))
+         (unify-given nil result input refinable)
+         (unify nil result input))
+     subs)))
+
+(defun try-unify (subs type1 type2 &optional refinable)
   "Try to unify TYPE1 and TYPE2 under SUBS.
 
 Returns two values:
@@ -40,7 +88,7 @@ Returns two values:
            (type ty type1 type2)
            (values substitution-list boolean))
   (handler-case
-      (values (unify subs type1 type2) t)
+      (values (unify-pattern-result subs type1 type2 refinable) t)
     (coalton-internal-type-error ()
       (values subs nil))))
 
@@ -259,16 +307,52 @@ including zero outputs (Void). Ordinary value variables cannot do so."
   (:method ((type1 ty) (type2 ty))
     (error 'unification-error :type1 type1 :type2 type2)))
 
+(defvar *defer-rigid-equation* nil
+  "During scoped FD comparison only, accept a protected leaf provisionally without binding it.")
+
+(defvar *project-output-binding* nil
+  "Project a flexible variable's binding before it can carry a protected input into another equation.")
+
+(defun unify-scoped-outputs (subs left right protected &key independent)
+  "Unify independent components normally. The second value requests a joint consistency check."
+  (let ((blocked nil))
+    (let ((*defer-rigid-equation*
+            (lambda (var other)
+              (when (or (member var protected :test #'ty=)
+                        (and (tyvar-p other) (member other protected :test #'ty=)))
+                (setf blocked t))))
+          (*project-output-binding*
+            (when independent
+              (lambda (ty)
+                (let ((shared (intersection (type-variables ty) protected :test #'ty=)))
+                  (cond
+                    ((null shared) ty)
+                    (t (setf blocked t)
+                       ;; The constructor and repeated positions are known, but
+                       ;; a later application may not assign a caller variable.
+                       (unless (tyvar-p ty)
+                         (apply-substitution (loop :for v :in shared
+                                                   :collect (make-substitution :from v :to (fresh-type-renamer v)))
+                                             ty)))))))))
+      (values (unify-list subs left right) blocked))))
+
+(defun output-binding (var ty)
+  (let ((ty (if *project-output-binding* (funcall *project-output-binding* ty) ty)))
+    (when ty (list (make-substitution :from var :to ty)))))
+
+(defun rigid-binding-conflict (var other)
+  (unless (and *defer-rigid-equation* (funcall *defer-rigid-equation* var other))
+    (error 'unification-error :type1 var :type2 other)))
+
 (defun bind-variable (tyvar type)
   (cond
     ((and (tyvar-p type)
           (ty= type tyvar))
      nil)
     ((tyvar-rigid-p tyvar)
-     (if (and (tyvar-p type)
-              (not (tyvar-rigid-p type)))
+     (if (and (tyvar-p type) (not (tyvar-rigid-p type)))
          (bind-variable type tyvar)
-         (error 'unification-error :type1 tyvar :type2 type)))
+         (rigid-binding-conflict tyvar type)))
     ((typep type 'forall-ty)
      (error 'unification-error :type1 tyvar :type2 type))
     ((and (typep type 'result-ty)
@@ -283,14 +367,14 @@ including zero outputs (Void). Ordinary value variables cannot do so."
      (when (and (tyvar-rigid-p type)
                 (tyvar-allow-result-p type)
                 (not (tyvar-allow-result-p tyvar)))
-       (error 'unification-error :type1 tyvar :type2 type))
+       (return-from bind-variable (rigid-binding-conflict tyvar type)))
      ;; Preserve the stricter representative when only one side may
      ;; unify with result packs, so ordinary value variables never
      ;; widen into result-pack variables through indirection.
      ;; Rigid variables must always remain the target, never the source.
      (cond
        ((tyvar-rigid-p type)
-        (list (make-substitution :from tyvar :to type)))
+        (output-binding tyvar type))
        ((and (not (tyvar-allow-result-p tyvar))
              (tyvar-allow-result-p type))
         (list (make-substitution :from type :to tyvar)))
@@ -306,7 +390,7 @@ including zero outputs (Void). Ordinary value variables cannot do so."
      (error 'kind-mismatch-error
             :type tyvar
             :kind (kind-of type)))
-    (t (list (make-substitution :from tyvar :to type)))))
+    (t (output-binding tyvar type))))
 
 (defgeneric match (type1 type2)
   (:documentation "Returns a SUBSTITUTION-LIST which unifies TYPE1 to TYPE2
