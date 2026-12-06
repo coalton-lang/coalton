@@ -60,7 +60,7 @@ GRAPH is a list of vertices and their dependencies in the format:
    (vertex-name-2 dependency-a dependency-b ...)
    ...)
 
-Where all vertex names and dependencies are symbols.
+Vertex names are distinct EQL keys; every dependency must name a vertex.
 
 Returns a list of SCCs, where each SCC is a list of mutually dependent vertices.
 The SCCs are returned in reverse topological order, meaning that if SCC-A depends

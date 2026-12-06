@@ -15,6 +15,7 @@
 
 (defstruct (traverse-block
             (:conc-name traverse-))
+  (include-reflected-operands-p nil :type boolean :read-only t)
   (variable           #'identity :type function :read-only t)
   (accessor           #'identity :type function :read-only t)
   (literal            #'identity :type function :read-only t)
@@ -28,6 +29,7 @@
   (let                #'identity :type function :read-only t)
   (dynamic-let        #'identity :type function :read-only t)
   (lisp               #'identity :type function :read-only t)
+  (type-of            #'identity :type function :read-only t)
   (match-branch       #'identity :type function :read-only t)
   (match              #'identity :type function :read-only t)
   (catch-branch       #'identity :type function :read-only t)
@@ -149,12 +151,28 @@ Leaves need no constructor; wrapper records need no callback."
                   :options node-lisp-options :var-names node-lisp-var-names :body node-lisp-body)
   :vars node-lisp-vars)
 
+;; Static pattern passes inspect TYPE-OF's operand. Passes over runtime
+;; references and effects see only the reflected constant.
+(defmethod visit ((node node-type-of) block)
+  (when (traverse-include-reflected-operands-p block)
+    (visit (node-type-of-expr node) block))
+  (funcall (traverse-type-of block) node)
+  (values))
+
+(defmethod traverse ((node node-type-of) block)
+  (funcall (traverse-type-of block)
+           (if (traverse-include-reflected-operands-p block)
+               (make-node-type-of :type (node-type node) :location (source:location node)
+                                  :expr (traverse (node-type-of-expr node) block)
+                                  :scheme (node-type-of-scheme node))
+               node)))
+
 (define-traversal (node-match-branch traverse-match-branch node-match-branch)
-  (make-node-match-branch :pattern node-match-branch-pattern :location source:location)
+  (make-node-match-branch :id node-match-branch-id :pattern node-match-branch-pattern :location source:location)
   :body node-match-branch-body)
 
 (define-traversal (node-match traverse-match)
-  (make-node-match :type node-type :location source:location)
+  (make-node-match :type node-type :location source:location :binding-p node-match-binding-p)
   :expr node-match-expr
   :branches node-match-branches)
 

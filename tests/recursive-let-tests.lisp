@@ -210,9 +210,251 @@
               (next (- i 1) (+ x y) y))))")
     (is (= 5.0d0 (codegen-test-eval "(nested 4)")))
     (is (equal '(2 2) (rec-test-local-function-arities "NESTED")))
-    ;; An init dependency still takes the ordinary recursive-let path.
+    ;; X is a forward reference to the same initial Y, not a new instantiation.
     (is (= 12 (codegen-test-eval "(dependent 3 (the Integer 3))")))
     (is (= 2.0d0 (codegen-test-eval "(dependent 3 0.5d0)")))))
+
+(deftest rec-initializers-share-types-without-losing-explicit-generality ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define (declared _)
+        (rec go ((a (f True)) (declare f (forall (:a) (:a -> :a))) (f (fn (v) v)) (b (f Unit)))
+          (Tuple a b)))")
+    (is (codegen-test-eval "(fst (declared Unit))"))
+    (signals tc:tc-error
+      (codegen-test-inspect "(define (undeclared _)
+                               (rec go ((a (f True)) (f (fn (v) v)) (b (f Unit))) (Tuple a b)))"))))
+
+(deftest rec-reflects-the-type-of-a-forward-reference ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-struct Row (flag Boolean))
+      (define-class (ReadAt :k :v (:k -> :v)) (fetch-at (:k -> :v)))
+      (define-instance (ReadAt Unit Row) (define (fetch-at _) (Row True)))
+      (define (forward) (rec go ((s (type-of y)) (y True)) s))
+      (define (chain) (rec go ((s (type-of xs)) (xs (Cons y Nil)) (y True)) s))
+      (define (from-field) (rec go ((s (type-of v)) (v (.flag (fetch-at Unit)))) s))
+      (define (from-cycle)
+        (rec go ((s (type-of f)) (f (fn (b) (if b (g False) True))) (g (fn (b) (if b (f False) False)))) s))")
+    (dolist (case '(("forward" "Boolean") ("chain" "(List Boolean)") ("from-field" "Boolean") ("from-cycle" "(Boolean -> Boolean)")))
+      (let ((want (tc:parse-ty-scheme (parse-form (second case) #'parser:parse-qualified-type) entry:*global-environment*))
+            (got (codegen-test-eval (format nil "(~A)" (first case)))))
+        (is (tc:ty-scheme= want got) "~A reflected ~A instead of ~A" (first case) got want)))))
+
+(deftest recursive-type-observers-share-monotypes-not-arm-evidence ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-type (Tag :a) (declare Exact (Tag Boolean)) (declare AnyTag (Tag :a)))
+      (declare observe-arm (Tag :a * :a -> coalton/types:TypeScheme))
+      (define (observe-arm tag x)
+        (rec go ((f (fn (_) (match tag ((Exact) (type-of (g Unit))) ((AnyTag) (type-of (g Unit))))))
+                 (g (fn (_) (f Unit) x))) (f Unit)))
+      (define-struct (Box :a) (item :a))
+      (define (observe-field x)
+        (rec go ((f (fn (_) (type-of (the Boolean (.item (.item (g Unit)))))))
+                 (g (fn (_) (f Unit) (Box (Box x))))) (f Unit)))")
+    (dolist (case '(("(observe-arm Exact True)" "Boolean") ("(observe-arm AnyTag \"x\")" ":a")
+                    ("(observe-field True)" "Boolean")))
+      (let ((want (tc:parse-ty-scheme (parse-form (second case) #'parser:parse-qualified-type) entry:*global-environment*)))
+        (is (tc:ty-scheme= want (codegen-test-eval (first case))))))
+    (signals tc:tc-error (codegen-test-inspect "(define (bad) (observe-field \"not a Boolean\"))"))))
+
+(deftest a-rec-body-can-determine-a-field-read-in-an-initializer ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-struct Row (value Integer))
+      (define-class (ReadAt :tag :k :v (:k -> :v)) (fetch-at (:tag * :k -> :v)) (expect-at (:tag * :k * :v -> Unit)))
+      (define (read-row t) (rec go ((x (.value (fetch-at t [Unit])))) (expect-at t (coalton/seq:singleton Unit) (Row 1)) x))
+      (define (reflect-row t)
+        (rec go ((s (type-of x)) (x (.value (fetch-at t Unit)))) (expect-at t Unit (Row 2)) s))
+      (define (read-callback t) (rec go ((f (fn (_) (.value (fetch-at t Unit))))) (expect-at t Unit (Row 2)) (f Unit)))")
+    (codegen-test-compile
+     "(define-instance (ReadAt Unit (coalton/seq:Seq Unit) Row) (define (fetch-at _ _) (Row 7)) (define (expect-at _ _ _) Unit))
+      (define-instance (ReadAt Unit Unit Row) (define (fetch-at _ _) (Row 9)) (define (expect-at _ _ _) Unit))")
+    (is (= 7 (codegen-test-eval "(read-row Unit)")))
+    (is (tc:ty-scheme= (tc:to-scheme tc:*integer-type*) (codegen-test-eval "(reflect-row Unit)")))
+    (is (= 9 (codegen-test-eval "(noinline (read-callback Unit))")))))
+
+(deftest a-nested-rec-can-discover-an-outer-type-dependency ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define (late-link)
+        (rec outer ((a None)
+                    (s (rec middle ((b None)
+                                    (t0 (rec inner ((c None) (t1 (type-of c))) (let _ = (if True b c)) t1)))
+                         (let _ = (if True a b)) t0)))
+          (let _ = (the (Optional Boolean) a))
+          s))
+      (define (nested-functions)
+        (rec outer ((s (fn (_) (rec inner ((q (fn (_) (type-of (h Unit))))
+                                           (h (fn (_) (if False (progn (q Unit) (g Unit)) (g Unit)))))
+                                 (q Unit))))
+                    (g (fn (_) (if False (progn (s Unit) True) True))))
+          (s Unit)))")
+    (is (tc:ty-scheme= (tc:to-scheme (tc:apply-type-argument tc:*optional-type* tc:*boolean-type*))
+                       (codegen-test-eval "(late-link)")))
+    (is (tc:ty-scheme= (tc:to-scheme tc:*boolean-type*) (codegen-test-eval "(nested-functions)")))))
+
+(deftest rec-reflects-fields-in-their-own-pattern-and-rank-scopes ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-struct OnlyBox (only-val Integer))
+      (define-type (OnlyTag :a) (declare IsOnlyBox (OnlyTag OnlyBox)) (declare AnyBox (OnlyTag :a)))
+      (declare tag-field (OnlyTag :a * :a -> coalton/types:TypeScheme))
+      (define (tag-field tag x)
+        (rec go ((f (fn (_) (match tag ((IsOnlyBox) (type-of (.only-val (g Unit)))) ((AnyBox) (type-of (g Unit))))))
+                 (g (fn (_) (f Unit) x))) (f Unit)))
+      (define-struct (Box :a) (item :a))
+      (define-type (Tag :a) (declare IsBool (Tag Boolean)) (declare AnyTag (Tag :a)))
+      (declare link-tag (Tag :a * :a -> Unit)) (define (link-tag _ _) Unit)
+      (define (rec-linked tag x)
+        (link-tag tag x)
+        (Tuple (rec go ((f (fn (_) (match tag ((IsBool) (type-of (not (.item (g Unit))))) ((AnyTag) (type-of (g Unit))))))
+                        (g (fn (_) (f Unit) (Box x)))) (f Unit)) x))
+      (define (inside-operand tag x)
+        (link-tag tag x)
+        (rec go ((f (fn (_) (type-of (match tag ((IsBool) (not (.item (g Unit)))) ((AnyTag) False)))))
+                 (g (fn (_) (f Unit) (Box x)))) (f Unit)))
+      (declare same-arg (:a * :a -> :a)) (define (same-arg x _) x)")
+    (is (tc:ty-scheme= (tc:to-scheme tc:*integer-type*) (codegen-test-eval "(tag-field IsOnlyBox (OnlyBox 7))")))
+    (is (tc:ty-scheme= (tc:to-scheme tc:*boolean-type*) (codegen-test-eval "(fst (rec-linked IsBool True))")))
+    (is (equal "word" (codegen-test-eval "(snd (rec-linked AnyTag \"word\"))")))
+    (is (tc:ty-scheme= (tc:to-scheme tc:*boolean-type*) (codegen-test-eval "(inside-operand AnyTag \"word\")")))
+    (signals tc:tc-error
+      (codegen-test-inspect
+       "(define (bad x)
+          (rec go ((f (fn (_) (let ((declare use (forall (:r) (:r -> coalton/types:TypeScheme)))
+                                    (use (fn (w) (type-of (same-arg w (.item (g Unit))))))) (use Unit))))
+                   (g (fn (_) (f Unit) (Box x)))) (f Unit)))"))))
+
+(deftest rec-reflects-the-completed-keyword-row ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define (both a &key (x False) (y \"\")) (and a (or x (== y \"\"))))
+      (define (observe-keys f)
+        (let _ = (the Boolean (f True :x True)))
+        (rec go ((g f) (s (type-of g))) (let _ = (the Boolean (g True :y \"\"))) (Tuple s (type-of g))))")
+    (let* ((early (codegen-test-eval "(fst (observe-keys both))"))
+           (late (codegen-test-eval "(snd (observe-keys both))"))
+           (row (tc:qualified-ty-type (tc:ty-scheme-type early)))
+           (keys (tc:function-ty-keyword-input-types row)))
+      (is (tc:ty-scheme= early late))
+      (is (tc:function-ty-keyword-open-p row))
+      (is (equal '(:x :y) (mapcar #'tc:keyword-ty-entry-keyword keys)))
+      (is (every #'tc:ty= (list tc:*boolean-type* tc:*string-type*) (mapcar #'tc:keyword-ty-entry-type keys))))))
+
+(deftest a-reflected-rec-initializer-can-share-its-field-receiver ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-struct Row (flag Boolean))
+      (define (probe)
+        (type-of (fn () (rec go ((a None) (f (fn (b) (map .flag (if True b a)))))
+                          (f (the (Optional Row) a))))))")
+    (let ((expected (tc:parse-ty-scheme (parse-form "(Void -> Optional Boolean)" #'parser:parse-qualified-type) entry:*global-environment*)))
+      (is (tc:ty-scheme= expected (codegen-test-eval "(probe)"))))
+    (signals tc:tc-error
+      (codegen-test-inspect "(define (private-field) (type-of (rec go ((f (fn (b) (.flag b)))) (f (Row True)))))"))))
+
+(deftest deferred-selectors-preserve-established-field-types ()
+  (with-codegen-test-environment
+    (codegen-test-compile "(define-struct Poly (fun (forall (:a) (:a -> :a))))
+                           (define-struct Row (flag Boolean))")
+    ;; Check idempotence directly so a fresh-renaming regression fails instead
+    ;; of hanging the test runner in the recursive fixed point.
+    (let* ((a (tc:make-variable)) (fn (tc:make-function-type a a))
+           (poly (tc:type-entry-type (tc:lookup-type entry:*global-environment* (intern "POLY"))))
+           (field (tc:make-accessor :from poly :to fn :field "FUN"
+                                    :location (source:make-location (source:make-source-string ".fun") '(0 . 4)))))
+      (multiple-value-bind (remaining subs) (tc:solve-accessors (list field) entry:*global-environment*)
+        (is (null remaining))
+        (let ((stable (tc:ty= fn (tc:apply-substitution subs fn))))
+          (is stable)
+          (when stable
+            (codegen-test-compile "(define (observe-poly x row)
+                        (rec go ((p row) (y x) (s (type-of (if True y (.fun p))))) (let _ = (the Poly p)) s))")
+            (let ((want (tc:quantify (list a) (tc:qualify nil fn))))
+              (is (tc:ty-scheme= want (codegen-test-eval "(observe-poly (fn (x) x) (Poly (fn (x) x)))"))))))))
+    (signals tc:tc-error
+      (codegen-test-inspect "(define (bad x row)
+         (rec go ((p row) (s (type-of (if True x (.flag p)))))
+           (let _ = (the Row p)) (let _ = (the String x)) s))"))))
+
+(deftest implicit-helpers-cannot-generalize-a-deferred-field ()
+  (with-codegen-test-environment
+    (codegen-test-compile "(define-struct (Box :a) (item :a))
+                           (declare same-arg (:a * :a -> :a)) (define (same-arg a _) a)")
+    (signals tc:tc-error
+      (codegen-test-inspect "(define (bad)
+        (rec go ((f (fn (_) (let ((use (fn (w) (type-of (same-arg w (.item (g Unit)))))))
+                              (Tuple (use True) (use 42)))))
+                 (g (fn (_) (f Unit) (Box \"text\")))) (f Unit)))"))
+    (codegen-test-compile "(define (good x)
+        (rec go ((f (fn (_) (let ((use (fn (w y) (Tuple (type-of (same-arg w (.item (g Unit)))) y))))
+                              (Tuple (use x True) (use x Unit)))))
+                 (g (fn (_) (f Unit) (Box x)))) (f Unit)))")
+    (is (codegen-test-eval "(snd (fst (good \"word\")))"))
+    (is (equal (codegen-test-eval "Unit") (codegen-test-eval "(snd (snd (good \"word\")))")))))
+
+(deftest deferred-selectors-cannot-expose-inner-pattern-witnesses ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-struct (Box :a) (item :a))
+      (define-type Packed (declare Pack (:e -> Packed)))
+      (define-exception Notice (Notified Packed)) (define-resumption (Retry Packed))
+      (define-type (Same :a :b) (declare Refl (Same :a :a)) (declare Nope (Same :a :b)))
+      (declare mk-nope (:a * :b -> Same :a :b)) (define (mk-nope _ _) Nope)")
+    (dolist (outer '("(match ex ((Pack e) ~A))" "(catch Nil ((Notified (Pack e)) ~A))" "(resumable Nil ((Retry (Pack e)) ~A))"))
+      (let ((body (format nil outer "(match (mk-nope (Cons e Nil) a) ((Refl) (.item (g Unit))) ((Nope) Nil))")))
+        (handler-case
+            (progn (codegen-test-inspect (format nil "(define (bad ex a) (let _ = (the Packed ex))
+                    (rec go ((f (fn (_) (type-of ~A))) (g (fn (_) (f Unit) (Box a)))) (f Unit)))" body))
+                   (is nil "An existential opened inside the operand escaped via a delayed field"))
+          (tc:tc-error (err) (is (string= "Untouchable existential type escapes GADT pattern scope" (source:message err)))))))))
+
+(deftest a-rec-observation-chooses-its-gadt-result-after-field-improvement ()
+  (with-codegen-test-environment
+    (codegen-test-compile "(define-struct (Box :a) (item :a))
+      (define-type (Tag :a) (declare IsBool (Tag Boolean)) (declare AnyTag (Tag :a)))
+      (declare link-tag (Tag :a * :a -> Unit)) (define (link-tag _ _) Unit)")
+    (flet ((program (name field)
+             (format nil "(define (~A tag x w) (link-tag tag x)
+                  (rec go ((f (fn (_) (type-of (match tag ((IsBool) True) ((AnyTag) (.item (g Unit)))))))
+                           (g (fn (_) (f Unit) (Box ~A)))) (f Unit)))" name field)))
+      (codegen-test-compile (program "observe" "x"))
+      (let ((a (tc:make-variable)))
+        (is (tc:ty-scheme= (tc:quantify (list a) (tc:qualify nil a)) (codegen-test-eval "(observe AnyTag \"text\" Unit)"))))
+      (signals tc:tc-error
+        (codegen-test-inspect (concatenate 'string "(declare bad (Tag :i * :i * :w -> coalton/types:TypeScheme))"
+                                           (program "bad" "w")))))
+    ;; Boolean and String are local spellings; the index is the only
+    ;; shared spelling for the result of the two reads.
+    (codegen-test-compile "(define-type (Other :i) (declare IsStr (Other String)) (declare OtherTag (Other :i)))
+      (declare link-other (Other :i * :i -> Unit)) (define (link-other _ _) Unit)
+      (define (joint tag alt x w) (link-tag tag x) (link-other alt x)
+        (rec go ((f (fn (_) (type-of (match tag ((IsBool) True) ((AnyTag) (.item (g Unit)))))))
+                 (h (fn (_) (type-of (match alt ((IsStr) \"value\") ((OtherTag) (.item (g Unit)))))))
+                 (g (fn (_) (f Unit) (h Unit) (Box w)))) (Tuple (f Unit) (h Unit))))")
+    (let ((want (tc:parse-ty-scheme (parse-form "(Tag :i * Other :i * :i * :i -> Tuple coalton/types:TypeScheme coalton/types:TypeScheme)"
+                                                #'parser:parse-qualified-type) entry:*global-environment*)))
+      (is (tc:ty-scheme= want (tc:lookup-value-type entry:*global-environment* (intern "JOINT")))))))
+
+(deftest private-superclass-types-stay-with-their-local-declaration ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-struct (Box :a) (item :a))
+      (define-class (Keyed :k :v (:k -> :v)) (stored (:k -> :v)))
+      (define-class (Keyed :k :v => HasStored :k))
+      (define-instance (Keyed Boolean Char) (define (stored _) #\\a))
+      (define-instance (HasStored Boolean))
+      (declare same-arg (:a * :a -> :a)) (define (same-arg a _) a)")
+    (handler-case
+        (progn (codegen-test-inspect "(define (bad x)
+                 (rec go ((f (fn (_) (let ((declare use (HasStored :k => :k -> coalton/types:TypeScheme))
+                                           (use (fn (k) (let v = (stored k)) (type-of (same-arg v (.item (g Unit)))))))
+                                      (use True))))
+                          (g (fn (_) (f Unit) (Box x)))) (f Unit)))")
+               (is nil "A private dictionary field became the type of an outer argument"))
+      (tc:tc-error (err) (is (string= "Type variable escape" (source:message err)))))))
 
 (deftest rec-reduction-preserves-method-and-argument-effects ()
   (with-codegen-test-environment

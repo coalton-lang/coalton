@@ -16,6 +16,15 @@
    #:ty-predicate-superclass-evidence   ; ACCESSOR
    #:ty-predicate-p                     ; FUNCTION
    #:ty-predicate-list                  ; TYPE
+   #:predicate-context                  ; FUNCTION
+   #:predicate-supplier-guards          ; FUNCTION
+   #:inherit-predicate-context          ; FUNCTION
+   #:pattern-given                      ; STRUCT
+   #:make-pattern-given                 ; CONSTRUCTOR
+   #:pattern-given-p                    ; FUNCTION
+   #:make-nested-given                  ; CONSTRUCTOR
+   #:nested-given-p                     ; FUNCTION
+   #:given-constructor                  ; FUNCTION
    #:qualified-ty                       ; STRUCT
    #:make-qualified-ty                  ; CONSTRUCTOR
    #:qualified-ty-predicates            ; ACCESSOR
@@ -53,6 +62,32 @@
   ;; Instantiated fields of a dictionary in scope, not part of the predicate's type.
   (superclass-evidence nil         :type list                      :read-only t)
   (location nil                    :type (or source:location null) :read-only t))
+
+(defstruct (pattern-given (:include ty-predicate))
+  "A supplied dictionary in the local types of a successful pattern edge.")
+
+(defstruct (nested-given (:include ty-predicate))
+  "A dictionary introduced by a declaration inside an existing dictionary scope.")
+
+(defun given-constructor (pred)
+  (typecase pred
+    (pattern-given #'make-pattern-given)
+    (nested-given #'make-nested-given)
+    (t #'make-ty-predicate)))
+
+(defgeneric predicate-context (pred)
+  (:documentation "Transient inference context of a wanted occurrence, or NIL for an ordinary predicate.")
+  (:method ((pred ty-predicate)) nil))
+
+(defgeneric predicate-supplier-guards (pred &optional caller-subs)
+  (:documentation "Saved dictionary heads that can preclude static improvement, never evidence.
+When CALLER-SUBS is supplied, also return caller-owned variables of this occurrence and its guards.
+PRED is already substituted.")
+  (:method ((pred ty-predicate) &optional caller-subs) (declare (ignore caller-subs)) nil))
+
+(defgeneric inherit-predicate-context (from to)
+  (:documentation "Retain the inference context of FROM when rebuilding or reducing it to TO.")
+  (:method ((from ty-predicate) (to ty-predicate)) to))
 
 (defmethod make-load-form ((self ty-predicate) &optional env)
   (make-load-form-saving-slots self :environment env))
@@ -233,7 +268,7 @@
   (rebuild-if-changed (subst-list type)
       ((types (ty-predicate-types type))
        (evidence (ty-predicate-superclass-evidence type)))
-    (make-ty-predicate
+    (funcall (given-constructor type)
      :class (ty-predicate-class type)
      :types types
      :superclass-evidence evidence

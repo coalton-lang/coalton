@@ -128,10 +128,9 @@
                              ty-name
                              (accessor-field accessor))))
 
-        ;; the order of unification matters here
-        (let ((field-type (tc:apply-substitution fresh-subs
-                                                 (tc:struct-field-type field))))
-          (when (typep field-type 'tc:forall-ty)
+        (let* ((field-type (tc:apply-substitution fresh-subs (tc:struct-field-type field)))
+               (polymorphic (tc:forall-ty-p field-type)))
+          (when polymorphic
             (when (tc:forall-ty-predicates field-type)
               (tc-error "Invalid accessor"
                         (tc-note accessor
@@ -142,16 +141,21 @@
                   (tc:qualified-ty-type
                    (tc:instantiate-forall-ty field-type :rigid-p nil))))
           (handler-case
-              (setf subs (tc:unify subs (accessor-to accessor) field-type))
+              ;; A fresh forall instantiation must match toward the use. When
+              ;; rechecking the same field, keep the use's established names.
+              (setf subs (if polymorphic
+                             (tc:unify subs field-type (accessor-to accessor))
+                             (tc:unify subs (accessor-to accessor) field-type)))
             (tc:coalton-internal-type-error ()
-              (tc-error "Accessor type mismatch"
-                        (tc-note accessor
-                                 "field '~A' has type '~A', but expected '~A'"
-                                 (accessor-field accessor)
-                                 (type-object-string
-                                  (tc:apply-substitution subs field-type)
-                                  env)
-                                 (type-object-string (accessor-to accessor) env))))))
+              (tc:with-shared-type-names ()
+                (tc-error "Accessor type mismatch"
+                          (tc-note accessor
+                                   "field '~A' has type '~A', but expected '~A'"
+                                   (accessor-field accessor)
+                                   (type-object-string
+                                    (tc:apply-substitution subs field-type)
+                                    env)
+                                   (type-object-string (accessor-to accessor) env)))))))
 
         (values t subs)))))
 
@@ -168,3 +172,6 @@
 (defmethod tc:type-variables ((accessor accessor))
   (append (tc:type-variables (accessor-from accessor))
           (tc:type-variables (accessor-to accessor))))
+
+(defmethod tc:open-function-origins ((accessor accessor))
+  (tc:open-function-origins (list (accessor-from accessor) (accessor-to accessor))))

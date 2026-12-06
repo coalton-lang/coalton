@@ -39,24 +39,14 @@
   (let ((settings:*coalton-print-unicode* nil))
     (type-string:type-to-string object env)))
 
-(defun instance-scoped-method-substitutions (outer-method-types instance-scoped-tvars)
-  (declare (type list outer-method-types)
-           (type tc:tyvar-list instance-scoped-tvars)
-           (values tc:substitution-list &optional))
-  (let ((scoped-tvar-table (make-hash-table :test #'eq)))
-    (loop :for scoped-tvar :in instance-scoped-tvars
-          :for source-name := (tc:tyvar-source-name scoped-tvar)
-          :when source-name
-            :do (setf (gethash source-name scoped-tvar-table) scoped-tvar))
-    (loop :for method-tvar :in (tc:type-variables outer-method-types)
-          :for source-name := (tc:tyvar-source-name method-tvar)
-          :for scoped-tvar := (and source-name
-                                   (gethash source-name scoped-tvar-table))
-          :when (and scoped-tvar
-                     (not (tc:ty= method-tvar scoped-tvar)))
-            :collect (tc:make-substitution
-                      :from method-tvar
-                      :to scoped-tvar))))
+(defun method-field-substitutions (hidden determined solved)
+  (loop :for v :in hidden
+        :for ty := (when (member v determined :test #'tc:ty=) (tc:apply-substitution solved v))
+        :collect (tc:make-substitution
+                  :from v :to (if (and ty (not (tc:ty= v ty))) ty
+                                  ;; Not an instance source binder. The caller supplies
+                                  ;; a view naming this type at each method application.
+                                  (tc:make-variable :kind (tc:kind-of v) :allow-result-p (tc:tyvar-allow-result-p v))))))
 
 (defun check-instance-predicate-not-narrowed (method pred context subs env)
   "Reject instance methods that narrow the instance predicate.
@@ -78,12 +68,13 @@ must not collapse distinct variables or specialize one to a concrete type.
          (after (tc:predicates-to-scheme (cons narrowed-pred narrowed-context)
                                          sentinel)))
     (unless (tc:ty-scheme= before after)
-      (tc-error "Instance method type is too specific"
-                (tc-location
-                 (source:location (instance-method-definition-name method))
-                 "The method definition narrows instance ~A to ~A."
-                 (type-object-string pred env)
-                 (type-object-string narrowed-pred env))))))
+      (tc:with-shared-type-names ()
+        (tc-error "Instance method type is too specific"
+                  (tc-location
+                   (source:location (instance-method-definition-name method))
+                   "The method definition narrows instance ~A to ~A."
+                   (type-object-string pred env)
+                   (type-object-string narrowed-pred env)))))))
 
 (defun toplevel-define-instance (instances env)
   (declare (type parser:toplevel-define-instance-list instances)
@@ -253,11 +244,12 @@ must not collapse distinct variables or specialize one to a concrete type.
             ;;   (define-instance (C :a :b => C :a (List :b)))
             ;; Here, the instance requires C :a :b whenever it provides
             ;; C :a (List :b), but :a cannot determine both :b and (List :b).
-            (tc-error "Instance fundep conflict"
-                      (tc-location (parser:toplevel-define-instance-head-location instance)
-                                   "instance requires ~A, which conflicts with ~A under functional dependencies"
-                                   (type-object-string (tc:context-fundep-conflict-second-pred e) env)
-                                   (type-object-string (tc:context-fundep-conflict-first-pred e) env)))))
+            (tc:with-shared-type-names ()
+              (tc-error "Instance fundep conflict"
+                        (tc-location (parser:toplevel-define-instance-head-location instance)
+                                     "instance requires ~A, which conflicts with ~A under functional dependencies"
+                                     (type-object-string (tc:context-fundep-conflict-second-pred e) env)
+                                     (type-object-string (tc:context-fundep-conflict-first-pred e) env))))))
 
         (handler-case
             (setf env (tc:add-instance env class-name instance-entry))
@@ -292,15 +284,34 @@ must not collapse distinct variables or specialize one to a concrete type.
 
          (required-superclasses (tc:apply-substitution head-subs (tc:ty-class-superclasses class)))
 
-         (given-expansions (when required-superclasses (tc:given-superclass-expansions env context)))
+         (given-expansions
+           (when required-superclasses
+             (let* ((before-fields tc:*next-variable-id*)
+                    (tc:*given-superclass-expansions* (tc:given-superclass-expansions env context)))
+               ;; Align the supplied fields before solving requirements. A
+               ;; freshly opened witness may take a parameter's name, not vice versa.
+               (when tc:*given-superclass-expansions*
+                 (with-fundep-errors (head-location env)
+                   (tc:apply-substitution
+                    (tc:scoped-fundep-substitutions env context nil nil before-fields :facts-only ':given)
+                    tc:*given-superclass-expansions*))))))
 
+         (given-vars (tc:type-variables (list pred context (mapcar #'cdr given-expansions))))
          (instance-subs
-           (with-fundep-errors (head-location env)
-             ;; Put the instance's context last to preserve its variables when unifying dependents.
-             (nth-value 1 (tc:solve-fundeps env (append required-superclasses context) head-subs
-                                           :given-expansions given-expansions))))
+           (if required-superclasses
+               (with-fundep-errors (head-location env)
+                 (let* ((solved (nth-value 1 (tc:solve-fundeps env (append required-superclasses context) head-subs
+                                                               :given-expansions given-expansions)))
+                        (names (tc:representative-renamings given-vars solved)))
+                   ;; A required superclass can also introduce a fresh name.
+                   ;; Restore pure renamings, not a more general value arity.
+                   (tc:compose-substitution-lists
+                    (remove-if-not (lambda (s)
+                                     (tc:match-list-p (list (tc:substitution-to s)) (list (tc:substitution-from s))))
+                                   names)
+                    solved)))
+               head-subs))
 
-         (superclasses (tc:apply-substitution instance-subs (tc:ty-class-superclasses class)))
          (tc:*given-superclass-expansions*
            (loop :for (given . supers) :in given-expansions
                  :for solved := (tc:apply-substitution instance-subs given)
@@ -309,6 +320,11 @@ must not collapse distinct variables or specialize one to a concrete type.
                  :collect (cons given fields)
                  :unless (tc:type-predicate= given solved)
                    :collect (cons solved fields)))
+         (superclasses
+           (loop :for p :in (tc:ty-class-superclasses class)
+                 :for named := (tc:apply-substitution head-subs p)
+                 :for solved := (tc:apply-substitution instance-subs p)
+                 :collect (if (or (tc:type-predicate= named solved) (tc:super-entail env context named)) named solved)))
 
          ;; HACK: store this as a hash table in the environment
          ;; HACK: these should *not* be stored as schemes
@@ -325,14 +341,13 @@ must not collapse distinct variables or specialize one to a concrete type.
     (when required-superclasses
       ;; A given's hidden types are fixed by its dictionary too. Do not choose
       ;; one to fit a wanted superclass just because it is absent from the head.
-      (let* ((vars (tc:type-variables (list pred context (mapcar #'cdr given-expansions))))
-             (improved (tc:apply-substitution instance-subs vars)))
-        (unless (or (tc:match-list-p vars improved)
+      (let ((improved (tc:apply-substitution instance-subs given-vars)))
+        (unless (or (tc:match-list-p given-vars improved)
                     (and context
                          (with-fundep-errors (head-location env)
                            (let ((given-subs (nth-value 1 (tc:solve-fundeps env context nil
                                                                            :given-expansions given-expansions))))
-                             (tc:match-list-p (tc:apply-substitution given-subs vars) improved)))))
+                             (tc:match-list-p (tc:apply-substitution given-subs given-vars) improved)))))
           (tc-error "Instance missing context"
                     (tc-location head-location
                                  "cannot satisfy ~{~A~^, ~} without specializing the instance's type variables"
@@ -359,11 +374,12 @@ must not collapse distinct variables or specialize one to a concrete type.
                           :do (unless (tc:entail env context pred
                                                  :initial-stack super-stack
                                                  :check-superclasses-p t)
-                                (tc-error "Instance missing context"
-                                          (tc-location head-location
-                                                       "No instance for ~A arising from constraints of superclasses ~A"
-                                                       (type-object-string pred env)
-                                                       (type-object-string superclass env)))))
+                                (tc:with-shared-type-names ()
+                                  (tc-error "Instance missing context"
+                                            (tc-location head-location
+                                                         "No instance for ~A arising from constraints of superclasses ~A"
+                                                         (type-object-string pred env)
+                                                         (type-object-string superclass env))))))
                     ;; Also reject when additional-context is empty because an
                     ;; indirect superclass cycle made a neighbor look nullary.
                     (tc-error "Instance missing context"
@@ -400,10 +416,15 @@ must not collapse distinct variables or specialize one to a concrete type.
             :do (tc-error "Missing method"
                           (tc-note unparsed-instance "The method ~S is not defined" name)))
 
-    (let* ((evidence (append context (a:mappend #'cdr tc:*given-superclass-expansions*)))
-           (methods (loop :with table := (make-hash-table :test #'eq)
+    ;; Only a field actually determined by the class head may use the type
+    ;; chosen by superclass construction in the public method signature.
+    (let* ((evidence (append context (a:mappend #'cdr given-expansions)))
+           (methods (loop :with tc:*given-superclass-expansions* := given-expansions
+                          :with table := (make-hash-table :test #'eq)
                           :with instance-scoped-tvars := (tc:type-variables (cons pred context))
                           :with fixed-tvars := (tc:type-variables (cons pred evidence))
+                          :with class-vars := (tc:type-variables (tc:ty-class-predicate class))
+                          :with determined := nil
 
                           :for method :in (parser:toplevel-define-instance-methods unparsed-instance)
                           :for name := (parser:node-variable-name (parser:instance-method-definition-name method))
@@ -411,49 +432,31 @@ must not collapse distinct variables or specialize one to a concrete type.
                           :for class-method := (gethash name method-table)
                           :for class-method-scheme := (tc:ty-class-method-type class-method)
                           :for class-method-outer-tvars := (tc:ty-class-method-outer-tvars class-method)
-                          :for class-method-explicit-tvars := (tc:ty-class-method-explicit-tvars class-method)
                           :for class-method-explicit-p := (tc:ty-scheme-explicit-p class-method-scheme)
-                          :for class-method-tvars := (and class-method-explicit-p
-                                                          class-method-explicit-tvars)
+                          :for class-method-tvars := (tc:ty-class-method-explicit-tvars class-method)
+                          :for hidden := (set-difference class-method-outer-tvars class-vars :test #'tc:ty=)
+                          :for field-subs := (when hidden
+                                               (unless determined
+                                                 (setf determined (tc:generic-closure class-vars
+                                                                     (tc:collect-fundep-vars env (tc:ty-class-superclasses class))
+                                                                     :test #'tc:ty=)))
+                                               (method-field-substitutions hidden determined instance-subs))
                           :for class-method-qual-ty
-                            := (if class-method-explicit-p
-                                   (tc:instantiate class-method-tvars
-                                                   (tc:ty-scheme-type class-method-scheme))
-                                   (tc:fresh-inst class-method-scheme))
-                          :for scoped-method-tvars
-                            := (if class-method-explicit-p
-                                   (mapcar (lambda (tvar)
-                                             (tc:apply-substitution instance-subs tvar))
-                                           class-method-tvars)
-                                   nil)
-                          :for scoped-outer-method-tvars
-                            := (remove-if-not
-                                (lambda (tvar)
-                                  (tc:ty= tvar (tc:apply-substitution instance-subs tvar)))
-                                class-method-outer-tvars)
-                          :for class-method-constraints := (tc:qualified-ty-predicates class-method-qual-ty)
-                          :for class-method-ty := (tc:qualified-ty-type class-method-qual-ty)
-                          :for scoped-subs
-                            := (instance-scoped-method-substitutions
-                                scoped-outer-method-tvars
-                                instance-scoped-tvars)
-
-                          ;; NOTE: Instance methods type still do not contain the class predicate
+                            := (tc:apply-substitution (if field-subs (tc:compose-substitution-lists field-subs head-subs) head-subs)
+                                   (if class-method-explicit-p
+                                       (tc:instantiate class-method-tvars (tc:ty-scheme-type class-method-scheme))
+                                       (tc:fresh-inst class-method-scheme)))
                           :for instance-method-context
-                            := (tc:apply-substitution
-                                scoped-subs
-                                (tc:apply-substitution instance-subs
-                                                       (append context class-method-constraints)))
+                            := (append context (tc:qualified-ty-predicates class-method-qual-ty))
                           :for instance-method-qual-ty
-                            := (tc:qualify
-                                instance-method-context
-                                (tc:apply-substitution
-                                 scoped-subs
-                                 (tc:apply-substitution instance-subs class-method-ty)))
+                            := (tc:qualify instance-method-context (tc:qualified-ty-type class-method-qual-ty))
                           :for instance-method-scheme
                             := (if class-method-explicit-p
                                    (tc:quantify-using-tvar-order
-                                    scoped-method-tvars
+                                    (append class-method-tvars
+                                            (set-difference (tc:type-variables (tc:apply-substitution field-subs hidden))
+                                                            fixed-tvars
+                                                            :test #'tc:ty=))
                                     instance-method-qual-ty
                                     t)
                                    (tc:quantify
@@ -466,7 +469,7 @@ must not collapse distinct variables or specialize one to a concrete type.
                             := (tc-env-extend-type-variable-scope
                                 (make-tc-env :env env)
                                 (remove-duplicates
-                                 (append instance-scoped-tvars scoped-method-tvars)
+                                 (append instance-scoped-tvars class-method-tvars)
                                  :test #'tc:ty=)
                                 :hidden (set-difference fixed-tvars instance-scoped-tvars :test #'tc:ty=))
 
@@ -476,11 +479,12 @@ must not collapse distinct variables or specialize one to a concrete type.
                                                              instance-method-scheme
                                                              (source:location method)
                                                              nil
-                                                             instance-method-env))
+                                                             instance-method-env :fixed-types fixed-tvars))
                                 ;; Deferred predicates should always be null
                                 (unless (null preds)
                                   (util:coalton-bug "Instance definition predicates should not be null."))
 
+                                (check-instance-predicate-not-narrowed method pred evidence subs env)
                                 ;; Unify each predicate in the inferred type with the
                                 ;; instance context to ensure the type variables match
                                 ;; those in the context.
@@ -490,17 +494,12 @@ must not collapse distinct variables or specialize one to a concrete type.
                                                            (instance-method-definition-name method)))
                                       :do (let ((match-subs
                                                   (handler-case
-                                                      (tc:predicate-match node-pred context-pred instance-subs)
+                                                      (tc:predicate-match node-pred context-pred)
                                                     (tc:coalton-internal-type-error (e)
                                                       (error e)))))
                                             (setf subs (tc:compose-substitution-lists
                                                         match-subs
                                                         subs))))
-                                (check-instance-predicate-not-narrowed method
-                                                                       pred
-                                                                       evidence
-                                                                       subs
-                                                                       env)
                                 (setf (gethash name table) (tc:apply-substitution subs method)))
 
 	                          :finally (return table))))
