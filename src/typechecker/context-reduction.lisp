@@ -73,29 +73,44 @@ Returns (PREDS FOUNDP INSTANCE)"
            (type list initial-stack)
            (type boolean check-superclasses-p)
            (values boolean))
-  (let* ((super (mapcan (lambda (p) (superclass-closure env p)) preds))
+  (let* ((preds (instantiate-context-superclasses env preds))
+         (super (mapcan (lambda (p) (superclass-closure env p)) preds))
          (equations (given-evidence-equations env preds))
          (fixed-vars (type-variables (append (cons pred preds)
                                              (mapcar #'cdr initial-stack))))
          (height-cache (make-hash-table :test #'eq))
-         (max-given-height (loop :for p :in (cons pred super)
+         (all-given-preds (if equations
+                              (append (cons pred super)
+                                      (apply-substitution equations (cons pred super)))
+                              (cons pred super)))
+         (max-given-height (loop :for p :in all-given-preds
                                  :maximize (predicate-height p height-cache))))
     (labels ((entail-pred (pred stack)
                (or (some (lambda (given) (given-predicate= pred given equations)) super)
-                   (let ((watermark *next-variable-id*))
+                   (let ((watermark *next-variable-id*)
+                         (effective-pred pred))
                      (multiple-value-bind (inst-preds found inst)
-                         (by-inst env pred)
+                         (multiple-value-bind (inst-preds found inst)
+                             (by-inst env pred)
+                           (if (or found (null equations))
+                               (values inst-preds found inst)
+                               (let ((rewritten (apply-substitution equations pred)))
+                                 (if (type-predicate= pred rewritten)
+                                     (values nil nil nil)
+                                     (progn
+                                       (setf effective-pred rewritten)
+                                       (by-inst env rewritten))))))
                        (and found
                             (not (instance-recursion-blocked-p
-                                  env inst pred stack fixed-vars max-given-height height-cache))
-                            (let* ((next-stack (acons inst pred stack))
+                                  env inst effective-pred stack fixed-vars max-given-height height-cache))
+                            (let* ((next-stack (acons inst effective-pred stack))
                                    (parameters
                                      (handler-case (improve-instance-parameters env inst-preds preds watermark)
                                        ;; No assignment satisfies this candidate's prerequisites.
                                        (context-fundep-conflict () (return-from entail-pred nil))))
                                    (obligations
                                      (if (and check-superclasses-p (not (symbolp inst)))
-                                         (append parameters (instance-superclass-obligations env pred parameters))
+                                         (append parameters (instance-superclass-obligations env effective-pred parameters))
                                          parameters)))
                               (every (lambda (p) (entail-pred p next-stack)) obligations))))))))
       (true (entail-pred pred initial-stack)))))
@@ -415,7 +430,7 @@ TRIAL-CALLERS identifies rigid variables in hypothetical representation equation
            (type tyvar-list captured protected)
            (type ty-predicate-list preds)
            (type substitution-list subs)
-           (values ty-predicate-list substitution-list ty-predicate-list &optional))
+           (values ty-predicate-list substitution-list ty-predicate-list &optional list))
   (flet ((improve-globally (wanted subs collect-parameters)
            (let* ((parameters nil)
                   (observe (when collect-parameters
@@ -433,7 +448,7 @@ TRIAL-CALLERS identifies rigid variables in hypothetical representation equation
                     ;; Final reduction also preserves diagnostic order when no builder expands.
                     (let ((*builder-class-cache* nil))
                       (return (values (reduce-context env (expand-defaulted-builder-preds env residual) nil)
-                                      improved parameters))))
+                                      improved parameters pending))))
                   (setf subs (compose-substitution-lists step improved) pending next))))))
 
 (defun default-subs (env tvars preds)
