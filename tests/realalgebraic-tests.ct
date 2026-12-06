@@ -206,7 +206,7 @@
   (let roots = (unwrap-ok (ra:real-roots (make-list 1 0 -1 0))))
   (is (== 3 (length roots)))
   (match roots
-    ((Cons r1 (Cons r2 (Cons r3 Nil)))
+    ((Cons r1 (Cons r2 (Cons r3 (Nil))))
      (is (== r1 -1))
      (is (== r2 0))
      (is (== r3 1)))
@@ -218,7 +218,7 @@
   (let roots = (unwrap-ok (ra:real-roots (make-list 1 0 -3 2))))
   (is (== 2 (length roots)))
   (match roots
-    ((Cons r1 (Cons r2 Nil))
+    ((Cons r1 (Cons r2 (Nil)))
      (is (== r1 -2))
      (is (== r2 1)))
     (_
@@ -624,7 +624,7 @@
                   (let ((b (if (== a b0) (+ b0 1) b0)))
                     (let ((roots (unwrap-ok (ra:real-roots (make-list 1 (negate (+ a b)) (* a b))))))
                       (match roots
-                        ((Cons r1 (Cons r2 Nil))
+                        ((Cons r1 (Cons r2 (Nil)))
                          (and (== (* sq sq) (fromInt n0))
                               (not (ra:rational? sq))
                               (== r1 (fromInt (min a b)))

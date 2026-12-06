@@ -9,21 +9,30 @@
    #:coalton-impl/typechecker/unify
    #:coalton-impl/typechecker/environment)
   (:import-from
+   #:coalton-impl/typechecker/base
+   #:coalton-internal-type-error)
+  (:import-from
    #:coalton-impl/typechecker/substitutions
    #:apply-substitution
    #:substitution-list)
   (:import-from
    #:coalton-impl/typechecker/fundeps
-   #:closure)
+   #:closure
+   #:generic-closure)
   (:local-nicknames
    (#:util #:coalton-impl/util))
   (:export
    #:superclass-closure                 ; FUNCTION
    #:entail                             ; FUNCTION
+   #:by-inst                            ; FUNCTION
+   #:super-entail                       ; FUNCTION
    #:fundep-entail                      ; FUNCTION
    #:reduce-context                     ; FUNCTION
    #:split-context                      ; FUNCTION
    #:default-preds                      ; FUNCTION
+   #:builder-context-p                  ; FUNCTION
+   #:field-input-closure                ; FUNCTION
+   #:next-builder-default               ; FUNCTION
    #:default-builder-context            ; FUNCTION
    #:default-subs                       ; FUNCTION
    ))
@@ -65,26 +74,30 @@ Returns (PREDS FOUNDP INSTANCE)"
            (type boolean check-superclasses-p)
            (values boolean))
   (let* ((super (mapcan (lambda (p) (superclass-closure env p)) preds))
+         (equations (given-evidence-equations env preds))
          (fixed-vars (type-variables (append (cons pred preds)
                                              (mapcar #'cdr initial-stack))))
          (height-cache (make-hash-table :test #'eq))
          (max-given-height (loop :for p :in (cons pred super)
                                  :maximize (predicate-height p height-cache))))
     (labels ((entail-pred (pred stack)
-               (or (true (member pred super :test #'type-predicate=))
-                   (multiple-value-bind (inst-preds found inst)
-                       (by-inst env pred)
-                     (and found
-                          (not (instance-recursion-blocked-p
-                                env inst pred stack fixed-vars max-given-height height-cache))
-                          (let ((next-stack (acons inst pred stack))
-                                (obligations
-                                  (if (and check-superclasses-p (not (symbolp inst)))
-                                      (append inst-preds
-                                              (instance-superclass-obligations env pred inst-preds))
-                                      inst-preds)))
-                            (every (lambda (p) (entail-pred p next-stack))
-                                   obligations)))))))
+               (or (some (lambda (given) (given-predicate= pred given equations)) super)
+                   (let ((watermark *next-variable-id*))
+                     (multiple-value-bind (inst-preds found inst)
+                         (by-inst env pred)
+                       (and found
+                            (not (instance-recursion-blocked-p
+                                  env inst pred stack fixed-vars max-given-height height-cache))
+                            (let* ((next-stack (acons inst pred stack))
+                                   (parameters
+                                     (handler-case (improve-instance-parameters env inst-preds preds watermark)
+                                       ;; No assignment satisfies this candidate's prerequisites.
+                                       (context-fundep-conflict () (return-from entail-pred nil))))
+                                   (obligations
+                                     (if (and check-superclasses-p (not (symbolp inst)))
+                                         (append parameters (instance-superclass-obligations env pred parameters))
+                                         parameters)))
+                              (every (lambda (p) (entail-pred p next-stack)) obligations))))))))
       (true (entail-pred pred initial-stack)))))
 
 (defun super-entail (env preds pred)
@@ -93,7 +106,9 @@ Returns (PREDS FOUNDP INSTANCE)"
            (type ty-predicate-list preds)
            (type ty-predicate pred)
            (values boolean &optional))
-  (true (member pred (mapcan (lambda (p) (superclass-closure env p)) preds) :test #'type-predicate=)))
+  (let ((equations (given-evidence-equations env preds)))
+    (some (lambda (given) (given-predicate= pred given equations))
+          (mapcan (lambda (p) (superclass-closure env p)) preds))))
 
 (defun simplify-context (f preds)
   "Simplify PREDS to head-normal form"
@@ -105,13 +120,18 @@ Returns (PREDS FOUNDP INSTANCE)"
                      (simp-loop (append (list (first ps)) rs) (rest ps))))))
     (simp-loop nil preds)))
 
-(defun reduce-context (env preds subs)
+(defun reduce-context (env preds subs &key (preserve-context t))
   (when (endp preds)
     (return-from reduce-context nil))
-  (let ((preds (apply-substitution subs preds)))
+  (let* ((preds (apply-substitution subs preds))
+         (scoped (and preserve-context (some #'predicate-context preds))))
     (simplify-context
      (lambda (preds pred)
-       (super-entail env preds pred))
+       ;; Equal heads from different arms can still carry different guards
+       ;; against instance improvement. Coalesce them only in the public scheme.
+       (let ((context (when scoped (predicate-context pred))))
+         (super-entail env (if scoped (remove-if-not (lambda (p) (equalp context (predicate-context p))) preds) preds)
+                       pred)))
      (loop :for pred :in preds
           :unless (entail env nil pred)
             :collect pred))))
@@ -205,6 +225,10 @@ Returns (VALUES deferred-preds retained-preds defaultable-preds)"
                   seq-type
                   (apply-type-argument-list tuple-type (list (second types) (third types)))))))))))))
 
+(defun builder-context-p (preds)
+  (let ((*builder-class-cache* nil))
+    (some (lambda (p) (builder-class-kind (ty-predicate-class p))) preds)))
+
 (defun candidates (env ambig)
   (declare (type environment env)
            (type ambiguity ambig))
@@ -273,26 +297,80 @@ Returns (VALUES deferred-preds retained-preds defaultable-preds)"
         :when candidates
           :append (ambiguity-preds ambig)))
 
-(defun default-builder-subs (env tvars preds)
-  "Default unknown collection heads, leaving heads in TVARS for their caller."
-  (declare (type environment env)
-           (type tyvar-list tvars)
-           (type ty-predicate-list preds)
-           (values substitution-list &optional))
-  (loop :with subs := nil
-        :for pred :in preds
-        :for applied-pred := (apply-substitution subs pred)
-        :for default := (builder-default-type env applied-pred)
-        :for collection := (and default (first (ty-predicate-types applied-pred)))
-        :for head := (and collection (first (flatten-type collection)))
-        :when (and default (tyvar-p head) (not (member head tvars :test #'ty=)))
-          ;; Unify the whole type: a Foldable consumer exposes :f :a, and
-          ;; defaulting :f to Seq must also relate :a to the builder's elements.
-          :do (setf subs
-                    (handler-case (unify subs collection default)
-                      ((or unification-error infinite-type-unification-error kind-mismatch-error) ()
-                        subs)))
-        :finally (return subs)))
+(defun builder-default-choices (env fixed preds)
+  "Propose one unifier for all literals sharing a representation head."
+  (let ((groups nil))
+    (loop :for pred :in preds
+          :for default := (builder-default-type env pred)
+          :for collection := (and default (first (ty-predicate-types pred)))
+          :for head := (and collection (first (flatten-type collection)))
+          :when (and (tyvar-p head) (not (member head fixed :test #'ty=)))
+            :do (let ((group (assoc head groups :test #'ty=))
+                      (equation (cons collection default)))
+                  (if group (push equation (cdr group)) (push (list head equation) groups))))
+    (loop :for (head . equations) :in (nreverse groups)
+          :for ordered := (nreverse equations)
+          :for step := (handler-case (unify-list nil (mapcar #'car ordered) (mapcar #'cdr ordered))
+                         ((or unification-error infinite-type-unification-error kind-mismatch-error) () nil))
+          :when step :collect (cons head step))))
+
+(defun field-input-closure (vars deps)
+  ;; A concrete FD key may improve a type, but does not make it caller-owned.
+  (when vars (generic-closure vars (remove-if-not #'car deps) :test #'ty=)))
+
+(defun builder-choice-variables (choice)
+  ;; Either side of an element equation may contain the next determinant.
+  (destructuring-bind (head . step) choice
+    (union-tys (list head)
+               (loop :for s :in step :for from := (substitution-from s)
+                     :unless (ty= from head) :append (cons from (choice-equation-variables (substitution-to s)))))))
+
+(defun field-builder-choice (ready deps fds links)
+  (unless (and links (rest ready)) (return-from field-builder-choice (first ready)))
+  (let* ((waiting (field-input-closure (loop :for (nil . results) :in links :append results) deps))
+         (upstream (or (remove-if (lambda (c) (member (car c) waiting :test #'ty=)) ready) ready))
+         (receivers (loop :for (inputs) :in links :append inputs))
+         (needed (field-input-closure receivers
+                   (loop :for (from . to) :in fds :append (loop :for v :in to :collect (cons (list v) from))))))
+    (or (find-if (lambda (c) (intersection (builder-choice-variables c) needed :test #'ty=)) upstream)
+        (first upstream))))
+
+(defun remaining-builder-priorities (head priorities continued)
+  ;; Only remember a joint choice we actually started, and only its names.
+  (remove-duplicates
+   (loop :for edge :in (append priorities continued) :for (need . blocked) := edge
+         :when (or (member edge continued) (member head need :test #'ty=))
+           :append (let ((need (remove head need :test #'ty=)) (out (remove head blocked :test #'ty=)))
+                     (when (and need out) (list (cons need out)))))
+   :test #'equal))
+
+(defun next-builder-default (env fixed preds subs links parameters &optional givens pending trial-callers)
+  "Return one representation unifier, the reduced context, and remaining joint
+priorities. Recheck PENDING against fresh dependencies, ownership and unifiers."
+  (let* ((*builder-class-cache* nil)
+         (reduced (reduce-context env preds subs)))
+    (unless (some (lambda (p) (builder-class-kind (ty-predicate-class p))) reduced)
+      (return-from next-builder-default (values nil reduced)))
+    (multiple-value-bind (fds facts)
+        (collect-fundep-vars env (apply-substitution subs (append preds parameters)) (make-hash-table :test #'eq) t)
+      (let* ((deps (append links fds))
+             (fixed (field-input-closure (type-variables (apply-substitution subs fixed)) deps))
+             (choices (builder-default-choices env fixed reduced)))
+        (unless (rest choices) (return-from next-builder-default (values (cdar choices) reduced)))
+        (multiple-value-bind (comparisons agreements conflicting elements priorities continued)
+            (choice-comparison-dependencies env facts choices deps (apply-substitution subs givens) (apply-substitution subs pending)
+                                            subs trial-callers)
+          ;; If every remaining default conflicts, let the real solver report it at the source.
+          (let* ((eligible (or (and conflicting (remove-if (lambda (c) (member (car c) conflicting :test #'ty=)) choices)) choices))
+                 (steps (loop :for c :in eligible :collect (cons (list (car c)) (builder-choice-variables c))))
+                 (heads (ready-dependency-variables (mapcar #'car eligible) (append deps elements steps)
+                                                    comparisons agreements priorities (mapcar #'cadr elements)))
+                 (ties (loop :for (need . blocked) :in continued :when (subsetp need heads :test #'ty=)
+                             :collect (cons need (intersection blocked heads :test #'ty=))))
+                 (heads (if ties (ready-dependency-variables heads ties) heads))
+                 (ready (remove-if-not (lambda (c) (member (car c) heads :test #'ty=)) eligible))
+                 (chosen (field-builder-choice ready deps fds links)))
+            (values (cdr chosen) reduced (remaining-builder-priorities (car chosen) priorities continued))))))))
 
 (defun expand-defaulted-builder-preds (env preds)
   (declare (type environment env)
@@ -303,32 +381,60 @@ Returns (VALUES deferred-preds retained-preds defaultable-preds)"
           :append (multiple-value-bind (inst-preds foundp)
                       (by-inst env pred)
                     (if foundp
-                        inst-preds
+                        (loop :for p :in inst-preds :collect (inherit-predicate-context pred p))
                         (list pred)))
         :else
           :collect pred))
 
-(defun default-builder-context (env tvars preds subs)
+(defun binding-needs-parameters-p (preds subs captured outward)
+  ;; A selected prerequisite can determine a private predicate variable, or
+  ;; connect a variable in the binding's type to a captured input.
+  (when preds
+    (or (builder-context-p preds)
+        (let ((fixed (type-variables (apply-substitution subs captured)))
+              (visible (type-variables (apply-substitution subs outward))))
+          (some (lambda (p)
+                  (let ((vars (type-variables p)))
+                    (and (not (subsetp vars fixed :test #'ty=))
+                         (or (intersection vars fixed :test #'ty=)
+                             (not (subsetp vars visible :test #'ty=))))))
+                preds)))))
+
+(defun default-builder-context (env captured preds subs &key protected outward givens improve accessor-links pending trial-callers)
   "Default builder representations before checking ambiguity or numeric defaults.
 
-TVARS protects collection heads belonging to the surrounding environment or an
-explicit signature. Solve the chosen representations' functional dependencies
-and expose their element constraints for the caller's generalization policy."
+CAPTURED and PROTECTED keep collection heads belonging to the surrounding
+environment or an explicit signature. Solve their functional dependencies
+and expose their element constraints for the caller's generalization policy.
+The third value contains the final selected inputs used to establish ownership.
+IMPROVE receives the wanteds, substitution, and whether selected inputs are
+needed for ownership or ambiguity in OUTWARD. ACCESSOR-LINKS supplies current
+field dependencies. GIVENS are comparison targets, not additional wanteds.
+TRIAL-CALLERS identifies rigid variables in hypothetical representation equations."
   (declare (type environment env)
-           (type tyvar-list tvars)
+           (type tyvar-list captured protected)
            (type ty-predicate-list preds)
            (type substitution-list subs)
-           (values ty-predicate-list substitution-list &optional))
-  (let ((*builder-class-cache* nil))
-    (setf preds (reduce-context env preds subs))
-    (setf subs (compose-substitution-lists
-                (default-builder-subs env (type-variables (apply-substitution subs tvars)) preds)
-                subs))
-    ;; The collection determines its builder state; defaulting these variables
-    ;; independently would report a spurious ambiguity in the builder state.
-    (setf subs (nth-value 1 (solve-fundeps env preds subs)))
-    (setf preds (expand-defaulted-builder-preds env (apply-substitution subs preds)))
-    (values (reduce-context env preds nil) subs)))
+           (values ty-predicate-list substitution-list ty-predicate-list &optional))
+  (flet ((improve-globally (wanted subs collect-parameters)
+           (let* ((parameters nil)
+                  (observe (when collect-parameters
+                             (lambda (ps) (setf parameters (revappend ps parameters)))))
+                  (improved (nth-value 1 (solve-fundeps env wanted subs :on-parameters observe))))
+             (values wanted improved parameters))))
+    (loop :with fixed := (append captured protected)
+          :for required := (apply-substitution subs preds)
+          :do (multiple-value-bind (wanted improved parameters)
+                  (funcall (or improve #'improve-globally) required subs (binding-needs-parameters-p required subs captured outward))
+                (multiple-value-bind (step residual next)
+                    (next-builder-default env fixed wanted improved (when accessor-links (funcall accessor-links improved))
+                                          parameters givens pending trial-callers)
+                  (unless step
+                    ;; Final reduction also preserves diagnostic order when no builder expands.
+                    (let ((*builder-class-cache* nil))
+                      (return (values (reduce-context env (expand-defaulted-builder-preds env residual) nil)
+                                      improved parameters))))
+                  (setf subs (compose-substitution-lists step improved) pending next))))))
 
 (defun default-subs (env tvars preds)
   (declare (type environment env)
@@ -399,9 +505,12 @@ dependencies, the class definition for D itself would not have passed
 through the typechecker, because the method M does not contain all of
 the type variables of the class D.
 "
+  (unless (and expr-preds preds) (return-from fundep-entail nil))
   (flet ((expand (context)
            (alexandria:mappend (alexandria:curry #'superclass-closure env) context)))
-    (loop :with expr-preds := (expand expr-preds)
+    (loop :with visible := (type-variables (append expr-preds preds))
+          :with expr-preds := (expand expr-preds)
+          :with private := (set-difference (type-variables expr-preds) visible :test #'ty=)
           :with preds      := (expand preds)
           :with subs       := nil
           :for pred :in preds
@@ -410,7 +519,11 @@ the type variables of the class D.
           :for new-subs :=
             (if (entail env applied-expr-preds applied-pred)
                 '()
-                (fundep-entail% env applied-expr-preds applied-pred known-tyvars))
+                ;; A hidden output can prove a use in its dictionary's scope;
+                ;; it is not a public name to export from this comparison.
+                (remove-if (lambda (s)
+                             (and private (intersection private (type-variables (substitution-to s)) :test #'ty=)))
+                           (fundep-entail% env applied-expr-preds applied-pred known-tyvars)))
           :do (setf subs (compose-substitution-lists new-subs subs))
           :finally (return subs))))
 
@@ -486,14 +599,7 @@ respective superclass predicate is passed to this function."
             ;; defaulted, or reported as missing from the declaration.
             (when (null expr-pred)
               (return-from fundep-entail% nil))
-            ;; So, we create substitutions based on the
-            ;; newly-determined types.
-            (loop :with expr-pred-tys := (ty-predicate-types expr-pred)
-                  :with new-subs := nil
-                  :for from-ty :in (determined pred-tys)
-                  :for to-ty :in (determined expr-pred-tys)
-                  :do (setf new-subs
-                            (compose-substitution-lists
-                             (match from-ty to-ty)
-                             new-subs))
-                  :finally (return new-subs))))))))
+            ;; One substitution must match every determined output, including
+            ;; repeated variables within an output or shared between outputs.
+            (handler-case (match-list (determined (ty-predicate-types expr-pred)) (determined pred-tys))
+              (coalton-internal-type-error () nil))))))))

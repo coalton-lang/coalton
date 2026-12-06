@@ -78,6 +78,10 @@
                                  (parser:program-type-aliases program)
                                  env)
 
+      (unless (settings:coalton-release-p)
+        (tc:validate-gadt-redefinitions *global-environment* env
+                                        (mapcar #'tc:type-definition-name type-definitions)))
+
       (multiple-value-bind (class-definitions env)
           (tc:toplevel-define-class (parser:program-classes program)
                                     env)
@@ -212,32 +216,21 @@ contexts mention variables determined only by functional dependencies."
   (let ((env *global-environment*)
         (orig-node node))
 
-    (multiple-value-bind (ty preds accessors node subs)
-        (tc:infer-expression-type (tc:resolve-control-flow
-                                   (parser:rename-variables node))
-                                  (tc:make-variable :kind tc:+kstar+ :allow-result-p t)
-                                  nil
-                                  (tc:make-tc-env :env env))
+    (multiple-value-bind (ty preds accessors node subs pending)
+        (tc:infer-expression-for-defaulting (tc:resolve-control-flow (parser:rename-variables node))
+                                            (tc:make-variable :kind tc:+kstar+ :allow-result-p t)
+                                            nil (tc:make-tc-env :env env))
 
-      (setf subs (nth-value 1 (tc:solve-fundeps env preds subs)))
-
-      (setf accessors (tc:apply-substitution subs accessors))
-
-      (multiple-value-bind (accessors subs_)
-          (tc:solve-accessors accessors env)
-        (setf subs (tc:compose-substitution-lists subs_ subs))
-
+      (multiple-value-bind (preds accessors subs parameters pending)
+          (tc:solve-expression-fields preds accessors subs env pending)
+        (declare (ignore parameters))
         (when accessors
           (tc:tc-error "Ambiguous accessor"
                        (source:note (first accessors)
                                     "accessor is ambiguous")))
 
-        (setf preds (tc:apply-substitution subs preds))
-        (setf subs (nth-value 1 (tc:solve-fundeps env preds subs)))
-        (setf preds (tc:apply-substitution subs preds))
-
         (multiple-value-setq (preds subs)
-          (tc:default-builder-context env nil preds subs))
+          (tc:default-builder-context env nil preds subs :outward ty :pending pending))
 
         (let* ((preds (discharge-fundep-preds env (tc:reduce-context env preds subs) subs))
                (subs (tc:compose-substitution-lists
@@ -251,6 +244,7 @@ contexts mention variables determined only by functional dependencies."
                (qual-ty (tc:qualify preds ty))
                (scheme (tc:quantify (tc:type-variables qual-ty) qual-ty)))
 
+          (analysis:analyze-expression-patterns node env)
           (when (null preds)
             (analysis:find-global-shadowing orig-node env)
             (return-from %expression-entry-point
@@ -276,13 +270,18 @@ contexts mention variables determined only by functional dependencies."
 
 (defun make-environment-updater (update-log)
   "Produce source form of the contents of an environment UPDATE-LOG (i.e., calls to functions in typechecker/environment)."
-  (let ((updates (remove-duplicates (coerce update-log 'list) :test #'code-update-eql)))
+  (let* ((updates (remove-duplicates (coerce update-log 'list) :test #'code-update-eql))
+         (type-names (unless (settings:coalton-release-p)
+                       (loop :for (fn name) :in updates
+                             :when (eq fn 'tc:set-type) :collect name))))
     `(let ((env *global-environment*)
            (tc:*defer-instance-validation* t)
            (tc:*changed-instance-classes* nil))
        ,@(loop :for (fn . args) :in updates
                :collect `(setf env (,fn env ,@(mapcar #'util:runtime-quote args))))
        (dolist (class tc:*changed-instance-classes*) (tc:validate-instance-selections env class))
+       ,@(when type-names
+           `((tc:validate-gadt-redefinitions *global-environment* env ',type-names)))
        (setf *global-environment* env)
        (tc:synchronize-type-variable-counter env))))
 
