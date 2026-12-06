@@ -99,6 +99,7 @@ and default expressions, but not a copy of the user's function body."
                          (node-abstraction-vars abstraction)
                          (tc:function-type-arguments (node-type abstraction))))
          (output (tc:function-return-type (node-type abstraction)))
+         (aliased-sources nil)
          (worker nil)
          (helpers nil))
     ;; An eta-expanded alias forwards presence to another function; its
@@ -108,7 +109,9 @@ and default expressions, but not a copy of the user's function body."
     (labels ((split (node remaining args block)
                (cond
                  ((null remaining)
-                  (let* ((type (tc:make-function-type* (mapcar #'node-type args) output))
+                  (let* ((unused (and aliased-sources (set-difference aliased-sources (node-variables node))))
+                         (args (if unused (remove-if (lambda (arg) (member (node-variable-value arg) unused)) args) args))
+                         (type (tc:make-function-type* (mapcar #'node-type args) output))
                          (rator (funcall (if local-p #'make-node-local-variable
                                              #'make-node-global-variable)
                                          :value worker-name :type type)))
@@ -135,6 +138,7 @@ and default expressions, but not a copy of the user's function body."
                      :type output :expr (node-match-expr node)
                      :branches (list (make-match-branch
                                       :pattern pattern
+                                      :index-equalities (match-branch-index-equalities branch)
                                       :body (split (match-branch-body branch) remaining
                                                    (append (remove name args :key #'node-variable-value)
                                                            (pattern-inputs pattern))
@@ -153,11 +157,21 @@ and default expressions, but not a copy of the user's function body."
                                          :type (node-type selection) :expr (node-match-expr selection)
                                          :branches (list (first branches)
                                                          (make-match-branch :pattern (match-branch-pattern missing)
+                                                                            :index-equalities (match-branch-index-equalities missing)
                                                                             :body call))))))
                     (make-node-bind
                      :type output :name (node-bind-name node) :expr selection
                      :body (split (node-bind-body node) (rest remaining)
                                   (append args (list var)) block))))
+                 ((and (node-bind-p node) (node-local-variable-p (node-bind-expr node)))
+                  ;; A joint positional pattern names its fields only after all
+                  ;; witnesses have matched. Keep that scope for defaults and
+                  ;; pass the refined alias, not just its raw field, to the worker.
+                  (let* ((value (node-bind-expr node))
+                         (alias (make-node-local-variable :value (node-bind-name node) :type (node-type value))))
+                    (push (node-variable-value value) aliased-sources)
+                    (make-node-bind :type output :name (node-bind-name node) :expr value
+                                    :body (split (node-bind-body node) remaining (append args (list alias)) block))))
                  (t
                   (util:coalton-bug "Missing default binding for ~S in ~S"
                                     (keyword-param-keyword (first remaining)) node)))))

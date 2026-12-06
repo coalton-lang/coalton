@@ -10,6 +10,7 @@
    #:check-duplicates)
   (:local-nicknames
    (#:source #:coalton-impl/source)
+   (#:redef #:coalton-impl/redef-detection)
    (#:util #:coalton-impl/util)
    (#:algo #:coalton-impl/algorithm)
    (#:parser #:coalton-impl/parser)
@@ -18,6 +19,7 @@
    (#:pt #:coalton-impl/typechecker/parse-type))
   (:export
    #:toplevel-define-type               ; FUNCTION
+   #:validate-gadt-redefinitions        ; FUNCTION
    #:type-definition                    ; STRUCT
    #:make-type-definition               ; CONSTRUCTOR
    #:type-definition-name               ; ACCESSOR
@@ -126,7 +128,8 @@ This is conservative and intentionally aligns with mutable native wrappers."
   (let ((variance-table (make-hash-table :test #'eq))
         (env-resolver (tc:make-env-variance-resolver env)))
     ;; Initialize each type parameter as absent (not yet observed), except
-    ;; opaque types, which are conservatively invariant.
+    ;; opaque types and GADTs, which are conservatively invariant. A GADT
+    ;; result can constrain an index without ever using it in a field.
     ;;
     ;; Current stdlib audit (2026-02) for parametric opaque types:
     ;;   Cell, Vector, Queue, Slice, Hashtable, LispArray, FileStream
@@ -136,9 +139,9 @@ This is conservative and intentionally aligns with mutable native wrappers."
           :for name := (type-definition-name type)
           :for tyvars := (gethash name type-tyvar-table)
           :for initial := (make-list (length tyvars)
-                                     :initial-element (if (type-definition-opaque-p type)
-                                                          ':invariant
-                                                          ':absent))
+                                     :initial-element (if (or (type-definition-opaque-p type)
+                                                              (type-definition-gadt-p type))
+                                                          ':invariant ':absent))
           :do (setf (gethash name variance-table) initial))
 
     (labels ((erase-absent-arguments (ty)
@@ -198,7 +201,7 @@ This is conservative and intentionally aligns with mutable native wrappers."
                 :for name := (type-definition-name type)
                 :for tyvars := (gethash name type-tyvar-table)
                 :for current-variances := (gethash name variance-table)
-                :unless (type-definition-opaque-p type)
+                :unless (or (type-definition-opaque-p type) (type-definition-gadt-p type))
                   :do (let ((observed-variances (make-hash-table :test #'eql)))
                         (flet ((observe (ty)
                                  (declare (type tc:ty ty))
@@ -468,6 +471,54 @@ itself without passing through a nominal type."
      instances
      env)))
 
+(defun datatype-evidence-contract (entry env)
+  (cons (cond ((tc:type-entry-enum-repr entry) ':enum)
+              ((tc:type-entry-newtype entry) (list ':transparent (tc:type-entry-runtime-type entry)))
+              ((consp (tc:type-entry-explicit-repr entry)) (tc:type-entry-explicit-repr entry))
+              ((tc:type-entry-exception-p entry) ':exception)
+              (t ':boxed))
+        (loop :for name :in (tc:type-entry-constructors entry)
+              :collect (list name (tc:lookup-value-type env name)))))
+
+(defun same-datatype-representation-p (a b)
+  (or (equal a b)
+      (and (consp a) (consp b) (eq (first a) (first b))
+           (subtypep (second a) (second b))
+           (subtypep (second b) (second a)))))
+
+(defun validate-gadt-redefinitions (before after names)
+  "Compare whole datatype declarations, before installing AFTER or its code.
+Use both environments: an environment update log can replay in an image
+different from the one in which the declarations were compiled."
+  (let ((affected-types names))
+    ;; A differently named declaration can also replace one of an existing
+    ;; datatype's constructors in the value and constructor environments.
+    (dolist (name names)
+      (dolist (ctor (tc:type-entry-constructors (tc:lookup-type after name)))
+        (let ((prior (tc:lookup-constructor before ctor :no-error t)))
+          (when (and prior (not (eq (tc:constructor-entry-constructs prior) name)))
+            (pushnew (tc:constructor-entry-constructs prior) affected-types)))))
+    (dolist (name affected-types)
+      (let ((old (tc:lookup-type before name :no-error t))
+            (new (tc:lookup-type after name)))
+        (when (and old (or (tc:type-entry-gadt-p old) (tc:type-entry-gadt-p new)))
+          (let ((a (datatype-evidence-contract old before))
+                (b (datatype-evidence-contract new after)))
+            (unless (and (same-datatype-representation-p (car a) (car b))
+                         (= (length (cdr a)) (length (cdr b)))
+                         ;; Enum tags are symbols; unpacked sum tags are ordinals.
+                         (loop :for (ctor old-scheme) :in (cdr a)
+                               :for position :in (cdr b)
+                               :for next := (if (eq (car a) ':enum) (assoc ctor (cdr b)) position)
+                               :always (and next (eq ctor (first next))
+                                            ;; Openings in compiled patterns refer to
+                                            ;; outer quantified variables by position.
+                                            (equalp (tc:ty-scheme-kinds old-scheme)
+                                                    (tc:ty-scheme-kinds (second next)))
+                                            (tc:qualified-ty= (tc:ty-scheme-type old-scheme)
+                                                              (tc:ty-scheme-type (second next))))))
+              (redef:raise-gadt-redefinition-error name a b before))))))))
+
 (defun update-env-for-type-definition (type tyvars variances parsed-type env)
   (declare (type type-definition type)
            (type tc:tyvar-list tyvars)
@@ -653,76 +704,102 @@ signaled with the expectation that they may be ignored."
                       (tc-note repr "~A is not a known Lisp condition type at compile time; a condition defined in the same file must be wrapped in (EVAL-WHEN (:COMPILE-TOPLEVEL :LOAD-TOPLEVEL :EXECUTE) ...)"
                                printed-type)))))))
 
+(defun constructor-signature-env (env)
+  ;; The nominal types in a recursive group are in scope, but each constructor
+  ;; quantifies its own variables, independently of the datatype head.
+  (let ((local (make-partial-type-env :env (partial-type-env-env env))))
+    (maphash (lambda (name ty)
+               (when (tc:tycon-p ty)
+                 (partial-type-env-add-type local name ty)))
+             (partial-type-env-ty-table env))
+    local))
+
+(defun check-constructor-signature (ctor signature scheme type-name)
+  (declare (type parser:constructor ctor)
+           (type parser:qualified-ty signature)
+           (type tc:ty-scheme scheme)
+           (type symbol type-name)
+           (values tc:ty-scheme &optional))
+  (let* ((qual-ty (tc:ty-scheme-type scheme))
+         (body (tc:qualified-ty-type qual-ty))
+         (result-type (if (typep body 'tc:function-ty)
+                          (and (alexandria:length= 1 (tc:function-ty-output-types body))
+                               (first (tc:function-ty-output-types body)))
+                          body))
+         (result-head (and result-type
+                           (not (typep result-type '(or tc:function-ty tc:result-ty tc:forall-ty)))
+                           (first (tc:flatten-type result-type)))))
+    (unless (and (typep result-head 'tc:tycon)
+                 (eq (tc:tycon-name result-head) type-name))
+      (tc-error "Malformed GADT constructor"
+                (tc-note signature "GADT constructor must return ~S" type-name)
+                (source:secondary-note (source:location (parser:type-definition-ctor-name ctor))
+                                       "constructor declared here")))
+    (when (and (typep body 'tc:function-ty)
+               (or (tc:function-ty-keyword-input-types body)
+                   (tc:function-ty-keyword-open-p body)
+                   (null (tc:function-ty-positional-input-types body))))
+      (tc-error "Malformed GADT constructor"
+                (tc-note signature
+                         "use positional fields, or the bare result type for a nullary constructor")))
+    (when (tc:qualified-ty-predicates qual-ty)
+      (tc-error "Malformed GADT constructor"
+                (tc-note signature "typeclass constraints on constructor signatures are not supported")))
+    scheme))
+
 (defun infer-define-type-scc-kinds (types env)
   (declare (type parser:type-definition-list types)
            (type partial-type-env env)
            (values type-definition-list parser:toplevel-define-instance-list))
 
   (let ((ksubs nil)
+        (alias-table (make-hash-table :test #'eq)))
 
-        (ctor-table (make-hash-table :test #'eq))
-
-        (alias-table (make-hash-table :test #'eq))
-
-        (ctor-scheme-table (make-hash-table :test #'eq)))
-
-    ;; Infer the kinds of each type
-    (loop :for type :in types
-          :for name := (parser:identifier-src-name (parser:type-definition-name type))
-          :do (loop
-                :for ctor :in (parser:type-definition-ctors type)
-                :for ctor-name
-                  := (parser:identifier-src-name (parser:type-definition-ctor-name ctor))
-                :for ctor-signature
-                  := (parser:type-definition-ctor-signature ctor)
-                :do
-                   (cond
-                     ;; GADTs are typed by their function signature
-                     (ctor-signature
-                      (let ((branch-env (make-partial-type-env
-                                         :env (partial-type-env-env env)
-                                         :ty-table (alexandria:copy-hash-table (partial-type-env-ty-table env)))))
-                        (pt:seed-qualified-type-variables ctor-signature branch-env)
-                        (multiple-value-bind (qual-ty ksubs_)
-                            (pt:infer-top-qualified-type-kinds ctor-signature tc:+kstar+ ksubs branch-env)
-                          (setf ksubs ksubs_)
-                          (setf (gethash ctor-name ctor-scheme-table) qual-ty)
-                          (setf (gethash ctor-name ctor-table)
-                                (tc:function-type-arguments qual-ty)))))
-
-                     ;; ADTs are typed by their constructor fields
-                     (t
-                      (let ((fields (loop
-                                      :for field :in (parser:type-definition-ctor-field-types ctor)
-                                      :collect (multiple-value-bind (type ksubs_)
-                                                   (parse-type field env ksubs)
-                                                 (setf ksubs ksubs_)
-                                                 type))))
-                        (setf (gethash ctor-name ctor-table) fields))))))
-
-    ;; Infer the kinds of each type alias.
+    ;; Infer the kinds of each type alias before checking constructor
+    ;; applications that reference those aliases.
     (loop :for type :in types
           :for name := (parser:identifier-src-name (parser:type-definition-name type))
           :for parser-aliased-type := (parser:type-definition-aliased-type type)
           :when parser-aliased-type
             :do (multiple-value-bind (aliased-type ksubs_)
-                    (parse-type
+                    (pt:infer-type-kinds
                      parser-aliased-type
-                     env
-                     ksubs
                      (let ((kind (tc:kind-of (gethash name (partial-type-env-ty-table env)))))
                        (loop :while (typep kind 'tc:kfun)
                              :do (setf kind (tc:kfun-to kind)))
-                       kind))
+                       kind)
+                     ksubs
+                     env)
                   (setf ksubs ksubs_)
                   (setf (gethash name alias-table) aliased-type)))
+
+    ;; Infer the kinds of each type in constructor declaration order.
+    (loop :for type :in types
+          :do (loop
+                :for ctor :in (reverse (parser:type-definition-ctors type))
+                :for signature := (parser:type-definition-ctor-signature ctor)
+                :do (cond
+                      (signature
+                       (let ((local (constructor-signature-env env)))
+                         (pt:seed-qualified-type-variables signature local)
+                         (setf ksubs (nth-value 1 (pt:infer-top-qualified-type-kinds
+                                                   signature tc:+kstar+ ksubs local)))))
+                      (t
+                       (dolist (field (parser:type-definition-ctor-field-types ctor))
+                         (setf ksubs (nth-value 1 (pt:infer-type-kinds field tc:+kstar+ ksubs env))))))))
 
     ;; Redefine types with final inferred kinds in the environment
     (loop :for type :in types
           :for name := (parser:identifier-src-name (parser:type-definition-name type))
           :for ty := (gethash name (partial-type-env-ty-table env))
           :for kind := (tc:apply-ksubstitution ksubs (tc:kind-of ty))
+          :for aliased-type := (gethash name alias-table)
           :do (setf ksubs (tc:kind-monomorphize-subs (tc:kind-variables kind) ksubs))
+          :when aliased-type
+            :do (setf ksubs
+                      (tc:kind-monomorphize-subs
+                       (tc:kind-variables (tc:apply-ksubstitution ksubs aliased-type))
+                       ksubs))
           :do (partial-type-env-replace-type env name (tc:make-tycon
                                                        :name name
                                                        :kind (tc:apply-ksubstitution ksubs kind))))
@@ -785,6 +862,17 @@ signaled with the expectation that they may be ignored."
              (make-partial-type-env
               :env alias-env
               :ty-table (partial-type-env-ty-table env)))
+           ;; A boxed sibling's name is its representation even before its
+           ;; constructors are installed. Never consult a previous definition.
+           (pending-representations
+             (loop :for type :in types
+                   :for name := (parser:identifier-src-name (parser:type-definition-name type))
+                   :for repr := (parser:type-definition-repr type)
+                   :for tag := (and repr (parser:keyword-src-name (parser:attribute-repr-type repr)))
+                   :collect (cons name (case tag
+                                         ((nil :lisp) name)
+                                         (:native (cst:raw (parser:attribute-repr-arg repr)))
+                                         (otherwise '*)))))
            (instances nil))
       (values
        (loop
@@ -806,19 +894,24 @@ signaled with the expectation that they may be ignored."
          :for repr-arg
            := (and repr (eq repr-type :native) (cst:raw (parser:attribute-repr-arg repr)))
 
+         :for signatures
+           := (nreverse
+               (loop :for ctor :in (reverse (parser:type-definition-ctors type))
+                     :for signature := (parser:type-definition-ctor-signature ctor)
+                     :collect (and signature
+                                   (check-constructor-signature
+                                    ctor
+                                    signature
+                                    (parse-ty-scheme signature (constructor-signature-env alias-partial-env))
+                                    name))))
+
          :for constructor-args
            := (loop
                 :for ctor :in (parser:type-definition-ctors type)
-                :for ctor-name := (parser:identifier-src-name
-                                   (parser:type-definition-ctor-name ctor))
-                :for stored-scheme := (gethash ctor-name ctor-scheme-table)
+                :for scheme :in signatures
                 :collect
-                (if stored-scheme
-                    ;; GADT constructor: arguments come from the expilict signature
-                    (tc:function-type-arguments
-                     (tc:apply-ksubstitution ksubs stored-scheme))
-
-                    ;; ADT constructor: arguments come from fiedl syntax
+                (if scheme
+                    (tc:function-type-arguments scheme)
                     (loop :for parser-field-type
                             :in (parser:type-definition-ctor-field-types ctor)
                           :collect (multiple-value-bind (field-type ignored-ksubs)
@@ -828,23 +921,10 @@ signaled with the expectation that they may be ignored."
 
          :for constructor-types
            := (loop
-                :for ctor :in (parser:type-definition-ctors type)
+                :for scheme :in signatures
                 :for ctor-args :in constructor-args
-                :for ctor-name := (parser:identifier-src-name
-                                   (parser:type-definition-ctor-name ctor))
-                :for stored-scheme := (gethash ctor-name ctor-scheme-table)
                 :collect
-                (if stored-scheme
-                    ;; GADT constructor: use the explicit constructor type
-                    (let* ((qual-ty (tc:apply-ksubstitution ksubs stored-scheme))
-                           (vars-in-qual (tc:type-variables qual-ty))
-                           (ordered-vars (append tvars
-                                                 (set-difference vars-in-qual
-                                                                 tvars
-                                                                 :test #'tc:ty=))))
-                      (tc:quantify-using-tvar-order ordered-vars qual-ty))
-
-                    ;; ADT constructor
+                (or scheme
                     (let ((ty (tc:prepend-function-input-types
                                ctor-args
                                (tc:apply-type-argument-list
@@ -856,9 +936,8 @@ signaled with the expectation that they may be ignored."
          :when (eq repr-type :enum)
            :do (loop
                  :for ctor :in (parser:toplevel-define-type-ctors type)
-                 :for ctor-name
-                   := (parser:identifier-src-name (parser:type-definition-ctor-name ctor))
-                 :unless (endp (gethash ctor-name ctor-table))
+                 :for fields :in constructor-args
+                 :when fields
                    :do (tc-error "Invalid repr :enum attribute"
                                  (tc-note ctor "Enum constructors cannot have arguments.")))
 
@@ -871,7 +950,7 @@ signaled with the expectation that they may be ignored."
 
          ;; Check that the single constructor of a repr :transparent type has a single field
          :when (eq repr-type :transparent)
-           :do (unless (= 1 (length (parser:type-definition-ctor-field-types (first (parser:type-definition-ctors type)))))
+           :do (unless (= 1 (length (first constructor-args)))
                  (tc-error "Invalid repr :transparent attribute"
                            (tc-note (first (parser:type-definition-ctors type))
                                     "constructors of repr :transparent types must have a single field")))
@@ -885,6 +964,8 @@ signaled with the expectation that they may be ignored."
              ((ctors
                 (loop
                   :for ctor :in (parser:type-definition-ctors type)
+                  :for fields :in constructor-args
+                  :for scheme :in signatures
                   :for ctor-name
                     := (parser:identifier-src-name (parser:type-definition-ctor-name ctor))
                   :for classname
@@ -894,14 +975,14 @@ signaled with the expectation that they may be ignored."
                   :collect (tc:make-constructor-entry
                             :name ctor-name
                             :source-name (parser:identifier-src-source-name (parser:type-definition-ctor-name ctor))
-                            :arity (length (gethash ctor-name ctor-table))
+                            :arity (length fields)
                             :constructs name
                             :classname classname
                             :docstring ctor-docstring
                             :compressed-repr (if (eq repr-type :enum)
                                                  classname
                                                  nil)
-                            :gadt-p (not (null (gethash ctor-name ctor-scheme-table))))))
+                            :gadt-p (not (null scheme)))))
 
               (type-definition
                 (make-type-definition
@@ -913,7 +994,8 @@ signaled with the expectation that they may be ignored."
                                    (tc:function-type-from
                                     (tc:qualified-ty-type
                                      (tc:fresh-inst (first constructor-types))))
-                                   (partial-type-env-env env)))
+                                   (partial-type-env-env env)
+                                   pending-representations))
                                  ((eq repr-type :native)
                                   repr-arg)
                                  ((eq repr-type :enum)
