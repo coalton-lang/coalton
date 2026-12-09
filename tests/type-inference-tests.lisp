@@ -47,15 +47,15 @@ that its first note mentions NOTE. Return the condition."
          expression (tc:make-variable :allow-result-p t) nil env)
       (declare (ignore type accessors))
       (is (equal (mapcar #'tc:ty-predicate-class preds)
-                 '(coalton/classes:Num coalton/classes:Eq coalton/classes:Num
-                   coalton/classes:Num coalton/classes:Ord)))
+                 '(coalton/classes:HasAdd coalton/classes:Eq coalton/classes:Ring
+                   coalton/classes:Ring coalton/classes:Ord)))
       (destructuring-bind (add comparison less-than)
           (coalton-impl/typechecker/expression:node-values-nodes node)
         (flet ((classes (node)
                  (mapcar #'tc:ty-predicate-class
                          (tc:qualified-ty-predicates
                           (coalton-impl/typechecker/expression:node-type node)))))
-          (is (equal (classes add) '(coalton/classes:Num)))
+          (is (equal (classes add) '(coalton/classes:HasAdd)))
           (is (equal (classes (coalton-impl/typechecker/expression:node-application-rator comparison))
                      '(coalton/classes:Eq)))
           (is (equal (classes less-than) '(coalton/classes:Ord))))))))
