@@ -99,10 +99,9 @@ computed via the extended Euclidean algorithm on $x^{m+n+1}$ and $S(x) \\bmod x^
     (poly:Polynomial Fraction * poly:Polynomial Fraction -> poly:Polynomial Fraction))
   (define (%gosper-resultant a b)
     "Compute $\\operatorname{Res}_n(a(n),b(n+k))$ as a polynomial in $k$."
-    (let lifted-a = (poly:polynomial (map into (poly:coefficients a))))
+    (let lifted-a = (poly:map-coefficients into a))
     (let shifted-b =
-      (poly-shift (poly:polynomial (map into (poly:coefficients b)))
-                  poly:poly-var))
+      (poly-shift (poly:map-coefficients into b) poly:poly-var))
     (poly:resultant lifted-a shifted-b))
 
   (declare %gosper-shifts
@@ -259,7 +258,10 @@ computed via the extended Euclidean algorithm on $x^{m+n+1}$ and $S(x) \\bmod x^
      UFix * UFix * series:PowerSeries :a -> ratio:Ratio (poly:Polynomial :a)))
   (define (pade-approximant m n ps)
     "Return the reduced Padé approximant $P/Q$ with $\\deg P\\le m$, $\\deg Q\\le n$, and $P/Q\\equiv S\\pmod{x^{m+n+1}}$. Signal an error when no approximant regular at zero exists with these bounds."
-    (let order = (+ (+ m n) 1))
+    ;; The modulus x^order itself needs order + 1 coefficient slots.
+    (let size = (the UFix (expect "Pade degree bounds exceed the maximum polynomial length."
+                                  (try-into (+ 2 (+ (to-integer m) (to-integer n)))))))
+    (let order = (1- size))
     (let truncated = (series:series->polynomial order ps))
     (let modulus = (poly:monomial one order))
     (let approximant =
@@ -278,7 +280,7 @@ computed via the extended Euclidean algorithm on $x^{m+n+1}$ and $S(x) \\bmod x^
     (when (or (> (poly:degree numerator) m)
               (> (poly:degree denominator) n)
               (zero? (poly:coeff denominator 0))
-              (nonzero? (rem (- (* truncated denominator) numerator) modulus)))
+              (/= (poly:mul-low order truncated denominator) numerator))
       (error "No Pade approximant exists with these degree bounds."))
     approximant)
 

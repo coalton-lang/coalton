@@ -213,6 +213,39 @@
   (is (== (ratio:numerator mrf) (- cx y)))
   (is (== (ratio:denominator mrf) (+ cx y))))
 
+(define-test test-low-polynomial-products ()
+  ;; A full square would also multiply 100 by itself, overflowing I8.
+  (let checked = (poly:polynomial [(the I8 1) 100]))
+  (is (== (poly:mul-low 1 checked checked) (poly:polynomial [1])))
+  (is (== (poly:pow-low 1 checked 1) (poly:polynomial [1])))
+  (let i = (the (quat:Quaternion Fraction) quat:q-i))
+  (let j = (the (quat:Quaternion Fraction) quat:q-j))
+  (let a = (poly:polynomial [i j]))
+  (let b = (poly:polynomial [j i]))
+  (is (== (poly:coefficients (poly:mul-low 2 a b)) [(* i j) -2]))
+  (is (== (poly:mul-low math:max-bound a b) (* a b)))
+  (is (== (poly:mul-low 0 a b) zero))
+  (is (== (poly:mul-low 3 zero b) zero))
+  ;; The exponent is not limited to a machine index.
+  (let e = (+ (^ (the Integer 2) 85) 1))
+  (let p = (poly:polynomial [1 1]))
+  (is (== (poly:pow-low 2 p e) (poly:polynomial [1 e])))
+  (is (== (poly:pow-low 0 p 0) zero))
+  (is (== (poly:pow-low 3 (the (poly:Polynomial Integer) zero) 0) one))
+  (is (catch (progn (poly:pow-low 0 p -1) False) ((the Panic _) True)))
+  (let t0 = (the (gb:MPoly Integer) (gb:mpoly-var 0)))
+  (let nested = (poly:polynomial [one t0]))
+  (is (== (poly:pow-low 2 nested 3) (poly:polynomial [one (+ t0 (+ t0 t0))]))))
+
+(define-test test-map-polynomial-coefficients ()
+  (let parity = (fn (n) (the Bit (from-int n))))
+  (let p = (poly:polynomial [2 3 0 4]))
+  (let padded = (poly:polynomial [2 3 0 4 0 0]))
+  (let q = (poly:map-coefficients parity p))
+  (is (== q (poly:map-coefficients parity padded)))
+  (is (== (poly:coefficients q) [0 1]))
+  (is (== (poly:map-coefficients parity (poly:polynomial [0 0])) zero)))
+
 (define-test test-power-series ()
   (let x = (the (series:PowerSeries Fraction) series:series-var))
 
@@ -628,6 +661,7 @@
 
   ;; Pade [2/2] approximant of exp(x) = (12 + 6x + x^2) / (12 - 6x + x^2)
   (let sx = (the (series:PowerSeries Fraction) series:series-var))
+  (is (catch (progn (recur:pade-approximant math:max-bound 0 sx) False) ((the Panic _) True)))
   (let pade-exp = (recur:pade-approximant 2 2 (series:series-exp sx)))
   (is (== (ratio:numerator pade-exp) (poly:polynomial [12 6 1])))
   (is (== (ratio:denominator pade-exp) (poly:polynomial [12 -6 1])))

@@ -25,6 +25,7 @@ The resultant $\\operatorname{res}(f, g) = \\det S(f, g)$ of two polynomials of 
    #:coalton/math/integral
    #:coalton/math/real)
   (:local-nicknames
+   (#:bits #:coalton/bits)
    (#:frac #:coalton/math/fraction)
    (#:list #:coalton/list)
    (#:show #:coalton/show)
@@ -35,9 +36,12 @@ The resultant $\\operatorname{res}(f, g) = \\det S(f, g)$ of two polynomials of 
    #:monomial
    #:poly-var
    #:coefficients
+   #:map-coefficients
    #:coeff
    #:degree
    #:leading-coefficient
+   #:mul-low
+   #:pow-low
    #:content
    #:primitive-part
    #:evaluate
@@ -144,6 +148,11 @@ The resultant $\\operatorname{res}(f, g) = \\det S(f, g)$ of two polynomials of 
           (let ((idx (- i 1)))
             (build idx (Cons (vec:index-unsafe idx v) acc))))))
 
+  (declare map-coefficients ((:a -> :b) * Polynomial :a -> Polynomial :b))
+  (define (map-coefficients f (%Polynomial v))
+    "Apply a zero-preserving function $f$ coefficientwise, possibly changing the coefficient type. Implicit zeros are not visited; stored trailing zeros may be visited, so $f(0)=0$ is required. As with `polynomial`, `coefficients` omits trailing zeros of the result."
+    (%Polynomial (map f v)))
+
   (define-instance ((Eq :a) (Additive :a) => Eq (Polynomial :a))
     (define (== (%Polynomial va) (%Polynomial vb))
       (let la = (%effective-length va))
@@ -211,31 +220,64 @@ The resultant $\\operatorname{res}(f, g) = \\det S(f, g)$ of two polynomials of 
               (vec:push! (- ca cb) out)
               (loop (+ i 1)))))))
 
+  (declare %convolve ((Additive :a) (HasMul :a) =>
+                      UFix * vec:Vector :a * vec:Vector :a -> Polynomial :a))
+  (define (%convolve n a b)
+    (let out = (vec:with-initial-element n zero))
+    (let rows = (min n (vec:length a)))
+    (let lb = (vec:length b))
+    (rec outer ((i 0))
+      (when (< i rows)
+        (let ai = (vec:index-unsafe i a))
+        (let count = (min lb (- n i)))
+        (rec inner ((j 0))
+          (when (< j count)
+            (let k = (+ i j))
+            (vec:set! k (+ (vec:index-unsafe k out) (* ai (vec:index-unsafe j b))) out)
+            (inner (+ j 1))))
+        (outer (+ i 1))))
+    (%Polynomial out))
+
+  (declare mul-low ((Additive :a) (HasMul :a) =>
+                    UFix * Polynomial :a * Polynomial :a -> Polynomial :a))
+  (define (mul-low limit (%Polynomial a) (%Polynomial b))
+    "Return the terms of $ab$ of degree less than `limit`, without computing higher terms. A zero limit gives the zero polynomial. This truncates the output; it does not certify the precision of either input."
+    (let la = (min limit (vec:length a)))
+    (let lb = (vec:length b))
+    (when (or (zero? la) (zero? lb)) (return zero))
+    ;; Cap the sum before adding so even the largest UFix limit is safe.
+    (%convolve (+ la (min (- limit la) (- lb 1))) a b))
+
   (define-instance ((Additive :a) (HasMul :a) => HasMul (Polynomial :a))
-    (define (* (%Polynomial va) (%Polynomial vb))
-      (let la = (vec:length va))
-      (let lb = (vec:length vb))
-      (if (or (== la 0) (== lb 0))
-          zero
-          (let ((n (- (+ la lb) 1))
-                (out (vec:with-initial-element n zero)))
-            (rec outer ((i 0))
-              (if (== i la)
-                  (%Polynomial out)
-                  (let ((ai (vec:index-unsafe i va)))
-                    (rec inner ((j 0))
-                      (when (< j lb)
-                        (let k = (+ i j))
-                        (vec:set! k (+ (vec:index-unsafe k out)
-                                       (* ai (vec:index-unsafe j vb)))
-                                  out)
-                        (inner (+ j 1))))
-                    (outer (+ i 1)))))))))
+    (define (* (%Polynomial a) (%Polynomial b))
+      (let la = (vec:length a))
+      (let lb = (vec:length b))
+      (when (or (zero? la) (zero? lb)) (return zero))
+      (let n = (expect "Polynomial product exceeds the maximum length."
+                       (try-into (+ (to-integer la) (to-integer (- lb 1))))))
+      (%convolve n a b)))
 
   (define-instance (Semiring :a => Multiplicative (Polynomial :a))
     (define one (constant-polynomial one)))
 
   (define-instance (Semiring :a => Semiring (Polynomial :a)))
+
+  (declare pow-low ((Semiring :a) (Integral :e) => UFix * Polynomial :a * :e -> Polynomial :a))
+  (define (pow-low limit p exponent)
+    "Return $p^e \\bmod x^N$ for a nonnegative exponent and `limit` $N$, truncating each product. The zeroth power is one for a positive limit; at limit zero every result is zero."
+    (let e = (to-integer exponent))
+    (when (< e 0) (error "pow-low requires a nonnegative exponent."))
+    (when (zero? limit) (return zero))
+    (when (zero? e) (return one))
+    (let v = (%poly-vec p))
+    (let base = (if (< limit (vec:length v)) (%Polynomial (vec:subseq v 0 limit)) p))
+    (rec power ((remaining (1- (bits:bit-length e))) (acc base))
+      (cond
+        ((zero? remaining) acc)
+        (True
+         (let i = (1- remaining))
+         (let square = (mul-low limit acc acc))
+         (power i (if (zero? (bits:ldb 1 i e)) square (mul-low limit square base)))))))
 
   (define-instance (Ring :a => Ring (Polynomial :a))
     (inline)
