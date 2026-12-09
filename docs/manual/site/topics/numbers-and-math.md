@@ -596,6 +596,32 @@ normal forms and `nfield` to algebraic number fields.
 (named-readtables:in-readtable coalton:coalton)
 ```
 
+### Refining an exact linear system
+
+The solutions of $x+2y=3$ over the rationals are $(3,0)+t(-2,1)$.
+`solve-affine` returns this particular point and basis, or `None` when
+the equations are inconsistent. To impose $y=1$ without re-solving the
+first equation, evaluate the new row on the point and each direction:
+
+```lisp
+(coalton
+  (progn
+    (let a = (mat:from-rows [[(the Fraction 1) 2]]))
+    (let (Tuple point basis) = (unwrap (mat:solve-affine a [3])))
+    (let y = (fn (v) (coalton/list:nth 1 v)))
+    (mat:impose-row
+      (fn (u v s) (coalton/list:zipWith (fn (ui vi) (- ui (* vi s))) u v))
+      (- (y point) 1) point (map (fn (v) #[v (y v)]) basis))))
+;; => (Some #[[1 1] []])
+```
+
+An empty basis means the solution is unique. `impose-row` removes the
+first direction on which the row is nonzero and preserves the order of
+the others. The subtraction callback lets the same operation work on
+other representations: for polynomials over a field, use
+`(fn (u v s) (- u (scale s v)))`. With a non-mutating callback the old
+space remains available, including when the new row is inconsistent.
+
 ### Solving a square floating-point system
 
 The first coefficient below is nonzero, but dividing by it would magnify

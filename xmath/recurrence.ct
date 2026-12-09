@@ -88,13 +88,6 @@ computed via the extended Euclidean algorithm on $x^{m+n+1}$ and $S(x) \\bmod x^
     (ratio::%Ratio (poly-shift (ratio:numerator rational) c)
                    (poly-shift (ratio:denominator rational) c)))
 
-  (declare %recurrence-tabulate (UFix * (UFix -> :a) -> List :a))
-  (define (%recurrence-tabulate count f)
-    (rec build ((i count) (acc Nil))
-      (if (zero? i)
-          acc
-          (build (- i 1) (Cons (f (- i 1)) acc)))))
-
   (declare %gosper-resultant
     (poly:Polynomial Fraction * poly:Polynomial Fraction -> poly:Polynomial Fraction))
   (define (%gosper-resultant a b)
@@ -196,41 +189,18 @@ computed via the extended Euclidean algorithm on $x^{m+n+1}$ and $S(x) \\bmod x^
                              (+ bound (to-integer (max (poly:degree q) (poly:degree r)))))))
        (when (> (* rows (+ 2 bound)) (to-integer (the UFix coalton/math/bounded:max-bound)))
          (error "Gosper coefficient system exceeds the maximum matrix size."))
-       (let ((width (the UFix (from-int (+ bound 1))))
-             (height (the UFix (from-int rows)))
-             (columns
-               (%list-vector
-                (%recurrence-tabulate width
-                  (fn (j)
-                    (let monomial = (poly:monomial one j))
-                    (- (* q (poly-shift monomial one)) (* r monomial))))))
-             (augmented
-               (mat:from-rows
-                (%recurrence-tabulate height
-                  (fn (i)
-                    (%recurrence-tabulate (+ width 1)
-                      (fn (j)
-                        (if (== j width)
-                            (poly:coeff p i)
-                            (poly:coeff (vec:index-unsafe j columns) i)))))))))
-         ;; solve-vector requires a nonsingular square matrix; rref also
-         ;; handles rectangular systems and polynomial homogeneous solutions.
-         (let (values reduced pivots) = (mat:rref augmented))
-         (if (list:any (fn (j) (== j width)) pivots)
-             None
-             (let ((solution (vec:with-initial-element width zero)))
-               (rec fill ((rest pivots) (i 0))
-                 (match rest
-                   ((Nil) (values))
-                   ((Cons j more)
-                    (vec:set! j (mat:entry reduced i width) solution)
-                    (fill more (+ i 1)))))
-               (let f =
-                 (poly:polynomial
-                  (%recurrence-tabulate width (fn (j) (vec:index-unsafe j solution)))))
-               (if (== (- (* q (poly-shift f one)) (* r f)) p)
-                   (Some f)
-                   None)))))))
+       (let width = (the UFix (from-int (+ bound 1))))
+       (let height = (the UFix (from-int rows)))
+       (let columns = [(let ((term (poly:monomial one j)))
+                         (- (* q (poly-shift term one)) (* r term)))
+                       :for j :below width])
+       (let system = (mat:matrix height width
+                      [(poly:coeff column i) :for i :below height :for column :in columns]))
+       (match (mat:solve-affine system [(poly:coeff p i) :for i :below height])
+         ((None) None)
+         ((Some (Tuple solution _))
+          (let f = (poly:polynomial solution))
+          (if (== (- (* q (poly-shift f one)) (* r f)) p) (Some f) None))))))
 
   (declare gosper-solve
     (ratio:Ratio (poly:Polynomial Fraction) ->
