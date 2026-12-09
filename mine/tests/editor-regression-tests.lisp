@@ -10,7 +10,7 @@
 
 (defun %editor-temp-path ()
   (merge-pathnames (make-pathname :name (format nil "mine-editor-~A-~X" (gensym)
-                                              (random most-positive-fixnum (make-random-state t)))
+                                              (%random-name-suffix))
                                 :type "ct")
                   (uiop:temporary-directory)))
 

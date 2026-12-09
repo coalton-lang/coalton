@@ -2,7 +2,8 @@
   (:use #:coalton #:coalton-prelude)
   (:local-nicknames
    (#:parser #:mine/project/asdf-parser)
-   (#:model #:mine/project/asdf-model))
+   (#:model #:mine/project/asdf-model)
+   (#:rand #:coalton/random))
   (:export
    #:guess-entry-point
    #:write-build-script
@@ -225,10 +226,10 @@ Directory entry and CheckSum."
 
 (cl:defun %write-build-script-cl (asd-path output-path entry-point)
   "Write a Lisp build script to /tmp/mine-build-script.lisp. Returns the path."
-  (cl:let ((path (cl:format cl:nil "~Amine-build-~A-~A.lisp"
+  (cl:let ((path (cl:format cl:nil "~Amine-build-~A-~16,'0X.lisp"
                             (uiop:temporary-directory)
                             (cl:get-universal-time)
-                            (cl:random 1000000)))
+                            (coalton (rand:draw-u64! (rand:make-os-entropy)))))
            (pkg-names '("MINE/APP/MINE" "MINE/APP/STATE"
                          "MINE/APP/LAYOUT" "MINE/APP/NAVIGATION"
                          "MINE/PANE/EDITOR" "MINE/PANE/MENUBAR"

@@ -7,6 +7,7 @@
   (:documentation "Tests of the runtime underlying coalton/threads.")
   (:local-nicknames
    (#:backend #:coalton/threads/backend)
+   (#:rand #:coalton/random)
    (#:rt #:coalton/threads/runtime)))
 
 (defpackage #:coalton-native-tests/threads

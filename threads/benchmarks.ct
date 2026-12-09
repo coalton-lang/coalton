@@ -17,6 +17,7 @@
    (#:iter #:coalton/iterator)
    (#:math #:coalton/math)
    (#:par #:coalton/threads/parallel)
+   (#:rand #:coalton/random)
    (#:seq #:coalton/seq)
    (#:vec #:coalton/vector))
   (:export
@@ -151,11 +152,14 @@
 
   (declare random-vector (UFix -> Vector Integer))
   (define (random-vector n)
+    "A vector of `n` integers drawn uniformly below $10^9$ from a fixed seed, so that every run sorts the same input."
+    (let gen = (the rand:Xoshiro256 (rand:seed-from-u64 1)))
+    (let dist = (rand:uniform 0 1000000000))
     (let ((v (vec:with-capacity n)))
       (for ((declare i UFix)
             (i 0 (1+ i)))
         :repeat n
-        (vec:push! (lisp (-> Integer) () (cl:random 1000000000)) v))
+        (vec:push! (rand:draw! gen dist) v))
       v)))
 
 (cl:defun seconds ()

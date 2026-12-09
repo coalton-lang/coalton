@@ -35,7 +35,8 @@ trailing slash.")
    (#:vec #:coalton/vector)
    (#:res #:coalton/result)
    (#:types #:coalton/types)
-   (#:char #:coalton/char))
+   (#:char #:coalton/char)
+   (#:rand #:coalton/random))
   (:export
 
    #:Pathname
@@ -690,37 +691,51 @@ If THUNK returns `Ok` but closing the stream fails, return the error from closin
                             (%handle-file-effect (cl:setf uiop:*temporary-directory* p))))
                         path))
 
-  (declare %make-temp-dir-pathname (Void -> Pathname))
+  (declare %temp-name-suffix (Void -> Result FileError U64))
+  (define (%temp-name-suffix)
+    "A random word for the name of a temporary file or directory. It comes from `OsEntropy`, so that the name cannot be predicted."
+    (catch (Ok (rand:draw-u64! (rand:make-os-entropy)))
+      ((the Panic p)
+       (Err (FileError (str:concat "Could not draw a random name for a temporary file: "
+                                   (exception:message p)))))))
+
+  (declare %make-temp-dir-pathname (Void -> Result FileError Pathname))
   (define (%make-temp-dir-pathname)
     "Makes a temporary directory pathname."
-    (merge (%temp-directory)
-           (lisp (:clonable t) (-> Pathname) ()
-             (cl:pathname
-              (cl:format cl:nil "~acoal~36R-tmp/"
-                         (uiop:temporary-directory)
-                         (cl:random (cl:expt 36 8)))))))
+    (do
+     (suffix <- (%temp-name-suffix))
+     (pure (merge (%temp-directory)
+                  (lisp (:clonable t) (-> Pathname) (suffix)
+                    (cl:pathname
+                     (cl:format cl:nil "~acoal~36R-tmp/"
+                                (uiop:temporary-directory)
+                                suffix)))))))
 
-  (declare %make-temp-file-pathname (String -> Pathname))
+  (declare %make-temp-file-pathname (String -> Result FileError Pathname))
   (define (%make-temp-file-pathname file-ext)
     "Makes a pathname of a file in the temporary directory.
 File extensions need to include `.`, like \".txt\"."
-    (merge (%temp-directory)
-           (lisp (:clonable t) (-> Pathname) (file-ext)
-             (cl:pathname
-              (cl:format cl:nil "~36R-tmp~A"
-                         (cl:random (cl:expt 36 8))
-                         file-ext)))))
+    (do
+     (suffix <- (%temp-name-suffix))
+     (pure (merge (%temp-directory)
+                  (lisp (:clonable t) (-> Pathname) (suffix file-ext)
+                    (cl:pathname
+                     (cl:format cl:nil "~36R-tmp~A"
+                                suffix
+                                file-ext)))))))
 
   (declare create-temp-directory! (Void -> (Result FileError Pathname)))
   (define (create-temp-directory!)
     "This configures a default temporary directory for use."
-    (create-directory! (%make-temp-dir-pathname)))
+    (do
+     (path <- (%make-temp-dir-pathname))
+     (create-directory! path)))
 
   (declare create-temp-file! (&key (:extension String) -> (Result FileError Pathname)))
   (define (create-temp-file! &key (extension ""))
     "Create a temporary file path, optionally ending in EXTENSION."
-    (let filepath = (%make-temp-file-pathname extension))
     (do
+     (filepath <- (%make-temp-file-pathname extension))
      (lisp (:clonable t) (-> (Result FileError Unit)) (filepath)
        (%handle-file-effect
         (cl:close (cl:open filepath :direction :output :if-does-not-exist :create))))
@@ -734,7 +749,7 @@ File extensions need to include `.`, like \".txt\"."
                            -> (Result FileError :b)))
   (define (with-temp-file thunk &key (extension ""))
     "Perform THUNK on a stream for a temporary file, optionally ending in EXTENSION. The stream is closed and the file deleted afterwards."
-    (let file = (%make-temp-file-pathname extension))
+    (let file = (need (%make-temp-file-pathname extension)))
     (protect (with-open-file file thunk :direction Bidirectional :if-exists Overwrite)
       (let _ = (delete-file! file))
       Unit))
