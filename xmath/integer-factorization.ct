@@ -16,7 +16,7 @@
    (#:modular #:coalton/xmath/modular))
   (:export
    #:Primality #:ProvenPrime #:CompositeOrUnit #:ProbablePrime
-   #:primality
+   #:primality #:strip-factor
    #:Factorization
    #:FactorizationResult #:ZeroFactorization #:CompleteFactorization #:PartialFactorization
    #:factor-integer #:factor-integer-exact))
@@ -38,7 +38,7 @@
   (declare small-primes (List Integer))
   (define small-primes [2 3 5 7 11 13 17 19 23 29 31 37 41])
 
-  ;; For positive n, extract the odd part and the exact exponent of two.
+  ;; For nonzero n, extract the signed odd part and the exact exponent of two.
   (declare remove-twos (Integer -> Integer * Integer))
   (define (remove-twos n)
     (let s = (lisp (-> Integer) (n)
@@ -105,6 +105,7 @@
   ;; even when a small prime occurs with a very high multiplicity.
   (declare remove-power (Integer * Integer -> Integer * Integer))
   (define (remove-power n p)
+    (when (== p 2) (return (remove-twos n)))
     (let (values q r) = (quotrem n p))
     (cond
       ((nonzero? r) (values n 0))
@@ -115,13 +116,21 @@
            (values m/p (+ 2 (* 2 k)))
            (values m (+ 1 (* 2 k)))))))
 
+  (declare strip-factor (Integer * Integer -> Optional (Tuple Integer Integer)))
+  (define (strip-factor base n)
+    "For $b\\ge 2$ and $n\\ne 0$, return `Some` of the multiplicity $k$ and signed cofactor $u$ such that $n=b^k u$ and $b\\nmid u$. The base need not be prime, and the cofactor need not be coprime to a composite base. Return `None` for zero, which has no finite multiplicity. Signal an error for an invalid base."
+    (when (< base 2) (error "strip-factor requires a base of at least two."))
+    (when (zero? n) (return None))
+    (let (values u k) = (remove-power n base))
+    (Some (Tuple k u)))
+
   (declare strip-small (Integer -> Integer * (List (Tuple Integer Integer))))
   (define (strip-small n)
     (rec strip ((m n) (ps small-primes) (found Nil))
       (match ps
         ((Nil) (values m found))
         ((Cons p rest)
-         (let (values q k) = (if (== p 2) (remove-twos m) (remove-power m p)))
+         (let (values q k) = (remove-power m p))
          (strip q rest (if (== k 0) found (Cons (Tuple p k) found)))))))
 
   ;; Integer bisection; the power-of-two bounds keep all products O(bits) bits.
