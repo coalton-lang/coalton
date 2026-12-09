@@ -747,6 +747,11 @@ speaking, the following kinds of transformations happen:
   (labels ((get-named-superclass (class name)
              (cdr (assoc name (tc:ty-class-superclass-map class) :test #'equal)))
 
+           (fixed-by-p (superclass-pred pred)
+             (subsetp (tc:type-variables superclass-pred)
+                      (tc:type-variables pred)
+                      :test #'tc:ty=))
+
            (handle-static-superclass (node bound-variables)
              (declare (type util:symbol-list bound-variables))
 
@@ -778,11 +783,23 @@ speaking, the following kinds of transformations happen:
 
                     (superclass-pred (tc:apply-substitution subs superclass-pred)))
 
+               ;; The class head does not fix a superclass type absent from
+               ;; it. Functional dependencies do, as they did when the
+               ;; dictionary was built.
+               (unless (fixed-by-p superclass-pred pred)
+                 (setf superclass-pred
+                       (nth (position superclass-name superclass-dict :key #'cdr)
+                            (tc:instance-superclass-obligations env pred nil))))
+
                ;; A superclass field carries the evidence chosen when its
                ;; enclosing dictionary was built. Overlap makes that choice
                ;; observable, so it cannot be reconstructed from its type.
-               (unless (or (tc:class-has-overlap-p env (tc:ty-predicate-class pred))
-                           (tc:class-has-overlap-p env (tc:ty-predicate-class superclass-pred)))
+               ;; Neither can a hidden type left unknown by improvement.
+               ;; Check the latter first: an overlap check records that
+               ;; this code relies on the class staying closed.
+               (when (and (fixed-by-p superclass-pred pred)
+                          (not (tc:class-has-overlap-p env (tc:ty-predicate-class pred)))
+                          (not (tc:class-has-overlap-p env (tc:ty-predicate-class superclass-pred))))
                  (resolve-static-dict superclass-pred nil env)))))
 
     (traverse-with-binding-list

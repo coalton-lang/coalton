@@ -56,6 +56,37 @@
     (is (equal "unit" (codegen-test-eval "(the String (right-value Unit))")))
     (is (= 73 (codegen-test-eval "(the Integer (right-value True))")))))
 
+(deftest inline-hidden-superclass-fields ()
+  ;; See https://github.com/coalton-lang/coalton/issues/2167
+  ;; Inlining exposes superclass fields of static dictionaries. Only the
+  ;; functional dependency determines the type absent from the Child head.
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-class (Parent :x :value (:x -> :value))
+        (parent-value (:x -> :value))
+        (parent-name (:x -> String)))
+      (define-class (Parent :x :value => Child :x))
+      (define-instance (Parent Boolean Integer)
+        (define (parent-value _) 73)
+        (define (parent-name _) \"boolean\"))
+      (define-instance (Child Boolean))
+
+      (inline)
+      (declare via-child ((Child :x) (Parent :x :value) => :x -> :value))
+      (define (via-child x) (parent-value x))
+
+      ;; The hidden type does not occur in this signature at all.
+      (inline)
+      (declare hidden-name (Child :x => :x -> String))
+      (define (hidden-name x) (parent-name x))
+
+      (declare value-caller (Boolean -> Integer))
+      (define (value-caller x) (via-child x))
+      (declare name-caller (Boolean -> String))
+      (define (name-caller x) (hidden-name x))")
+    (is (= 73 (codegen-test-eval "(value-caller True)")))
+    (is (equal "boolean" (codegen-test-eval "(name-caller True)")))))
+
 (defun codegen-test-event-recorder ()
   (codegen-test-compile
    "(declare observe (Integer -> Integer))
