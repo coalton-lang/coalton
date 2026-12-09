@@ -79,6 +79,7 @@
                              (:file "lisp-type")
                              (:file "context-reduction")
                              (:file "stage-1")
+                             (:file "predicate-evidence")
                              (:file "pattern")
                              (:file "expression")
                              (:file "control-flow")

@@ -123,6 +123,12 @@ There are other modules to handle more specific things, but the bulk of the "typ
 
 ### GADT result proofs
 
+`src/typechecker/define.lisp` owns the lifetime of pattern evidence. It passes
+the current reflection scope to `src/typechecker/predicate-evidence.lisp`,
+which improves predicate types and checks whether hidden obligations can be
+discharged. A saved arm can tell the solver that a dictionary might supply a
+predicate; that can rule out a competing instance, but it is not itself proof.
+
 A constructor's index equations are local to its arm. When a named match
 result has not yet acquired its final type, an enclosing explicit binding can
 retain result-dependent predicate obligations and the arm's equations.
