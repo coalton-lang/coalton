@@ -857,6 +857,12 @@ appear in the list, sorted and paired with their multiplicities. Both units
 have empty lists. Zero has no finite prime factorization: `factor-integer`
 returns `ZeroFactorization` and `factor-integer-exact` returns `None`.
 
+When only the multiplicity of one base is needed, `strip-factor` does not
+factor the rest. For example, `(ifact:strip-factor 6 -72)` returns
+`(Some #[2 -2])`: $-72=6^2(-2)$ and $6$ does not divide $-2$. A composite
+base need not be coprime to the remaining factor. Zero returns `None`
+because it is divisible by every power.
+
 Use `factor-integer` when an unfinished answer is preferable to a long
 exhaustive search. It strips small factors, detects exact powers, and uses
 Brent's batched Pollard rho with restarts to split composites. `:rho-steps`

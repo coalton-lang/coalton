@@ -50,6 +50,15 @@
           (_ (is False))))
       (check (+ n 1)))))
 
+(define-test test-strip-factor ()
+  ;; A cofactor of a composite base need not be coprime to that base.
+  (is (== (ifact:strip-factor 9 (* -3 (^ 9 170))) (Some #[170 -3])))
+  (is (== (ifact:strip-factor 2 (* -5 (^ 2 301))) (Some #[301 -5])))
+  (is (== (ifact:strip-factor 10 -1) (Some #[0 -1])))
+  (is (== (ifact:strip-factor 3 14) (Some #[0 14])))
+  (is (== (ifact:strip-factor 3 0) None))
+  (is (catch (progn (ifact:strip-factor 1 0) False) ((the Panic _) True))))
+
 (define-test test-integer-factorization-powers ()
   ;; Remove both a large valuation and an odd prime power with no rho budget.
   (let p = 4294967291)
