@@ -507,7 +507,11 @@ differentiation, and exact geometry, load the `"coalton/xmath"` ASDF system:
 
 - **`coalton/xmath/polynomial`**: Univariate and recursive multivariate
   polynomials ($R[x]$ and $R[x][y]\cdots$), including polynomial GCDs,
-  resultants, and square-free factorization.
+  resultants, and square-free factorization. `mul-low` and `pow-low`
+  compute only terms of degree below an exclusive bound, without division.
+  This bounds the output, not how many input coefficients are known.
+  `map-coefficients` can change the coefficient type: the function must
+  send zero to zero, since a polynomial may omit trailing zeros.
 - **`coalton/xmath/polynomial-factor`**: [Complete univariate factorization](#factoring-a-polynomial-completely)
   over finite fields, the integers, and the rationals.
 - **`coalton/xmath/number-field`**: [Arithmetic in a number field](#working-in-a-number-field),

@@ -24,11 +24,6 @@
 (cl:declaim #.coalton-impl/settings:*coalton-optimize-library*)
 
 (coalton-toplevel
-  (declare %map-coefficients
-    ((Eq :a) (Additive :a) => (:a -> :b) * Polynomial :a -> Polynomial :b))
-  (define (%map-coefficients f g)
-    (poly:polynomial (map f (poly:coefficients g))))
-
   (declare %finite-layers
     (ff:FiniteField :a => Polynomial :a * UFix -> List (Tuple (Polynomial :a) UFix)))
   (define (%finite-layers f multiplicity)
@@ -127,7 +122,7 @@
 
   (declare %coefficient-mod (Integer * Polynomial Integer -> Polynomial Integer))
   (define (%coefficient-mod m f)
-    (%map-coefficients (fn (c) (mod c m)) f))
+    (poly:map-coefficients (fn (c) (mod c m)) f))
 
   (declare %center (Integer * Integer -> Integer))
   (define (%center m c)
@@ -147,7 +142,7 @@
                 ((Cons g gs)
                  (let next = (%coefficient-mod m (* product g)))
                  (let candidate = (poly:primitive-part
-                                   (%map-coefficients (fn (c) (%center m c)) (scale lc next))))
+                                   (poly:map-coefficients (fn (c) (%center m c)) (scale lc next))))
                  (let selected = (Cons g chosen))
                  (match (exact-quot f candidate)
                    ((Some _) (Some (Tuple3 candidate selected (list:append gs excluded))))
@@ -172,7 +167,7 @@
                          List (Polynomial :a) -> Integer * List (Polynomial Integer)))
   (define (%lift representative p f factors)
     (let a = (poly:leading-coefficient f))
-    (let fbar = (%map-coefficients from-int f))
+    (let fbar = (poly:map-coefficients from-int f))
     ;; For each g_i precompute the inverse of a product_{j != i} g_j modulo g_i.
     (let inverses = (map (fn (g) (expect "Hensel lift requires coprime modular factors."
                                          (modmath:mod-inv (exact-div fbar g) g)))
@@ -182,20 +177,20 @@
     ;; clears the unknown leading coefficient before symmetric reconstruction.
     (let threshold = (* (* (* 2 a) (^ 2 (poly:degree f)))
                         (fold (fn (s c) (+ s (abs c))) 0 (poly:coefficients f))))
-    (rec lift ((m p) (gs (map (fn (g) (%map-coefficients representative g)) factors)))
+    (rec lift ((m p) (gs (map (fn (g) (poly:map-coefficients representative g)) factors)))
       (cond
         ((> m threshold) (values m gs))
         (True
          (let mp = (* m p))
          (let product = (fold (fn (h g) (%coefficient-mod mp (* h g))) (into a) gs))
          (let discrepancy =
-           (%map-coefficients (fn (c) (from-int (exact-div c m))) (- f product)))
+           (poly:map-coefficients (fn (c) (from-int (exact-div c m))) (- f product)))
          ;; If g_i is corrected by m*d_i, the cross terms vanish modulo mp.
          ;; Reducing the error equation separately modulo each g_i gives d_i.
          (let corrections =
            (list:zipWith (fn (g inverse)
-                           (%map-coefficients representative
-                                              (modmath:mod-mul discrepancy inverse g)))
+                           (poly:map-coefficients representative
+                                                  (modmath:mod-mul discrepancy inverse g)))
                          factors inverses))
          (lift mp (list:zipWith (fn (g delta) (+ g (scale m delta))) gs corrections))))))
 
@@ -203,7 +198,7 @@
     (ff:KnownField :tag Integer =>
      types:Proxy (ff:Fp :tag) * Polynomial Integer -> Optional (List (Polynomial Integer))))
   (define (%at-prime field f)
-    (let g = (%map-coefficients (fn (c) (types:as-proxy-of (from-int c) field)) f))
+    (let g = (poly:map-coefficients (fn (c) (types:as-proxy-of (from-int c) field)) f))
     (cond
       ((or (/= (poly:degree g) (poly:degree f))
            (/= (gcd g (poly:differentiate g)) one))
@@ -300,7 +295,7 @@
   (declare %clear-denominators (Polynomial Fraction -> Polynomial Integer))
   (define (%clear-denominators f)
     (let d = (fold (fn (k c) (lcm k (frac:denominator c))) 1 (poly:coefficients f)))
-    (poly:primitive-part (%map-coefficients (fn (c) (frac:numerator (* (from-int d) c))) f)))
+    (poly:primitive-part (poly:map-coefficients (fn (c) (frac:numerator (* (from-int d) c))) f)))
 
   (declare %integer-factors (Polynomial Fraction -> List (Tuple (Polynomial Integer) UFix)))
   (define (%integer-factors f)
@@ -315,14 +310,14 @@
   (define (factor-integer f)
     "Return `(values signed-content factors)` over $\\mathbb{Z}[x]$. Each listed factor is primitive, irreducible and positive-leading. The scalar is the unit (leading sign) times the nonnegative integer content; its prime factorization is a separate integer operation. Hensel lifting and exhaustive recombination have no search cutoff."
     (let c = (* (unit-part (poly:leading-coefficient f)) (poly:content f)))
-    (values c (%integer-factors (%map-coefficients from-int f))))
+    (values c (%integer-factors (poly:map-coefficients from-int f))))
 
   (declare factor-rational
     (Polynomial Fraction -> Fraction * List (Tuple (Polynomial Fraction) UFix)))
   (define (factor-rational f)
     "Return `(values lc factors)` over $\\mathbb{Q}[x]$. Factors are distinct monic irreducibles, not just square-free pieces or linear factors; zero and constants return `(values lc Nil)`."
     (values (poly:leading-coefficient f)
-            (map (fn ((Tuple g i)) (Tuple (normal-part (%map-coefficients from-int g)) i))
+            (map (fn ((Tuple g i)) (Tuple (normal-part (poly:map-coefficients from-int g)) i))
                  (%integer-factors f))))
 
   (declare irreducible-rational? (Polynomial Fraction -> Boolean))

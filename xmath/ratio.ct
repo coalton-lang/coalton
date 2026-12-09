@@ -375,7 +375,7 @@ Returns `one` when $h = 0$."
       (True
        (let ((db (poly:differentiate b))
              (n (poly:degree b))
-             (bx (poly:polynomial (map into (poly:coefficients b))))
+             (bx (poly:map-coefficients into b))
              (gx (rec build ((k n) (acc Nil))
                    (if (== k 0)
                        (poly:polynomial acc)
