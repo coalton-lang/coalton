@@ -601,7 +601,7 @@ roundoff. `solve-pivoted-vector` exchanges the rows before eliminating:
 (coalton
   (let ((a (mat:from-rows [[1.0d-20 1] [1 1]])))
     (mat:solve-pivoted-vector 1.0d-12 a [1 2])))
-;; => (Ok (Tuple (1.0d0 1.0d0) 0.0d0))
+;; => (Ok #[(1.0d0 1.0d0) 0.0d0])
 ```
 
 The first argument is a dimensionless tolerance you choose, finite and in
@@ -733,7 +733,7 @@ of the same graph:
                              (sg:Edge 0 2 (sg:MinFinite 9))])))
     (Tuple (mat:entry (sg:walks-of-length 1 routes) 0 2)
            (mat:entry (sg:all-pairs-closure routes) 0 2))))
-;; => (Tuple (MinFinite 9) (MinFinite 3))
+;; => #[(MinFinite 9) (MinFinite 3)]
 ```
 
 A missing route is `MinNoPath`; a route that can pass through a negative
@@ -789,7 +789,7 @@ $\mathbb{F}_4$.
         (spectrum (unwrap (ff:ntt samples))))
     (Tuple (== spectrum [10 7 15 6])
            (== (ff:inverse-ntt spectrum) (Some samples)))))
-;; => (Tuple True True)
+;; => #[True True]
 ```
 
 ### Clifford products and their metrics
@@ -842,7 +842,7 @@ matching blade coefficients independently of the metric.
 
 ```lisp
 (coalton (ifact:factor-integer-exact -360))
-;; => (Some (Factorization -1 [(Tuple 2 3) (Tuple 3 2) (Tuple 5 1)]))
+;; => (Some (Factorization -1 [#[2 3] #[3 2] #[5 1]]))
 
 (coalton (ifact:factor-integer 3127 :rho-steps 0))
 ;; => (PartialFactorization (Factorization 1 []) 3127)
