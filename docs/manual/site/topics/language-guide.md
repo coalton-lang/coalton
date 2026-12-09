@@ -1486,11 +1486,12 @@ Coalton also supports non-unwinding handlers and restarts (`define-resumption`, 
 To catch any exception—including arbitrary Common Lisp `error` conditions—use a wildcard `_` pattern in `catch`:
 
 ```lisp
-(declare divide-by-random (Integer * Integer -> Integer))
-(define (divide-by-random r m)
-  "Divide `r` by a random integer between `0` and `m`.
-   If the divisor is `0`, print a trace message and return `0`."
-  (catch (lisp (-> Integer) (r m) (cl:/ r (cl:random m)))
+(declare divide-by-random! (rand:DefaultGenerator * Integer * Integer -> Integer))
+(define (divide-by-random! gen r m)
+  "Divide `r` by a random integer from `0` to `m - 1`, drawn from `gen`, rounding toward zero.
+   If the divisor is `0`, or `m` is not positive, print a trace message and return `0`."
+  (catch (let ((divisor (rand:draw! gen (rand:uniform 0 m))))
+           (lisp (-> Integer) (r divisor) (cl:truncate r divisor)))
     (_ (trace "An error was received")
        0)))
 ```
@@ -1641,10 +1642,10 @@ Coalton can embed raw Common Lisp expressions using `lisp`:
 
 ```lisp
 (coalton-toplevel
-  (declare random-int (Integer -> Integer))
-  (define (random-int n)
-    (lisp (-> Integer) (n)
-      (cl:random n))))
+  (declare bit-length (Integer -> UFix))
+  (define (bit-length n)
+    (lisp (-> UFix) (n)
+      (cl:integer-length n))))
 ```
 
 The syntax is:

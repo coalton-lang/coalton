@@ -8,12 +8,16 @@
   (app::%coalton-optional-value-or-nil
    (mine/buffer/manager:bufmgr-current (mine/app/state:get-bufmgr state))))
 
+(defun %random-name-suffix ()
+  "A random 64-bit integer from the operating system, to make the names of temporary files and directories unique."
+  (coalton:coalton (coalton/random:draw-u64! (coalton/random:make-os-entropy))))
+
 (defmacro with-test-directory ((directory) &body body)
   "Run BODY with a fresh temporary directory and remove only that directory."
   `(let ((,directory
            (merge-pathnames
             (format nil "mine-regression-~A-~X/" (symbol-name (gensym))
-                    (random most-positive-fixnum (make-random-state t)))
+                    (%random-name-suffix))
             (uiop:temporary-directory))))
      (ensure-directories-exist ,directory)
      (unwind-protect (progn ,@body)

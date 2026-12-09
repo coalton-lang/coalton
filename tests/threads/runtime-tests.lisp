@@ -65,6 +65,18 @@ thread, so that test assertions in it are recorded."
            (when (eq ,old (backend:compare-and-swap ,place ,old ,new))
              (return ,new)))))))
 
+(defun make-random-below (seed)
+  "Return a function of N that draws integers uniformly below N from a generator seeded with SEED."
+  (let ((gen (coalton:coalton
+               (coalton:the rand:Xoshiro256
+                 (rand:seed-from-u64 (coalton:lisp (coalton:-> coalton:U64) () seed)))))
+        (draw (coalton:coalton
+                (coalton:fn (gen n)
+                  (rand:draw! (coalton:the rand:Xoshiro256 gen)
+                              (rand:uniform 0 (coalton:the coalton:UFix n)))))))
+    (lambda (n)
+      (coalton:call-coalton-function draw gen n))))
+
 (defun wait-until (predicate &optional (seconds 2))
   "Wait, for up to SECONDS seconds, until PREDICATE returns true, and
 return its last value."
@@ -1003,10 +1015,11 @@ before they sleep, longer on a busy machine."
   (with-worker-count (4)
     (with-deadline (60)
       (flet ((check (n)
-               (let ((vector (make-array n :adjustable t :fill-pointer n)))
+               (let ((vector (make-array n :adjustable t :fill-pointer n))
+                     (random-below (make-random-below n)))
                  (dotimes (i n)
                    ;; Many duplicate keys, tagged with their original position.
-                   (setf (aref vector i) (cons (random 100) i)))
+                   (setf (aref vector i) (cons (funcall random-below 100) i)))
                  (rt:parallel-sort vector (lambda (a b) (< (car a) (car b))))
                  (is (loop :for i :from 1 :below n
                            :always (let ((a (aref vector (1- i)))
@@ -1017,7 +1030,8 @@ before they sleep, longer on a busy machine."
         (dolist (n '(0 1 2 15 16 17 2047 2048 2049 5000 100000))
           (check n)))
       ;; An error in the predicate leaves the vector unchanged.
-      (let* ((original (cons 500 (loop :for i :below 10000 :collect (random 1000))))
+      (let* ((random-below (make-random-below 0))
+             (original (cons 500 (loop :for i :below 10000 :collect (funcall random-below 1000))))
              (vector (coerce original 'vector)))
         (is (eq :failed (handler-case (rt:parallel-sort vector
                                                         (lambda (a b)

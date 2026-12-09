@@ -1337,11 +1337,12 @@ Coaltonの例外処理システムは未完成であり、現在も進化の途�
 Common Lispのエラーを含むすべての例外をキャッチしたい場合は、ワイルドカードパターンを使用できます：
 
 ```lisp
-(declare divide-by-random (Integer -> Integer -> Integer))
-(define (divide-by-random r m)
+(declare divide-by-random! (rand:DefaultGenerator * Integer * Integer -> Integer))
+(define (divide-by-random! gen r m)
     "`r`を `0` から `m` までのランダムな整数で徐算する。
      もし除数が `0` のときはゼロ徐算エラーを表示して `0.0` を返す"
-    (catch (lisp Integer (r m) (cl:/ r (cl:random m)))
+    (catch (let ((divisor (rand:draw! gen (rand:uniform 0 m))))
+             (lisp (-> Integer) (r divisor) (cl:truncate r divisor)))
         (_ (trace "An error was received")
            0)))
 ```
