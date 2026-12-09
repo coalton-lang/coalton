@@ -82,7 +82,7 @@
 
 (coalton-toplevel
   (declare constrained-keyword-nullary-pointfree-target
-    (Num :a => &key (:offset :a) -> :a))
+    (Ring :a => &key (:offset :a) -> :a))
   (define (constrained-keyword-nullary-pointfree-target &key (offset 10))
     offset)
 

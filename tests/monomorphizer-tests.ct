@@ -223,7 +223,7 @@
       (define (direct-total it) (coalton/iterator:fold! (fn (a b) (+ a b)) 0.0d0 it))")
     (let* ((sum (first (monomorphizer-test-calls (intern "TOTAL") "SUM!#")))
            (fold (first (monomorphizer-test-calls (ast:node-rator-name sum) "FOLD!"))))
-      ;; The generic + captures Num; in the SUM! clone it is a closed F64 function.
+      ;; The generic + captures HasAdd; in the SUM! clone it is a closed F64 function.
       (is (find #\# (symbol-name (ast:node-rator-name fold)))))
     (is (monomorphizer-test-calls (intern "DIRECT-TOTAL") "FOLD!#"))
     (is (= 6d0 (codegen-test-eval "(total (coalton/iterator:range-increasing 1.0d0 0.0d0 4.0d0))")))
