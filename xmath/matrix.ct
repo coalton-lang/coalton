@@ -11,7 +11,7 @@ Matrices of the same shape add entrywise. Over a semiring, an $m \\times n$ matr
 $$a_{ij}^{(k)} = \\frac{a_{kk}^{(k-1)} a_{ij}^{(k-1)} - a_{ik}^{(k-1)} a_{kj}^{(k-1)}}{a_{k-1,k-1}^{(k-2)}},$$
 where every division by the previous pivot $a_{k-1,k-1}^{(k-2)}$ is exact in $D$. This computes determinants $\\det(A)$ in $O(n^3)$ ring operations without fractions, along with classical adjugates $\\operatorname{adj}(A)$ satisfying $A \\operatorname{adj}(A) = \\det(A) I$ and characteristic polynomials $\\chi_A(x) = \\det(xI - A) \\in D[x]$ (by running Bareiss over $D[x]$).
 
-**Linear systems and subspaces.** Over an exact `DivisionRing`, Gauss–Jordan elimination computes the reduced row echelon form (`rref`) and pivot columns of $A$, yielding $\\operatorname{rank}(A)$, a basis of the right kernel $\\ker(A) = \\{x : Ax = 0\\}$ (`nullspace`), solutions of linear systems $AX = B$ (`solve`, `solve-vector`), and matrix inverses $A^{-1}$ (`inv`). For a square `F64` system, `solve-pivoted` instead uses scaled partial pivoting and reports the absolute residual. With scalar conjugation, modified Gram–Schmidt orthogonalizes left-scaled vectors for the Hermitian form $\\langle u,v\\rangle = \\sum_i v_i\\overline{u_i}$, unless it encounters a nonzero isotropic pivot.")
+**Linear systems and subspaces.** Over an exact `DivisionRing`, Gauss–Jordan elimination computes the reduced row echelon form (`rref`), rank, and a basis for the right kernel (`nullspace`). For rectangular systems $Ax=b$, `solve-affine` gives the whole solution space; `impose-row` intersects an affine space with one more equation. For nonsingular square systems, use `solve`, `solve-vector`, or `inv`. For a square `F64` system, `solve-pivoted` instead uses scaled partial pivoting and reports the absolute residual. With scalar conjugation, modified Gram–Schmidt orthogonalizes left-scaled vectors for the Hermitian form $\\langle u,v\\rangle = \\sum_i v_i\\overline{u_i}$, unless it encounters a nonzero isotropic pivot.")
   (:nicknames
    #:coalton/math/matrix
    #:coalton-library/math/matrix)
@@ -60,6 +60,9 @@ where every division by the previous pivot $a_{k-1,k-1}^{(k-2)}$ is exact in $D$
    #:rref-with
    #:rank
    #:nullspace
+   #:AffineSpace
+   #:solve-affine
+   #:impose-row
    #:solve
    #:solve-vector
    #:PivotedSolveError
@@ -554,39 +557,76 @@ certificate. The first admissible row is used, not a stability-maximizing pivot.
     (let (values _ pivots) = (rref m))
     (list:length pivots))
 
-  (declare nullspace ((Eq :a) (DivisionRing :a) => Matrix :a -> List (List :a)))
-  (define (nullspace m)
-    "A basis of the kernel $\\ker(M) = \\{x : Mx = 0\\}$ of `m`, with one basis vector per free (non-pivot) column of the reduced row echelon form, in ascending column order."
-    (let c = (cols m))
-    (let (values rm pivots) = (rref m))
-    (let v = (%data rm))
-    (let pivot-row = (vec:with-initial-element c None))
+  (declare %pivot-rows (UFix * List UFix -> vec:Vector (Optional UFix)))
+  (define (%pivot-rows n pivots)
+    (let pivot-row = (vec:with-initial-element n None))
     (rec mark ((ps pivots) (k 0))
       (match ps
-        ((Nil) (values))
+        ((Nil) pivot-row)
         ((Cons p more)
          (vec:set! p (Some k) pivot-row)
-         (mark more (+ k 1)))))
-    (rec build ((f c) (acc Nil))
-      (if (== f 0)
-          acc
-          (let ((free (- f 1)))
-            (match (vec:index-unsafe free pivot-row)
-              ((Some _) (build free acc))
-              ((None)
-               (let ((basis
-                       (rec fill ((jj c) (xs Nil))
-                         (if (== jj 0)
-                             xs
-                             (let ((j (- jj 1)))
-                               (fill j
-                                     (Cons (if (== j free)
-                                               one
-                                               (match (vec:index-unsafe j pivot-row)
-                                                 ((Some k) (neg (%get v c k free)))
-                                                 ((None) zero)))
-                                           xs)))))))
-                 (build free (Cons basis acc)))))))))
+         (mark more (+ k 1))))))
+
+  (declare %kernel-basis (Ring :a => vec:Vector :a * UFix * vec:Vector (Optional UFix) ->
+                          List (List :a)))
+  (define (%kernel-basis reduced stride pivot-row)
+    (let n = (vec:length pivot-row))
+    [[(match (vec:index-unsafe j pivot-row)
+        ((Some i) (neg (%get reduced stride i free)))
+        ((None) (if (== j free) one zero)))
+      :for j :below n]
+     :for free :below n :when (== (vec:index-unsafe free pivot-row) None)])
+
+  (declare nullspace ((Eq :a) (DivisionRing :a) => Matrix :a -> List (List :a)))
+  (define (nullspace m)
+    "A basis of the right kernel $\\ker M=\\{x:Mx=0\\}$, in ascending order of free columns."
+    (let (values reduced pivots) = (rref m))
+    (%kernel-basis (%data reduced) (cols m) (%pivot-rows (cols m) pivots)))
+
+  (define-type-alias (AffineSpace :v) (Tuple :v (List :v))
+    "A particular point $p$ and an ordered basis of directions $v_i$, representing all $p+\\sum_i v_i t_i$ with scalars on the right. An empty basis represents the single point.")
+
+  (declare solve-affine ((Eq :a) (DivisionRing :a) =>
+                         Matrix :a * List :a -> Optional (AffineSpace (List :a))))
+  (define (solve-affine a b)
+    "Solve $Ax=b$ for any rectangular matrix over an exact division ring. Return `None` precisely when the equations are inconsistent. Otherwise return a particular solution with its free coordinates zero and a basis for the right kernel, ordered by free column. Signal an error if the length of `b` differs from the row count."
+    (let n = (cols a))
+    (let rhs = (%list->vector b))
+    (when (/= (rows a) (vec:length rhs))
+      (error "solve-affine: the right-hand side must have as many entries as the matrix has rows."))
+    (let width = (expect "solve-affine: the augmented width exceeds the index range."
+                         (try-into (+ 1 (to-integer n)))))
+    (let data = (%data a))
+    (let reduced = (%generate-vector (rows a) width
+                     (fn (i j) (if (== j n) (vec:index-unsafe i rhs) (%get data n i j)))))
+    (let pivots = (%rref! zero? reduced (rows a) width))
+    (when (list:member n pivots) (return None))
+    (let pivot-row = (%pivot-rows n pivots))
+    (let point = [(match (vec:index-unsafe j pivot-row)
+                    ((Some i) (%get reduced width i n))
+                    ((None) zero))
+                  :for j :below n])
+    (Some (Tuple point (%kernel-basis reduced width pivot-row))))
+
+  (declare impose-row ((Eq :k) (DivisionRing :k) =>
+                       (:v * :v * :k -> :v) * :k * :v * List (Tuple :v :k) ->
+                       Optional (AffineSpace :v)))
+  (define (impose-row subtract-multiple residual point directions)
+    "Intersect an affine space with one right-linear equation $L(x)=b$. Supply the residual $L(p)-b$ at the point, and each basis direction paired with its already computed image $L(v)$. The callback `(subtract-multiple u v s)` returns $u-vs$ without changing its inputs. Over a commutative field, left scaling by $s$ gives the same product.
+
+The first direction with nonzero image is eliminated; the surviving directions keep their relative order. If all images vanish, the space is unchanged for zero residual and the result is `None` otherwise."
+    (rec find-pivot ((rest directions) (kept Nil))
+      (match rest
+        ((Nil) (if (zero? residual) (Some (Tuple point (list:reverse kept))) None))
+        ((Cons (Tuple v c) more)
+         (cond
+           ((zero? c) (find-pivot more (Cons v kept)))
+           (True
+            (let inv-c = (recip c))
+            (let cancel = (fn (u d)
+                            (if (zero? d) u (subtract-multiple u v (* inv-c d)))))
+            (let basis = (fold (fn (acc (Tuple u d)) (Cons (cancel u d) acc)) kept more))
+            (Some (Tuple (cancel point residual) (list:reverse basis)))))))))
 
   (declare solve ((Eq :a) (DivisionRing :a) => Matrix :a * Matrix :a -> Optional (Matrix :a)))
   (define (solve a b)
