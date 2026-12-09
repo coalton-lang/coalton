@@ -4166,7 +4166,8 @@ Returns (VALUES PREDS ACCESSORS SUBS)."
                        :collect (cons (tc:apply-substitution match pred) match))
                :test #'tc:type-predicate= :key #'car)))
         (when (= 1 (length matches))
-          (setf subs (tc:compose-substitution-lists (cdar matches) subs)))))
+          ;; PREDICATE-MATCH already composed the new bindings with SUBS.
+          (setf subs (cdar matches)))))
     (let ((preds (tc:apply-substitution subs preds)))
       (dolist (pred preds)
         (when (some (lambda (var) (>= (tc:tyvar-id var) watermark))
