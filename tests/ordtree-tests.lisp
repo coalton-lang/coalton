@@ -190,6 +190,13 @@
           (make-list 0 2 4 6 8 10 12 14 16 18 20)))
   )
 
+(define-test ordtree-transform-keeps-unary-nodes-test ()
+  "Transforming elements must keep the unary nodes that balance the tree."
+  (let tree = (ordtree:remove (list->ordtree [1 2 3]) 1))
+  (let doubled = (ordtree:transform-elements (fn (x) (* x 2)) tree))
+  (is (ordtree::consistent? doubled))
+  (is (ordtree::consistent? (ordtree:insert doubled 8))))
+
 (define-test ordtree-neighbors-test ()
   (is (== (ordtree:max-element (list->ordtree (make-list 1 2 3 4 5 6 7 8 9)))
           (Some 9)))
