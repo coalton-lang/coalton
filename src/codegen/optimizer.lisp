@@ -12,6 +12,7 @@
    #:typecheck-node)
   (:import-from
    #:coalton-impl/codegen/resolve-instance
+   #:dictionary-node-instance
    #:pred-type
    #:resolve-static-dict)
   (:import-from
@@ -830,96 +831,30 @@ speaking, the following kinds of transformations happen:
                          :body new-body)))
                     (node-resumable-branches node))))))))
 
-(defun resolve-compount-superclass (node env)
-  (declare (type (or node-application node-direct-application node-global-variable) node)
-           (type tc:environment env))
-
-  (when (node-global-variable-p node)
-    (let ((instance (tc:lookup-instance-by-codegen-sym env (node-variable-value node) :no-error t)))
-      (cond
-        ((null instance)
-         (return-from resolve-compount-superclass
-           (resolve-compount-superclass (tc:lookup-code env (node-variable-value node)) env)))
-        (t
-         (return-from resolve-compount-superclass
-           (tc:fresh-pred (tc:ty-class-instance-predicate instance)))))))
-
-  (let ((rator (node-rator-name node)))
-    (unless rator
-      (util:coalton-bug "Expected rator to be a symbol."))
-
-    (let* (;; Lookup the instance
-           (instance (tc:lookup-instance-by-codegen-sym env rator))
-
-           (signature (tc:fresh-preds (tc:instance-dictionary-signature instance)))
-           (pred (car signature))
-           (constraints (cdr signature))
-           (subs nil)
-
-           (args
-             (loop :for arg :in (node-rands node)
-                   :collect (resolve-compount-superclass arg env))))
-
-      (unless (= (length constraints)
-                 (length args))
-        (util:coalton-bug "Expected the number of arguments (~D) to match the number of constraints (~D)."
-                     (length args)
-                     (length constraints)))
-
-      ;; Match the instances constraints against the dictionary's arguments
-      (loop :for arg :in args
-            :for constraint :in constraints
-            :do (setf subs (tc:predicate-match constraint arg subs)))
-
-      (tc:apply-substitution subs pred))))
-
 (defun resolve-static-superclass (node env)
   (declare (type node node)
            (type tc:environment env)
            (values node &optional))
-  (labels ((get-named-superclass (class name)
-             (cdr (assoc name (tc:ty-class-superclass-map class) :test #'equal)))
-
-           (handle-static-superclass (node bound-variables)
-             (declare (type util:symbol-list bound-variables))
-
-             (unless (or (node-global-variable-p (node-field-dict node))
-                         (node-application-p (node-field-dict node))
-                         (node-direct-application-p (node-field-dict node)))
-               (return-from handle-static-superclass))
-
-             (unless (node-free-p (node-field-dict node) bound-variables)
-               (return-from handle-static-superclass))
-
-             (let* (;; Resolve the predicate
-                    (pred (resolve-compount-superclass (node-field-dict node) env))
-
-                    ;; Lookup the predicate's class
-                    (class (tc:lookup-class env (tc:ty-predicate-class pred)))
-
-                    ;; Find the class's superclasses
-                    (superclass-dict (tc:ty-class-superclass-dict class))
-
-                    ;; Map the accessor to a named superclass
-                    (superclass-name (get-named-superclass class (node-field-name node)))
-
-                    ;; Find the predicate of the accessed superclass
-                    (superclass-pred (car (find superclass-name superclass-dict :key #'cdr)))
-
-                    ;; Match the class's predicate against the instance
-                    (subs (tc:predicate-match (tc:ty-class-predicate class) pred))
-
-                    (field (tc:apply-substitution subs superclass-pred)))
-
-               ;; A superclass field carries the evidence chosen when its
-               ;; dictionary was built. Neither a hidden witness nor an
-               ;; overlapping choice can be reconstructed from the head.
-               (unless (or (not (subsetp (tc:type-variables superclass-pred)
-                                         (tc:ty-predicate-types (tc:ty-class-predicate class)) :test #'tc:ty=))
-                           (tc:class-has-overlap-p env (tc:ty-predicate-class pred))
-                           (tc:class-has-overlap-p env (tc:ty-predicate-class superclass-pred)))
-                 (resolve-static-dict field nil env)))))
-
+  (flet ((handle-static-superclass (node bound-variables)
+           (let* ((dict (node-field-dict node))
+                  (instance (or (dictionary-node-instance dict env)
+                                (when (node-global-variable-p dict)
+                                  (dictionary-node-instance (tc:lookup-code env (node-variable-value dict) :no-error t)
+                                                            env)))))
+             (when (and instance (node-free-p dict bound-variables))
+               (let* ((class (tc:lookup-class env (tc:ty-predicate-class (tc:ty-class-instance-predicate instance))))
+                      (head (tc:ty-class-predicate class))
+                      (name (cdr (assoc (node-field-name node) (tc:ty-class-superclass-map class))))
+                      (super (car (rassoc name (tc:ty-class-superclass-dict class)))))
+                 ;; A hidden witness or overlapping choice belongs to the stored field.
+                 (when (and super
+                            (subsetp (tc:type-variables super) (tc:ty-predicate-types head) :test #'tc:ty=)
+                            (not (tc:class-has-overlap-p env (tc:ty-class-name class)))
+                            (not (tc:class-has-overlap-p env (tc:ty-predicate-class super))))
+                   ;; The receiver already has its instantiated dictionary type.
+                   ;; Its arguments need not have been built by matching instances.
+                   (let ((subs (tc:match (pred-type head env) (node-type dict))))
+                     (resolve-static-dict (tc:apply-substitution subs super) nil env))))))))
     (traverse-with-binding-list
      node
      (list

@@ -102,6 +102,35 @@
     (is (equal "unit" (codegen-test-eval "(the String (right-value Unit))")))
     (is (= 73 (codegen-test-eval "(the Integer (right-value True))")))))
 
+(deftest inline-superclass-through-context-dictionaries ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-type (FnKey :f) FnKey)
+      (define-type (ListKey :a) ListKey)
+      (define-class (Token :t))
+      (define-class (Named :k) (key-name (:k -> String)))
+      (define-class (Named :k => Parent :k))
+      (define-class (Parent :k => Child :k))
+      (define-instance (Named (FnKey :f)) (define (key-name _) \"function\"))
+      (define-instance (Named (ListKey :a)) (define (key-name _) \"list\"))
+      (define-instance (coalton/types:RuntimeRepr :f => Parent (FnKey :f)))
+      (define-instance (Token (List :a) => Parent (ListKey :a)))")
+    ;; Compile Parent before the general Token instance so its dictionary
+    ;; constructor still requires Token (List :a).
+    (codegen-test-compile
+     "(define-instance (Token :t))
+      (define-instance (Child (FnKey (Integer * Integer -> Integer))))
+      (define-instance (Child (ListKey Integer)))
+      (inline)
+      (declare child-name (Child :k => :k -> String))
+      (define (child-name k) (key-name k))
+      (declare function-name (FnKey (Integer * Integer -> Integer) -> String))
+      (define (function-name k) (child-name k))
+      (declare list-name (ListKey Integer -> String))
+      (define (list-name k) (child-name k))")
+    (is (equal "function" (codegen-test-eval "(function-name FnKey)")))
+    (is (equal "list" (codegen-test-eval "(list-name ListKey)")))))
+
 (defun codegen-test-event-recorder ()
   (codegen-test-compile
    "(declare observe (Integer -> Integer))

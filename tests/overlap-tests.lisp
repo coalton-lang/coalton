@@ -279,19 +279,26 @@
     (overlap-compile
      "(define-type (Wrapper :a) (Wrap :a))
       (define-class (Needs :a))
-      (define-class (Outer :a) (outer (:a -> String)))
+      (define-class (Parent :a))
+      (define-instance (Parent :a))
+      (define-class (Parent :a => Outer :a) (outer (:a -> String)))
       (define-instance (Needs Integer))
       (define-instance (Needs (Wrapper :a) => Outer :a) (define (outer _) \"outer\"))")
     (overlap-compile
      "(define-instance (Needs :a => Needs (Wrapper :a)))
       (define (client) (outer (the Integer 0)))")
-    ;; The optimizer must infer Outer Integer, not Outer (Wrapper Integer),
-    ;; when it reconstructs a predicate from the nested dictionary calls.
+    ;; Outer Integer takes a Needs (Wrapper Integer) dictionary, but its
+    ;; superclass is Parent Integer, not Parent (Wrapper Integer).
     (let* ((env entry:*global-environment*)
            (wanted (tc:make-ty-predicate :class (intern "OUTER") :types (list tc:*integer-type*)))
-           (dict (coalton-impl/codegen/resolve-instance:resolve-static-dict wanted nil env)))
-      (is (tc:type-predicate= wanted
-                              (coalton-impl/codegen/optimizer::resolve-compount-superclass dict env))))
+           (parent (tc:make-ty-predicate :class (intern "PARENT") :types (list tc:*integer-type*)))
+           (parent-ty (coalton-impl/codegen/resolve-instance:pred-type parent env))
+           (dict (coalton-impl/codegen/resolve-instance:resolve-static-dict wanted nil env))
+           (field (ast:make-node-field :type parent-ty :dict dict
+                                       :name (caar (tc:ty-class-superclass-map (tc:lookup-class env (intern "OUTER"))))))
+           (result (coalton-impl/codegen/optimizer::resolve-static-superclass field env)))
+      (is (ast:node-global-variable-p result))
+      (is (tc:ty= parent-ty (ast:node-type result))))
     ;; The same source now builds a different one-argument constructor.
     (signals tc:stale-instance-selection-error
       (overlap-compile
