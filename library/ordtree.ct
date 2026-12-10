@@ -3,7 +3,6 @@
    #:coalton
    #:coalton/classes
    #:coalton/hash
-   #:coalton/tuple
    #:coalton/functions
    #:coalton/math)
   (:local-nicknames
@@ -295,8 +294,8 @@ which is `==` to `a` is removed.  If `t` does not have such an entry,
                     (match (compare a b)
                       ((LT) (make-n2 (del l) b r))
                       ((EQ) (match (split-min r)
-                              ((None)               (N1 l))
-                              ((Some (Tuple a1 r1)) (make-n2 l a1 r1))))
+                              ((None)          (N1 l))
+                              ((Some #[a1 r1]) (make-n2 l a1 r1))))
                       ((GT) (make-n2 l b (del r)))))
                    (_ (stray-node))))))
       (make-root (del t))))
@@ -306,12 +305,11 @@ which is `==` to `a` is removed.  If `t` does not have such an entry,
     (match n
       ((Empty)       None)
       ((N1 t)        (match (split-min t)
-                       ((None)              None)
-                       ((Some (Tuple a t1)) (Some (Tuple a (N1 t1))))))
+                       ((None)         None)
+                       ((Some #[a t1]) (Some #[a (N1 t1)]))))
       ((N2 t1 a1 t2) (match (split-min t1)
-                       ((None)               (Some (Tuple a1 (N1 t2))))
-                       ((Some (Tuple a t11)) (Some (Tuple a
-                                                          (make-n2 t11 a1 t2))))))
+                       ((None)          (Some #[a1 (N1 t2)]))
+                       ((Some #[a t11]) (Some #[a (make-n2 t11 a1 t2)]))))
       (_ (stray-node))))
 
   ;; API
@@ -370,7 +368,7 @@ The replacement must preserve its position in the tree, as for `update`."
                                 ((None) ; delete
                                  (match (split-min r)
                                    ((None) (values (N1 l) aux))
-                                   ((Some (Tuple a1 r1))
+                                   ((Some #[a1 r1])
                                     (values (make-n2 l a1 r1) aux))))
                                 ((Some b2) ;replace
                                 ;; NB: `f` must guarantee that the new element
@@ -412,7 +410,7 @@ We do not name this `map` because of this restriction."
   (define (increasing-order tre)
     "Returns an iterator that traverses elements in `tre` in increasing order.
 This is same as (iter:into-iter tre)."
-    (let ((stack (cell:new (Cons tre Nil)))
+    (let ((stack (cell:new [tre]))
           (next! (fn ()
                    (match (cell:pop! stack)
                      ((None) None)
@@ -430,7 +428,7 @@ This is same as (iter:into-iter tre)."
   (declare decreasing-order (OrdTree :elt -> iter:Iterator :elt))
   (define (decreasing-order tre)
     "Returns an iterator that traverses elements in `tre` in decreasing order."
-    (let ((stack (cell:new (Cons tre Nil)))
+    (let ((stack (cell:new [tre]))
           (next! (fn ()
                    (match (cell:pop! stack)
                      ((None) None)
@@ -485,9 +483,9 @@ This is same as (iter:into-iter tre)."
 
   ;; API
   (declare lookup-neighbors (Ord :elt => OrdTree :elt * :elt
-                                 -> (Tuple3 (Optional :elt)
-                                            (Optional :elt)
-                                            (Optional :elt))))
+                                 -> #[(Optional :elt)
+                                      (Optional :elt)
+                                      (Optional :elt)]))
   (define (lookup-neighbors haystack needle)
     "Returns elements LO, ON, and HI, such that LO is the closest
 element that is strictly less than `needle`, ON is the element
@@ -498,13 +496,13 @@ if there's no such element."
 
   (declare %lookup-neighbors-by
            ((:key * :elt -> Ordering) * OrdTree :elt * :key
-            -> Tuple3 (Optional :elt) (Optional :elt) (Optional :elt)))
+            -> #[(Optional :elt) (Optional :elt) (Optional :elt)]))
   (define (%lookup-neighbors-by compare haystack needle)
     (rec lup ((tree haystack)
               (lo None)
               (hi None))
       (match tree
-        ((Empty) (Tuple3 lo None hi))
+        ((Empty) #[lo None hi])
         ((N1 t) (lup t lo hi))
         ((N2 left elt right)
          (match (compare needle elt)
@@ -515,7 +513,7 @@ if there's no such element."
                        (hi1 (match (%min-element right)
                               ((None) hi)
                               (e e))))
-                   (Tuple3 lo1 (Some elt) hi1)))
+                   #[lo1 (Some elt) hi1]))
            ((GT) (lup right (Some elt) hi))))
         (_ (stray-node)))))
   )
