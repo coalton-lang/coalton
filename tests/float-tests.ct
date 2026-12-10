@@ -548,6 +548,13 @@
   (is (== (<=> (the F32 math:nan) math:nan) EQ))
   (is (not (== (the F64 math:nan) math:nan))))
 
+(define-test floating-signed-zero-hash ()
+  (is (== (hash 0.0f0) (hash -0.0f0)))
+  (is (== (hash 0.0d0) (hash -0.0d0)))
+  (let table = (hashtable:new))
+  (hashtable:set! table -0.0d0 7)
+  (is (== (hashtable:get table 0.0d0) (Some 7))))
+
 (define-test creal-inverse-trig-closed-domain ()
   (each-case [(Tuple -1 -1/2) (Tuple -1/2 -1/6) (Tuple 0 0)
               (Tuple 1/2 1/6) (Tuple 1 1/2)]

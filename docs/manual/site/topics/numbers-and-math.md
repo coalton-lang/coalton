@@ -168,7 +168,8 @@ and extended number systems represent infinite and indeterminate values:
 
 `F32`, `F64` and `BigFloat` place NaNs before all other values for sorting
 with `<=>` and its derived comparisons. Two NaNs compare `EQ` for ordering,
-but `(== nan nan)` is false. Use `nan?` to test for NaN.
+but `(== nan nan)` is false. Use `nan?` to test for NaN. For `F32` and
+`F64`, positive and negative zero compare equal and have the same hash.
 
 #### Rounding and Approximation (`coalton/math/real`)
 
