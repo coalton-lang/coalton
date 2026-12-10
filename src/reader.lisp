@@ -205,21 +205,22 @@ the opening parenthesis that began the current form."
 See the documentation of the type `coalton-mode` for the meaning of
 each MODE."
   (declare (type coalton-mode mode))
-  (with-open-stream (stream (source:source-stream source))
-    (file-position stream (1+ (source:span-start span)))
-    (parser:with-reader-context stream
-      (multiple-value-bind (form presentp eofp)
-          (parser:maybe-read-form stream source)
-        (declare (ignore eofp))
-        (unless presentp
-          (util:coalton-bug "Missing Coalton form at ~S"
-                            (source:make-location source span)))
-        (unless (eql (cst:raw form) mode)
-          (util:coalton-bug "Expected ~S at ~S, found ~S"
-                            mode
-                            (source:make-location source span)
-                            (cst:raw form)))
-        (compile-coalton-body mode stream source)))))
+  (source:with-source-text-cache
+    (with-open-stream (stream (source:source-stream source))
+      (file-position stream (1+ (source:span-start span)))
+      (parser:with-reader-context stream
+        (multiple-value-bind (form presentp eofp)
+            (parser:maybe-read-form stream source)
+          (declare (ignore eofp))
+          (unless presentp
+            (util:coalton-bug "Missing Coalton form at ~S"
+                              (source:make-location source span)))
+          (unless (eql (cst:raw form) mode)
+            (util:coalton-bug "Expected ~S at ~S, found ~S"
+                              mode
+                              (source:make-location source span)
+                              (cst:raw form)))
+          (compile-coalton-body mode stream source))))))
 
 (defmacro expand-source-coalton-form (form-id mode source span)
   "Expand the Coalton form from SOURCE at SPAN, memoized by FORM-ID."
@@ -235,29 +236,30 @@ It ensures the presence of source metadata for STREAM and then calls MAYBE-READ-
       (funcall (get-macro-character #\( (named-readtables:ensure-readtable :standard)) stream char)))
 
   (let ((start (1- (file-position stream))))
-    (cond
-      (*source*
-       ;; source metadata exists, probably courtesy of compile-forms: do
-       ;; nothing
-       (maybe-read-coalton stream *source* start))
-      ((source-filename)
-       ;; no metadata, and a compile or load operation is occurring:
-       ;; bind a source-file
-       (let ((*source* (coalton-impl/source:make-source-file
-                        (source-filename)
-                        :name (buffer-name))))
-         (maybe-read-coalton-deferred stream *source* start)))
-      (t
-       ;; no metadata, no file operation, therefore we are in a repl:
-       ;; bind a source-string containing cloned input
-       (let ((*source* (coalton-impl/source:make-source-string
-                        (with-output-to-string (out)
-                          (write-char #\( out)
-                          (alexandria:copy-stream stream out))
-                        :name "repl")))
-         (with-open-stream (stream (source:source-stream *source*))
-           (read-char stream)
-           (maybe-read-coalton-deferred stream *source* 0)))))))
+    (source:with-source-text-cache
+      (cond
+        (*source*
+         ;; source metadata exists, probably courtesy of compile-forms: do
+         ;; nothing
+         (maybe-read-coalton stream *source* start))
+        ((source-filename)
+         ;; no metadata, and a compile or load operation is occurring:
+         ;; bind a source-file
+         (let ((*source* (coalton-impl/source:make-source-file
+                          (source-filename)
+                          :name (buffer-name))))
+           (maybe-read-coalton-deferred stream *source* start)))
+        (t
+         ;; no metadata, no file operation, therefore we are in a repl:
+         ;; bind a source-string containing cloned input
+         (let ((*source* (coalton-impl/source:make-source-string
+                          (with-output-to-string (out)
+                            (write-char #\( out)
+                            (alexandria:copy-stream stream out))
+                          :name "repl")))
+           (with-open-stream (stream (source:source-stream *source*))
+             (read-char stream)
+             (maybe-read-coalton-deferred stream *source* 0))))))))
 
 (defun read-cl-bracket-form (stream char)
   "Reader macro for `[...]` builder syntax on the CL readtable.
@@ -377,10 +379,11 @@ Eclector tuple reader in parser/reader.lisp."
   "Compile Coalton MODE by re-reading the original parser CST FORM from SOURCE."
   (declare (type coalton-mode mode)
            (type cst:cst form))
-  (with-open-stream (stream (source:source-stream source))
-    (file-position stream (macro-body-start form))
-    (parser:with-reader-context stream
-      (compile-coalton-body mode stream source))))
+  (source:with-source-text-cache
+    (with-open-stream (stream (source:source-stream source))
+      (file-position stream (macro-body-start form))
+      (parser:with-reader-context stream
+        (compile-coalton-body mode stream source)))))
 
 (defun compile-forms (mode forms)
   "Compile FORMS as Coalton using the indicated MODE.

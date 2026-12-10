@@ -331,23 +331,24 @@ contexts mention variables determined only by functional dependencies."
 (defun compile-to-lisp (source output)
   "Read Coalton source from SOURCE and write Lisp source to OUTPUT. NAME may be the filename related to the input stream."
   (declare (optimize (debug 3)))
-  (with-open-stream (stream (source:source-stream source))
-    (parser:with-reader-context stream
-      (with-environment-updates updates
-        (let* ((program (parser:read-program stream source ':file))
-               (program-text (entry-point program))
-               (program-package (parser:program-package program))
-               (package-name (parser:toplevel-package-name program-package)))
-          (print-form output (make-prologue))
-          (print-form output (make-environment-updater updates))
-          (print-form output (parser:make-defpackage program-package))
-          (print-form output `(in-package ,package-name))
-          ;; coalton-impl/codegen/program:compile-translation-unit wraps
-          ;; definitions in progn to provide a single expression as the
-          ;; macroexpansion of coalton-toplevel: unwrap for better
-          ;; readability
-          (dolist (form (cdr program-text))
-            (print-form output form package-name)))))))
+  (source:with-source-text-cache
+    (with-open-stream (stream (source:source-stream source))
+      (parser:with-reader-context stream
+        (with-environment-updates updates
+          (let* ((program (parser:read-program stream source ':file))
+                 (program-text (entry-point program))
+                 (program-package (parser:program-package program))
+                 (package-name (parser:toplevel-package-name program-package)))
+            (print-form output (make-prologue))
+            (print-form output (make-environment-updater updates))
+            (print-form output (parser:make-defpackage program-package))
+            (print-form output `(in-package ,package-name))
+            ;; coalton-impl/codegen/program:compile-translation-unit wraps
+            ;; definitions in progn to provide a single expression as the
+            ;; macroexpansion of coalton-toplevel: unwrap for better
+            ;; readability
+            (dolist (form (cdr program-text))
+              (print-form output form package-name))))))))
 
 (defun codegen (source)
   "Compile Coalton source from SOURCE and return Lisp program text. NAME may be the filename related to the input stream."

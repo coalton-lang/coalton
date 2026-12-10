@@ -46,18 +46,24 @@
    #:span-start
    #:severity
    #:warn
-   #:with-context))
+   #:with-context
+   #:with-source-text-cache))
 
 (in-package #:coalton-impl/source)
 
 (defclass char-position-stream (trivial-gray-streams:fundamental-character-input-stream)
   ((stream :initarg :stream
            :reader inner-stream)
+   (length :initarg :length
+           :initform nil
+           :reader inner-length)
    (unread :initform nil
            :accessor unread-characters)
    (position :initform 0
              :accessor character-position))
-  (:documentation "A stream that exposes the character offset into an underlying character stream through #'stream-file-position. Closing this stream also closes the underlying stream."))
+  (:documentation "A stream that exposes the character offset into an underlying character stream through #'stream-file-position. Closing this stream also closes the underlying stream.
+
+When the underlying stream is a string stream, LENGTH is the length of its string, and the stream is repositioned directly rather than by reading from its start."))
 
 (defmethod close ((stream char-position-stream) &key abort)
   (close (inner-stream stream) :abort abort)
@@ -88,13 +94,22 @@
 pushback characters. Return the new position, or NIL when the inner stream
 ends before POSITION-SPEC characters have been read, in which case
 CHARACTER-POSITION is left at that end."
-  (file-position (inner-stream stream) 0)
   (setf (unread-characters stream) nil)
-  (setf (character-position stream) 0)
-  (loop :repeat position-spec
-        :do (when (eq ':eof (read-char stream nil ':eof))
-              (return nil))
-        :finally (return (character-position stream))))
+  (let ((length (inner-length stream)))
+    (cond
+      (length
+       (let ((position (min position-spec length)))
+         (file-position (inner-stream stream) position)
+         (setf (character-position stream) position)
+         (when (<= position-spec length)
+           position)))
+      (t
+       (file-position (inner-stream stream) 0)
+       (setf (character-position stream) 0)
+       (loop :repeat position-spec
+             :do (when (eq ':eof (read-char stream nil ':eof))
+                   (return nil))
+             :finally (return (character-position stream)))))))
 
 (defun utf-8-char-width (char)
   "Return the number of UTF-8 octets required to encode CHAR."
@@ -214,16 +229,24 @@ BYTE-OFFSET past the end of FILE converts to FILE's character count."
 SPAN holds offsets reported by FILE-POSITION on STREAM. Only a
 CHAR-POSITION-STREAM counts characters; other streams positioned over a
 file-backed SOURCE report bytes, and spans are always character offsets, so
-both endpoints of SPAN are converted in a single pass over SOURCE read with
-EXTERNAL-FORMAT."
-  (if (or (typep stream 'char-position-stream)
-          (not (typep source 'source-file)))
-      span
-      (with-open-file (file-stream (input-name source)
-                                   :direction ':input
-                                   :element-type 'character
-                                   :external-format external-format)
-        (byte-span-to-char-span file-stream span))))
+both endpoints of SPAN are converted using SOURCE read with EXTERNAL-FORMAT.
+Within WITH-SOURCE-TEXT-CACHE, the conversion uses the byte offsets read with
+the cached text; otherwise SOURCE is read again in a single pass."
+  (when (or (typep stream 'char-position-stream)
+            (not (typep source 'source-file)))
+    (return-from stream-span-to-char-span span))
+  (let ((text (cached-source-text source external-format)))
+    (cond
+      (text
+       (let ((offsets (source-text-byte-offsets text)))
+         (cons (byte-offset-to-char-offset offsets (car span))
+               (byte-offset-to-char-offset offsets (cdr span)))))
+      (t
+       (with-open-file (file-stream (input-name source)
+                                    :direction ':input
+                                    :element-type 'character
+                                    :external-format external-format)
+         (byte-span-to-char-span file-stream span))))))
 
 ;;; Docstrings
 
@@ -319,8 +342,141 @@ OFFSET indicates starting character offset within the file."
   (or (original-name self)
       (input-name self)))
 
+;;; Source text cache
+
+(defvar *source-text-cache* nil
+  "A hash table from a source file's resolved name and external format to the
+SOURCE-TEXT read from it, or to :UNREADABLE when it could not be read whole,
+or NIL when no cache is active.")
+
+(defun call-with-source-text-cache (function)
+  "Call FUNCTION with a source text cache active, reusing an active one."
+  (if *source-text-cache*
+      (funcall function)
+      (let ((*source-text-cache* (make-hash-table :test #'equal)))
+        (funcall function))))
+
+(defmacro with-source-text-cache (&body body)
+  "Evaluate BODY with a source text cache active.
+
+Within the cache's extent, each file source is read once: extracting its text,
+opening its stream, and converting byte offsets on streams over it all use that
+copy. A nested use reuses the active cache, and the outermost use discards it
+on exit. Outside any cache, file sources are read from disk on every access."
+  `(call-with-source-text-cache (lambda () ,@body)))
+
+(defstruct (source-text (:constructor make-source-text (string byte-offsets)))
+  "The characters of a source file, read once, with the byte offset at which
+each starts followed by the offset at the end of the file."
+  (string nil :type simple-string :read-only t)
+  (byte-offsets nil :type (simple-array fixnum (*)) :read-only t))
+
+(defun utf-8-external-format-p (external-format)
+  "Return true when EXTERNAL-FORMAT decodes UTF-8 without substituting a
+replacement for undecodable octets, so that every character it reads occupies
+the octets its code point needs unless a newline was translated."
+  (multiple-value-bind (encoding options)
+      (if (consp external-format)
+          (values (first external-format) (rest external-format))
+          (values external-format nil))
+    (and (member encoding '(:utf-8 :utf8))
+         (not (member ':replacement options)))))
+
+(defun read-text-and-byte-offsets (stream count-utf-8-p)
+  "Read STREAM from its start into a SOURCE-TEXT.
+
+When COUNT-UTF-8-P, each character's byte offset is counted as the UTF-8 octets
+of the characters before it. STREAM must then decode UTF-8, which can only
+depart from that count by translating a newline, so the count is checked
+against the offset STREAM reports after every newline and at the end, and NIL
+is returned when they disagree. Otherwise each offset is the one FILE-POSITION
+reports, which holds for any external format but is a system call on most
+implementations."
+  (let ((characters (make-array 4096 :element-type 'character
+                                     :adjustable t
+                                     :fill-pointer 0))
+        (offsets (make-array 4096 :element-type 'fixnum
+                                  :adjustable t
+                                  :fill-pointer 0))
+        (bytes 0))
+    (loop
+      (let* ((offset (if count-utf-8-p bytes (file-position stream)))
+             (char (read-char stream nil nil)))
+        (vector-push-extend offset offsets)
+        (unless char
+          (return))
+        (vector-push-extend char characters)
+        (when count-utf-8-p
+          (incf bytes (utf-8-char-width char))
+          (when (and (char= char #\Newline)
+                     (/= bytes (file-position stream)))
+            (return-from read-text-and-byte-offsets nil)))))
+    (when (or (not count-utf-8-p)
+              (= bytes (file-position stream)))
+      (make-source-text (coerce characters 'simple-string)
+                        (coerce offsets '(simple-array fixnum (*)))))))
+
+(defun read-source-text (pathname external-format)
+  "Read the file PATHNAME with EXTERNAL-FORMAT into a SOURCE-TEXT, taking its
+characters and their byte offsets from the same read."
+  (with-open-file (stream pathname
+                          :direction ':input
+                          :element-type 'character
+                          :external-format external-format)
+    (or (and (utf-8-external-format-p external-format)
+             (read-text-and-byte-offsets stream t))
+        (progn
+          (file-position stream 0)
+          (read-text-and-byte-offsets stream nil)))))
+
+(defun cached-source-text (source &optional (external-format (source-external-format)))
+  "Return the SOURCE-TEXT of the file SOURCE read with EXTERNAL-FORMAT, reading
+it on first use.
+
+Return NIL when no source text cache is active, or when the file cannot be read
+and decoded whole, so that callers read it from disk as they would without a
+cache and any error is reported where it occurs."
+  (when (and *source-text-cache* (input-name source))
+    (let* ((pathname (merge-pathnames (input-name source)))
+           (key (cons (namestring pathname) external-format))
+           (text (gethash key *source-text-cache*)))
+      (when (null text)
+        (setf text (handler-case (read-source-text pathname external-format)
+                     (cl:error ()
+                       ':unreadable)))
+        (setf (gethash key *source-text-cache*) text))
+      (unless (eq text ':unreadable)
+        text))))
+(defun byte-offset-to-char-offset (offsets byte-offset)
+  "Return the number of characters that start before BYTE-OFFSET, given the
+table OFFSETS of a SOURCE-TEXT. A BYTE-OFFSET past the end of the
+file converts to its character count."
+  (declare (type (simple-array fixnum (*)) offsets))
+  (let ((low 0)
+        (high (1- (length offsets))))
+    (loop :while (< low high)
+          :do (let ((middle (floor (+ low high) 2)))
+                (if (< (aref offsets middle) byte-offset)
+                    (setf low (1+ middle))
+                    (setf high middle))))
+    low))
+
 (defmethod source-stream ((self source-file))
-  (let* ((fd-stream (open (input-name self)
+  (let ((text (cached-source-text self)))
+    (if text
+        (let* ((string (source-text-string text))
+               (stream (make-instance 'char-position-stream
+                         :stream (make-string-input-stream string)
+                         :length (length string))))
+          (when (plusp (file-offset self))
+            (file-position stream (file-offset self)))
+          stream)
+        (open-source-file-stream self))))
+
+(defun open-source-file-stream (source)
+  "Open the file of SOURCE on disk, wrapped so that FILE-POSITION counts
+characters, and positioned at SOURCE's offset."
+  (let* ((fd-stream (open (input-name source)
                           :direction ':input
                           :element-type 'character
                           :external-format (source-external-format)))
@@ -328,8 +484,8 @@ OFFSET indicates starting character offset within the file."
     (unwind-protect
          (let ((stream (make-instance 'char-position-stream
                          :stream fd-stream)))
-           (when (plusp (file-offset self))
-             (file-position stream (file-offset self)))
+           (when (plusp (file-offset source))
+             (file-position stream (file-offset source)))
            (setf returned-p t)
            stream)
       (unless returned-p
@@ -451,15 +607,20 @@ If locations appear in different sources, compare the sources by name."
                (end (span-end span))
                (length (- end start)))
           (when (plusp length)
-            (with-open-stream (stream (source-stream source))
-              ;; Source spans are tracked in character offsets when reading
-              ;; through SOURCE-STREAM.
-              (file-position stream start)
-              (let* ((buffer (make-string length))
-                     (read-count (read-sequence buffer stream)))
-                (if (= read-count length)
-                    buffer
-                    (subseq buffer 0 read-count))))))
+            (let ((text (cached-source-text source)))
+              (if text
+                  (let* ((string (source-text-string text))
+                         (size (length string)))
+                    (subseq string (min start size) (min end size)))
+                  (with-open-stream (stream (source-stream source))
+                    ;; Source spans are tracked in character offsets when
+                    ;; reading through SOURCE-STREAM.
+                    (file-position stream start)
+                    (let* ((buffer (make-string length))
+                           (read-count (read-sequence buffer stream)))
+                      (if (= read-count length)
+                          buffer
+                          (subseq buffer 0 read-count))))))))
       (cl:error () nil))))
 
 (defmethod extract-source-text (source span)

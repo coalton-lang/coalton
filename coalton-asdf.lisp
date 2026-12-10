@@ -12,17 +12,22 @@
 (defclass ct-file (cl-source-file)
   ((type :initform "ct")))
 
+;; Compiling or loading a .ct file reads it once through the source
+;; text cache, rather than once per Coalton form and extracted name.
+
 (defmethod perform :around ((o compile-op) (c ct-file))
   (let ((*readtable* (named-readtables:ensure-readtable 'coalton:coalton))
         (coalton-impl/source::*source-external-format*
          (component-external-format c)))
-    (call-next-method)))
+    (coalton-impl/source:with-source-text-cache
+      (call-next-method))))
 
 (defmethod perform :around ((o load-source-op) (c ct-file))
   (let ((*readtable* (named-readtables:ensure-readtable 'coalton:coalton))
         (coalton-impl/source::*source-external-format*
          (component-external-format c)))
-    (call-next-method)))
+    (coalton-impl/source:with-source-text-cache
+      (call-next-method))))
 
 
 ;; .coal is a special extension for Coalton files written in native
