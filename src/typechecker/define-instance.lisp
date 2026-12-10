@@ -391,17 +391,19 @@ must not collapse distinct variables or specialize one to a concrete type.
                  (tc-note first "first definition here")
                  (tc-note second "second definition here"))))
 
-    ;; Ensure each method is part for the class
+    ;; Ensure each method belongs to the class
     (loop :for method :in (parser:toplevel-define-instance-methods unparsed-instance)
           :for name := (parser:node-variable-name (parser:instance-method-definition-name method))
 
           :unless (gethash name method-table)
             :do (tc-error "Unknown method"
-                          (tc-note method
-                                   (let ((*package* util:+keyword-package+))
-                                     (format nil "The method ~S is not part of class ~S"
-                                             name
-                                             class-name)))))
+                          (let ((*package* util:+keyword-package+))
+                            (tc-note method "The method ~S is not part of class ~S" name class-name))
+                          (tc-secondary-location head-location "Methods of ~A: ~{~A~^, ~}"
+                                                 class-name
+                                                 (or (mapcar #'tc:ty-class-method-name
+                                                             (tc:ty-class-unqualified-methods class))
+                                                     '("(none)")))))
 
     ;; Ensure each method is defined
     (loop :for name :being :the :hash-keys :of method-table
