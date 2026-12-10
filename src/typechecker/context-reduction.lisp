@@ -25,6 +25,7 @@
    #:superclass-closure                 ; FUNCTION
    #:entail                             ; FUNCTION
    #:by-inst                            ; FUNCTION
+   #:by-inst-modulo-equations           ; FUNCTION
    #:super-entail                       ; FUNCTION
    #:fundep-entail                      ; FUNCTION
    #:reduce-context                     ; FUNCTION
@@ -65,6 +66,17 @@ Returns (PREDS FOUNDP INSTANCE)"
       (return-from by-inst (values preds t ':synthesized))))
   (values nil nil nil))
 
+(defun by-inst-modulo-equations (env pred equations)
+  "Like BY-INST, but when no instance matches PRED, try its distinct spelling under the
+given EQUATIONS. The fourth value is the predicate that the instance was selected for."
+  (multiple-value-bind (preds foundp inst) (by-inst env pred)
+    (if (or foundp (null equations))
+        (values preds foundp inst pred)
+        (let ((rewritten (apply-substitution equations pred)))
+          (if (type-predicate= pred rewritten)
+              (values nil nil nil pred)
+              (multiple-value-call #'values (by-inst env rewritten) rewritten))))))
+
 (defun entail (env preds pred &key initial-stack check-superclasses-p)
   "Does PRED hold if and only if all of PREDS hold?"
   (declare (type environment env)
@@ -79,27 +91,12 @@ Returns (PREDS FOUNDP INSTANCE)"
          (fixed-vars (type-variables (append (cons pred preds)
                                              (mapcar #'cdr initial-stack))))
          (height-cache (make-hash-table :test #'eq))
-         (all-given-preds (if equations
-                              (append (cons pred super)
-                                      (apply-substitution equations (cons pred super)))
-                              (cons pred super)))
-         (max-given-height (loop :for p :in all-given-preds
-                                 :maximize (predicate-height p height-cache))))
+         (max-given-height (max-predicate-height (cons pred super) equations height-cache)))
     (labels ((entail-pred (pred stack)
                (or (some (lambda (given) (given-predicate= pred given equations)) super)
-                   (let ((watermark *next-variable-id*)
-                         (effective-pred pred))
-                     (multiple-value-bind (inst-preds found inst)
-                         (multiple-value-bind (inst-preds found inst)
-                             (by-inst env pred)
-                           (if (or found (null equations))
-                               (values inst-preds found inst)
-                               (let ((rewritten (apply-substitution equations pred)))
-                                 (if (type-predicate= pred rewritten)
-                                     (values nil nil nil)
-                                     (progn
-                                       (setf effective-pred rewritten)
-                                       (by-inst env rewritten))))))
+                   (let ((watermark *next-variable-id*))
+                     (multiple-value-bind (inst-preds found inst effective-pred)
+                         (by-inst-modulo-equations env pred equations)
                        (and found
                             (not (instance-recursion-blocked-p
                                   env inst effective-pred stack fixed-vars max-given-height height-cache))

@@ -136,9 +136,8 @@ and default expressions, but not a copy of the user's function body."
                     (assert (null (rest (node-match-branches node))))
                     (make-node-match
                      :type output :expr (node-match-expr node)
-                     :branches (list (make-match-branch
-                                      :pattern pattern
-                                      :index-equalities (match-branch-index-equalities branch)
+                     :branches (list (rebuild-match-branch
+                                      branch
                                       :body (split (match-branch-body branch) remaining
                                                    (append (remove name args :key #'node-variable-value)
                                                            (pattern-inputs pattern))
@@ -156,9 +155,7 @@ and default expressions, but not a copy of the user's function body."
                         (setf selection (make-node-match
                                          :type (node-type selection) :expr (node-match-expr selection)
                                          :branches (list (first branches)
-                                                         (make-match-branch :pattern (match-branch-pattern missing)
-                                                                            :index-equalities (match-branch-index-equalities missing)
-                                                                            :body call))))))
+                                                         (rebuild-match-branch missing :body call))))))
                     (make-node-bind
                      :type output :name (node-bind-name node) :expr selection
                      :body (split (node-bind-body node) (rest remaining)

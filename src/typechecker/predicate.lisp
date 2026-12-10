@@ -43,7 +43,6 @@
    #:call-with-aligned-forall-binders   ; FUNCTION
    #:contains-forall-ty-p               ; FUNCTION
    #:remove-source-info                 ; FUNCTION
-   #:static-predicate-p                 ; FUNCTION
    #:type-predicate=                    ; FUNCTION
    #:qualify                            ; FUNCTION
    #:pprint-predicate                   ; FUNCTION
@@ -102,10 +101,6 @@ PRED is already substituted.")
 (deftype ty-predicate-list ()
   "A list of type predicates"
   `(satisfies ty-predicate-list-p))
-
-(defun static-predicate-p (pred)
-  "Is PRED a static predicate (no type variables)"
-  (endp (type-variables (ty-predicate-types pred))))
 
 (defun type-predicate= (pred1 pred2)
   (and (eq (ty-predicate-class pred1) (ty-predicate-class pred2))

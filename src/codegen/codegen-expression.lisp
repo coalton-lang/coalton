@@ -264,9 +264,8 @@ after unwinding to the `catch` form, in the dynamic environment of the
     (loop :for branch :in (node-catch-branches node)
           :for index :from 0
           :for pattern := (catch-branch-pattern branch)
-          :do (multiple-value-bind (predicate bindings binding-types possible)
+          :do (multiple-value-bind (predicate bindings possible)
                   (codegen-pattern pattern condition-var (pattern-type pattern) env)
-                (declare (ignore binding-types))
                 (push `(,(catch-branch-handler-type branch env)
                         (lambda (,condition-var)
                           (declare (ignorable ,condition-var))
@@ -304,9 +303,8 @@ value is returned from the `handle` form."
        (handler-bind
            ,(loop :for branch :in (node-catch-branches node)
                   :for pattern := (catch-branch-pattern branch)
-                  :collect (multiple-value-bind (predicate bindings binding-types possible)
+                  :collect (multiple-value-bind (predicate bindings possible)
                                (codegen-pattern pattern condition-var (pattern-type pattern) env)
-                             (declare (ignore binding-types))
                              `(,(catch-branch-handler-type branch env)
                                (lambda (,condition-var)
                                  (declare (ignorable ,condition-var))
@@ -648,9 +646,8 @@ return (VALUES COMPRESSED-REPR T)."
                               (let ((group (list name arity nil)))
                                 (push group groups)
                                 group))
-            :do (multiple-value-bind (predicate bindings binding-types possible)
+            :do (multiple-value-bind (predicate bindings possible)
                     (codegen-pattern pattern payload-var (pattern-type pattern) env)
-                  (declare (ignore binding-types))
                   (push `(,(if (zerop arity) t predicate)
                           (return-from ,dispatch-exit
                             (values ,index ,(if (zerop arity) nil payload-var))))

@@ -136,7 +136,7 @@
 ;;;
 
 (defun map-pattern (pattern &key (type-function #'identity) (test-function #'identity)
-                                 (order-function #'pattern-test-order) (binder-function #'identity)
+                                 (order-function #'pattern-test-order) binder-function
                                  (name-function #'identity))
   "Copy PATTERN, mapping types, constructor openings, bound names, literal tests and their order."
   (labels ((walk (pat)
@@ -155,51 +155,18 @@
                  (pattern-constructor
                   (make-pattern-constructor :type type :name (pattern-constructor-name pat)
                                             :test-order (funcall order-function pat)
-                                            :openings (loop :for (index . var) :in (pattern-constructor-openings pat)
-                                                            :collect (cons index (funcall binder-function var)))
+                                            :openings (if binder-function
+                                                          (loop :for (index . var) :in (pattern-constructor-openings pat)
+                                                                :collect (cons index (funcall binder-function var)))
+                                                          (pattern-constructor-openings pat))
                                             :patterns (mapcar #'walk (pattern-constructor-patterns pat))))))))
     (walk pattern)))
 
-(defmethod tc:apply-substitution (subs (pattern pattern-var))
+(defmethod tc:apply-substitution (subs (pattern pattern))
   (declare (type tc:substitution-list subs)
-           (values pattern-var &optional))
-  (make-pattern-var
-   :type (tc:apply-substitution subs (pattern-type pattern))
-   :name (pattern-var-name pattern)))
-
-(defmethod tc:apply-substitution (subs (pattern pattern-literal))
-  (declare (type tc:substitution-list subs)
-           (values pattern-literal &optional))
-  (make-pattern-literal
-   :type (tc:apply-substitution subs (pattern-type pattern))
-   :value (pattern-literal-value pattern)
-   :test-order (pattern-test-order pattern)
-   :test (and (pattern-literal-test pattern)
-              (tc:apply-substitution subs (pattern-literal-test pattern)))))
-
-(defmethod tc:apply-substitution (subs (pattern pattern-wildcard))
-  (declare (type tc:substitution-list subs)
-           (values pattern-wildcard &optional))
-  (make-pattern-wildcard
-   :type (tc:apply-substitution subs (pattern-type pattern))))
-
-(defmethod tc:apply-substitution (subs (pattern pattern-binding))
-  (declare (type tc:substitution-list subs)
-           (values pattern-binding &optional))
-  (make-pattern-binding
-   :type (tc:apply-substitution subs (pattern-type pattern))
-   :var (tc:apply-substitution subs (pattern-binding-var pattern))
-   :pattern (tc:apply-substitution subs (pattern-binding-pattern pattern))))
-
-(defmethod tc:apply-substitution (subs (pattern pattern-constructor))
-  (declare (type tc:substitution-list subs)
-           (values pattern-constructor &optional))
-  (make-pattern-constructor
-   :type (tc:apply-substitution subs (pattern-type pattern))
-   :name (pattern-constructor-name pattern)
-   :openings (pattern-constructor-openings pattern)
-   :test-order (pattern-test-order pattern)
-   :patterns (tc:apply-substitution subs (pattern-constructor-patterns pattern))))
+           (values pattern &optional))
+  (flet ((subst-types (x) (tc:apply-substitution subs x)))
+    (map-pattern pattern :type-function #'subst-types :test-function #'subst-types)))
 
 (defmethod tc:type-variables ((pattern pattern-var))
   (tc:type-variables (pattern-type pattern)))

@@ -131,6 +131,7 @@
    #:superclass-closure                     ; FUNCTION
    #:instance-superclass-obligations        ; FUNCTION
    #:predicate-height                       ; FUNCTION
+   #:max-predicate-height                   ; FUNCTION
    #:max-class-instance-head-height         ; FUNCTION
    #:predicate-embeds-p                     ; FUNCTION
    #:instance-recursion-blocked-p           ; FUNCTION
@@ -259,7 +260,6 @@
    #:lookup-specialization-by-type          ; FUNCTION
    #:lookup-fundep-environment              ; FUNCTION
    #:initialize-fundep-environment          ; FUNCTION
-   #:collect-fundeps                        ; FUNCTION
    #:collect-fundep-vars                    ; FUNCTION
    #:given-superclass-expansions            ; FUNCTION
    #:instantiate-context-superclasses       ; FUNCTION
@@ -2353,15 +2353,12 @@ predicate containing inference variables through such an instance."
 
 (defun constructor-physical-arity (ctor env)
   "Return the physical runtime arity (dictionary fields plus visible fields) of CTOR."
-  (declare (type (or symbol constructor-entry) ctor)
+  (declare (type constructor-entry ctor)
            (type environment env)
            (values alexandria:non-negative-fixnum &optional))
-  (let* ((entry (etypecase ctor
-                  (constructor-entry ctor)
-                  (symbol (lookup-constructor env ctor))))
-         (scheme (lookup-value-type env (constructor-entry-name entry))))
+  (let ((scheme (lookup-value-type env (constructor-entry-name ctor))))
     (+ (length (qualified-ty-predicates (ty-scheme-type scheme)))
-       (constructor-entry-arity entry))))
+       (constructor-entry-arity ctor))))
 
 (defun instance-signature= (left right)
   "Compare the ordered dictionary ABI, including variables shared with the head."
@@ -2717,24 +2714,11 @@ Improvement, entailment and dictionary selection must all see the same fields."
                        (t (setf (gethash key plain) t) pred)))))))
       (mapcar #'visit preds))))
 
-(defun collect-fundeps (env preds &optional (scope (make-hash-table :test #'eq)) preserve-context)
-  "Collect the functional dependencies associated with PREDS as CONSes of
-LISTs of TYs, recursively expanding to the superclass predicates.
-SCOPE keeps the hidden variables of equal predicates identical when
-comparing collections of dependencies in the same context.
-
-For example, with the definitions
-
-  (define-class (C :a :b (:a -> :b)))
-  (define-class (C :a :b => D :a :b))
-
-and the single predicate 
-
-  D (List #T1) #T2
-
-This function will return the single functional dependency
-
-  (List #T1 . #T2)"
+(defun collect-fundep-vars (env preds &optional (scope (make-hash-table :test #'eq)) preserve-context)
+  "Return the variable dependencies of PREDS and their superclasses, and the
+expanded predicates. Each dependency is a pair of variable lists: if C's first
+parameter determines its second, (C (List :a) :b) contributes ((:a) . (:b)).
+Share SCOPE across calls to reuse hidden superclass variables for equal predicates."
   (declare (type environment env)
            (type ty-predicate-list preds)
            (type hash-table scope))
@@ -2749,34 +2733,9 @@ This function will return the single functional dependency
                     :for class := (lookup-class env (ty-predicate-class pred))
                     :for vars := (ty-class-class-variables class)
                     :append (loop :for fd :in (ty-class-fundeps class)
-                                  :collect (cons (project-elements (fundep-from fd) vars types)
-                                                 (project-elements (fundep-to fd) vars types))))
+                                  :collect (cons (type-variables (project-elements (fundep-from fd) vars types))
+                                                 (type-variables (project-elements (fundep-to fd) vars types)))))
               facts))))
-
-(defun collect-fundep-vars (env preds &optional (scope (make-hash-table :test #'eq)) preserve-context)
-  "Collect the type variable functional dependencies associated with
-PREDs as CONSes of LISTs of TYVARs, recursively expanding to the
-superclass predicates. The second value is the predicate list from that
-expansion, so comparisons can use the same private superclass variables.
-
-For example, with the definitions
-
-  (define-class (C :a :b (:a -> :b)))
-  (define-class (C :a :b => D :a :b))
-
-and the single predicate 
-
-  D (List #T1) #T2
-
-This function will return the single functional dependency
-
-  (#T1 . #T2)"
-  (declare (type environment env)
-           (type ty-predicate-list preds)
-           (type hash-table scope))
-  (multiple-value-bind (deps facts) (collect-fundeps env preds scope preserve-context)
-    (values (loop :for (from . to) :in deps :collect (cons (type-variables from) (type-variables to)))
-            facts)))
 
 (defun close-predicate-fundeps (env facts unify-outputs &key untouchables supplied-p equations)
   (loop :for subs := nil :then new-subs
@@ -4371,6 +4330,11 @@ The second value lists frozen operand variables opened only for hypothetical sup
           (dolist (selection (nreverse selections)) (funcall hook (car selection) (cdr selection))))
         common))))
 
+(defun max-predicate-height (preds equations &optional cache)
+  "Greatest height of PREDS and of their spellings under the given EQUATIONS."
+  (loop :for p :in (if equations (append preds (apply-substitution equations preds)) preds)
+        :maximize (predicate-height p cache)))
+
 (defun solve-fundeps (env preds subs &key given-expansions available possible-fields given-equations
                                        (supplier-equations given-equations) untouchables fallback-trial select-aliases on-parameters)
   "First, this function creates and applies substitutions to preds based
@@ -4554,12 +4518,7 @@ without reaching a fixed point within +FUNDEP-MAX-DEPTH+ rounds."
                    (loop :with applied-inputs := (append available (apply-substitution new-subs input-preds))
                          :with fixed-vars := (type-variables applied-inputs)
                          :with height-cache := (make-hash-table :test #'eq)
-                         :with max-given-height
-                           := (loop :for p :in (if given-equations
-                                                   (append applied-inputs
-                                                           (apply-substitution given-equations applied-inputs))
-                                                   applied-inputs)
-                                    :maximize (predicate-height p height-cache))
+                         :with max-given-height := (max-predicate-height applied-inputs given-equations height-cache)
                          :for pred :in preds
                          :for applied-pred := (apply-substitution new-subs pred)
                          :for rewritten-pred := (and given-equations

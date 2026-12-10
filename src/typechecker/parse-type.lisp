@@ -444,12 +444,13 @@ that may have been introduced after expanding type aliases."
     (walk type))
   nil)
 
-(defun parse-type (parser-ty env &optional ksubs (kind tc:+kstar+))
+(defun %parse-type (parser-ty env ksubs kind root-output-slot-p)
   (declare (type parser:ty parser-ty)
            (type (or tc:environment partial-type-env) env)
            (type tc:ksubstitution-list ksubs)
            (type tc:kind kind)
-           (values tc:ty  tc:ksubstitution-list &optional))
+           (type boolean root-output-slot-p)
+           (values tc:ty tc:ksubstitution-list &optional))
 
   (let ((partial-env (if (typep env 'tc:environment)
                          (make-partial-type-env :env env)
@@ -462,7 +463,7 @@ that may have been introduced after expanding type aliases."
                                            (or (parser:tyvar-source-name tvar)
                                                tvar-name)))
 
-    (check-result-variable-positions parser-ty partial-env)
+    (check-result-variable-positions parser-ty partial-env root-output-slot-p)
 
     (multiple-value-bind (ty ksubs)
         (infer-type-kinds parser-ty
@@ -477,43 +478,16 @@ that may have been introduced after expanding type aliases."
       (setf ty (tc:apply-substitution (partial-type-env-refinements partial-env) ty))
       (check-no-impredicative-forall-types ty parser-ty)
       (values ty ksubs))))
+
+(defun parse-type (parser-ty env &optional ksubs (kind tc:+kstar+))
+  (%parse-type parser-ty env ksubs kind nil))
 
 (defun parse-output-slot-type (parser-ty env &optional ksubs (kind tc:+kstar+))
   "Parse PARSER-TY as a whole function/lisp output slot.
 
 Unlike PARSE-TYPE, a scoped Values variable may occupy the whole output slot.
 Unbound variables still denote ordinary single-value types."
-  (declare (type parser:ty parser-ty)
-           (type (or tc:environment partial-type-env) env)
-           (type tc:ksubstitution-list ksubs)
-           (type tc:kind kind)
-           (values tc:ty tc:ksubstitution-list &optional))
-  (let ((partial-env (if (typep env 'tc:environment)
-                         (make-partial-type-env :env env)
-                         env)))
-
-    (loop :for tvar :in (parser:collect-type-variables parser-ty)
-          :for tvar-name := (parser:tyvar-name tvar)
-          :do (partial-type-env-ensure-var partial-env
-                                           tvar-name
-                                           (or (parser:tyvar-source-name tvar)
-                                               tvar-name)))
-
-    (check-result-variable-positions parser-ty partial-env t)
-
-    (multiple-value-bind (ty ksubs)
-        (infer-type-kinds parser-ty
-                          kind
-                          ksubs
-                          partial-env)
-
-      (setf ty (tc:apply-ksubstitution ksubs ty))
-      (setf ksubs (tc:kind-monomorphize-subs (tc:kind-variables ty) ksubs))
-      (setf ty (tc:apply-ksubstitution ksubs ty))
-      (setf ty (apply-type-alias-substitutions ty parser-ty partial-env))
-      (setf ty (tc:apply-substitution (partial-type-env-refinements partial-env) ty))
-      (check-no-impredicative-forall-types ty parser-ty)
-      (values ty ksubs))))
+  (%parse-type parser-ty env ksubs kind t))
 
 (defun parse-qualified-type-info (unparsed-ty env &optional ksubs (run-context-checks-p t))
   "Parse UNPARSED-TY and return the parsed type plus explicit binder metadata.
@@ -539,7 +513,7 @@ being assembled."
         (seed-qualified-type-variables unparsed-ty partial-env)
       (check-result-variable-positions unparsed-ty partial-env)
       (multiple-value-bind (qual-ty ksubs)
-          (infer-top-qualified-type-kinds unparsed-ty tc:+kstar+ ksubs partial-env)
+          (infer-top-qualified-type-kinds unparsed-ty ksubs partial-env)
 
         (setf qual-ty (tc:apply-ksubstitution ksubs qual-ty))
         (setf qual-ty (tc:make-qualified-ty
@@ -973,15 +947,11 @@ the substitution :b +-> T can be inferred.
                                                  :type body-ty))
                     ksubs)))))))
 
-(defun infer-top-qualified-type-kinds (type expected-kind ksubs env)
+(defun infer-top-qualified-type-kinds (type ksubs env)
   (declare (type parser:qualified-ty type)
-           (type tc:kind expected-kind)
            (type tc:ksubstitution-list ksubs)
            (type partial-type-env env)
            (values tc:qualified-ty tc:ksubstitution-list &optional))
-
-  ;; CCL >:(
-  (assert (equalp expected-kind tc:+kstar+))
 
   (let ((preds (loop :for pred :in (parser:qualified-ty-predicates type)
                      :collect (multiple-value-bind (pred ksubs_)

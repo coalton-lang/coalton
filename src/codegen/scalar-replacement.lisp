@@ -28,9 +28,8 @@ calling conventions.")
    #:traverse-with-binding-list)
   (:import-from
    #:coalton-impl/codegen/transformations
-   #:specialize-match
    #:open-known-constructor
-   #:unwrap-known-constructor-branch
+   #:unwrap-unary-constructor-match
    #:inlined-some-operand
    #:inlined-cons-operands
    #:node-abstraction-bound-variables
@@ -747,47 +746,9 @@ branch struct when CTOR matched a catch-all wildcard or unused-variable branch."
                       (pattern-constructor-p pat)
                       (eq ctor-name (pattern-constructor-name pat))
                       (= 1 (length (pattern-constructor-patterns pat))))
-                 (let* ((field (first fields))
-                        (field-ty (node-type field))
-                        (unwrapped-branches
-                          (loop :for rem-branch :in rest-branches
-                                :for rem-pat := (match-branch-pattern rem-branch)
-                                :for rem-body := (match-branch-body rem-branch)
-                                :if (pattern-wildcard-p rem-pat)
-                                  :collect (make-match-branch
-                                            :index-equalities (match-branch-index-equalities rem-branch)
-                                            :pattern (make-pattern-wildcard :type field-ty)
-                                            :body rem-body)
-                                  :and :do (loop-finish)
-                                :else :if (and (pattern-var-p rem-pat)
-                                               (node-free-p rem-body
-                                                            (list (pattern-var-name rem-pat))))
-                                        :collect (make-match-branch
-                                                  :index-equalities (match-branch-index-equalities rem-branch)
-                                                  :pattern (make-pattern-wildcard :type field-ty)
-                                                  :body rem-body)
-                                        :and :do (loop-finish)
-                                :else :if (and (pattern-constructor-p rem-pat)
-                                               (not (eq ctor-name
-                                                        (pattern-constructor-name rem-pat))))
-                                        :do (progn)
-                                :else :if (and (pattern-constructor-p rem-pat)
-                                               (eq ctor-name
-                                                   (pattern-constructor-name rem-pat))
-                                               (= 1 (length (pattern-constructor-patterns rem-pat))))
-                                        :collect (or (unwrap-known-constructor-branch rem-branch fields env)
-                                                     (return nil))
-                                :else
-                                  :do (return nil))))
-                   (when unwrapped-branches
-                     (return (values (specialize-match
-                                      (make-node-match
-                                       :type (node-type match-node)
-                                       :expr field
-                                       :branches unwrapped-branches)
-                                      field env)
-                                     nil)))
-                   (return (values nil nil))))
+                 (return (values (unwrap-unary-constructor-match match-node rest-branches ctor-name fields env
+                                                                 :allow-unused-vars t)
+                                 nil)))
 
                 (t
                  (return (values nil nil))))
@@ -1076,14 +1037,10 @@ spine node types to TARGET-TYPE."
            :type target-type
            :expr (node-match-expr node)
            :branches (loop :for branch :in (node-match-branches node)
-                           :collect (make-match-branch
-                                     :index-equalities (match-branch-index-equalities branch)
-                                     :pattern (match-branch-pattern branch)
+                           :collect (rebuild-match-branch
+                                     branch
                                      :body (rewrite-adt-branch-leaves
-                                            (match-branch-body branch)
-                                            target-type
-                                            leaf-fn
-                                            env))))))))))
+                                            (match-branch-body branch) target-type leaf-fn env))))))))))
 
 (defun constructor-index-equalities (ctor type env)
   (declare (type tc:constructor-entry ctor)
@@ -1517,13 +1474,10 @@ and update spine node types to TARGET-TYPE."
            :type target-type
            :expr (node-match-expr node)
            :branches (loop :for branch :in (node-match-branches node)
-                           :collect (make-match-branch
-                                     :index-equalities (match-branch-index-equalities branch)
-                                     :pattern (match-branch-pattern branch)
+                           :collect (rebuild-match-branch
+                                     branch
                                      :body (rewrite-cell-branch-leaves
-                                            (match-branch-body branch)
-                                            target-type
-                                            env))))))))))
+                                            (match-branch-body branch) target-type env))))))))))
 
 (defun rewrite-cell-initializer (expr env)
   "If EXPR constructs a fresh `Cell` at every returning leaf, return the

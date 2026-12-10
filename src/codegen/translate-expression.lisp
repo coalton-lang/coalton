@@ -30,8 +30,6 @@
    #:bind-hidden-function-arguments      ; FUNCTION
    #:prepend-codegen-hidden-input-types  ; FUNCTION
    #:block-return-target-used-p          ; FUNCTION
-   #:physical-callable-type              ; FUNCTION
-   #:physical-callable-argument-types    ; FUNCTION
    ))
 
 (in-package #:coalton-impl/codegen/translate-expression)
@@ -52,16 +50,6 @@
      (make-node-global-variable :type type :value name))
     (t
      (make-node-local-variable :type type :value name))))
-
-(defun physical-callable-type (type)
-  (declare (type tc:ty type)
-           (values tc:ty &optional))
-  type)
-
-(defun physical-callable-argument-types (type)
-  (declare (type tc:ty type)
-           (values tc:ty-list &optional))
-  (tc:function-type-arguments type))
 
 (defun prepend-codegen-hidden-input-types (hidden-input-types type)
   "Prepend HIDDEN-INPUT-TYPES to the callable TYPE used by codegen.
@@ -254,7 +242,7 @@ preserve a nested function-valued result."
      :keyword-rands keyword-rands)))
 
 (defun binding-codegen-abstraction-type (qual-ty env)
-  "Build the codegen function type for a translated toplevel binding.
+  "Build the codegen function type for a translated abstraction.
 
 Codegen abstractions bind explicit predicate dictionaries before the
 source-level parameters, so their node type must include those extra
@@ -267,7 +255,7 @@ reconstruct the full codegen-visible function type here."
           (loop :for pred :in (tc:qualified-ty-predicates qual-ty)
                 :collect (pred-type pred env)))
         (visible-type (tc:qualified-ty-type qual-ty)))
-    (physical-callable-type (prepend-codegen-hidden-input-types dict-types visible-type))))
+    (prepend-codegen-hidden-input-types dict-types visible-type)))
 
 (defun values-bind-vars (patterns)
   (declare (type tc:pattern-list patterns)
@@ -599,7 +587,7 @@ before sibling GADT witnesses in the row have been tested."
          (incoming-ctx (append ctx extra-context))
          (full-ctx (pattern-predicate-context params inputs incoming-ctx env))
          (eta-type (binding-eta-type binding qual-ty))
-         (eta-arg-types (when eta-type (physical-callable-argument-types eta-type)))
+         (eta-arg-types (when eta-type (tc:function-type-arguments eta-type)))
          (eta-vars (loop :repeat (length eta-arg-types)
                          :collect (gensym "ARG"))))
 
@@ -954,9 +942,7 @@ Returns a `node'.")
              (loop :for pred :in preds
                    :collect (gensym "DICT")))
 
-           (dict-types
-             (loop :for pred :in preds
-                   :collect (pred-type pred env)))
+           (abstraction-type (binding-codegen-abstraction-type qual-ty env))
 
            (ctx (append
                  (loop :for pred :in preds
@@ -964,20 +950,15 @@ Returns a `node'.")
                        :collect (cons pred name))
                  ctx))
 
-           (inputs (tc:function-type-arguments (tc:qualified-ty-type qual-ty)))
+           (visible-type (tc:qualified-ty-type qual-ty))
+           (inputs (tc:function-type-arguments visible-type))
            (pattern-params (positional-pattern-bindings (tc:node-abstraction-params expr) inputs))
            (vars (append dict-var-names (mapcar #'first pattern-params))))
 
-      (let* ((visible-type (tc:qualified-ty-type qual-ty))
-             (incoming-ctx ctx)
+      (let* ((incoming-ctx ctx)
              (ctx (pattern-predicate-context (tc:node-abstraction-params expr) inputs ctx env))
              (translated-keyword-params
-               (translate-keyword-params (tc:node-abstraction-keyword-params expr)))
-             (abstraction-type
-               (physical-callable-type
-                (prepend-codegen-hidden-input-types
-                 dict-types
-                 visible-type))))
+               (translate-keyword-params (tc:node-abstraction-keyword-params expr))))
         (let ((inner (wrap-with-pattern-params pattern-params
                                                (translate-expression (tc:node-abstraction-body expr) ctx env)
                                                ctx incoming-ctx env)))
@@ -985,10 +966,10 @@ Returns a `node'.")
                      (null (tc:node-abstraction-params expr))
                      (null translated-keyword-params)
                      (tc:function-type-p visible-type)
-                     (or (physical-callable-argument-types visible-type)
+                     (or (tc:function-type-arguments visible-type)
                          (and (typep visible-type 'tc:function-ty)
                               (tc:function-ty-keyword-input-types visible-type))))
-            (let* ((eta-arg-types (physical-callable-argument-types visible-type))
+            (let* ((eta-arg-types (tc:function-type-arguments visible-type))
                    (eta-vars (loop :repeat (length eta-arg-types)
                                    :collect (gensym "ARG")))
                    (eta-rands (loop :for var :in eta-vars
@@ -1123,20 +1104,12 @@ Returns a `node'.")
        :expr (translate-expression (tc:node-match-expr expr) ctx env)
        :branches (mapcar
                   (lambda (branch)
-                    (let* ((pat (tc:node-match-branch-pattern branch))
-                           (input (tc:qualified-ty-type (tc:node-type (tc:node-match-expr expr))))
-                           (branch-ctx (pattern-predicate-context (list pat) (list input) ctx env))
-                           (ready-ctx nil)
-                           (ready-ctx-computed-p nil))
+                    (multiple-value-bind (pattern branch-ctx)
+                        (translate-branch-pattern (tc:node-match-branch-pattern branch)
+                                                  (tc:qualified-ty-type (tc:node-type (tc:node-match-expr expr)))
+                                                  ctx env)
                       (make-match-branch
-                       :pattern (coalton-impl/codegen/codegen-match:order-pattern-tests
-                                 (translate-pattern pat branch-ctx env) input env
-                                 (unless (eq ctx branch-ctx)
-                                   (lambda (test prefix &optional pending-vars)
-                                     (unless ready-ctx-computed-p
-                                       (setf ready-ctx (append (unrefined-constructor-predicate-context (list pat) (list input) env) ctx)
-                                             ready-ctx-computed-p t))
-                                     (literal-dictionaries-ready-p test ready-ctx prefix pending-vars env))))
+                       :pattern pattern
                        :body (translate-expression (tc:node-match-branch-body branch) branch-ctx env))))
                   (tc:node-match-branches expr)))))
 
@@ -1167,22 +1140,13 @@ Returns a `node'.")
        :expr (translate-expression (tc:node-catch-expr expr) ctx env)
        :branches (mapcar
                   (lambda (branch)
-                    (let* ((pat (tc:node-catch-branch-pattern branch))
-                           (input (tc:qualified-ty-type (tc:pattern-type pat)))
-                           (branch-ctx (pattern-predicate-context (list pat) (list input) ctx env))
-                           (ready-ctx nil)
-                           (ready-ctx-computed-p nil))
-                      (make-catch-branch
-                       :exception-type (tc:node-catch-branch-exception-type branch)
-                       :pattern (coalton-impl/codegen/codegen-match:order-pattern-tests
-                                 (translate-pattern pat branch-ctx env) input env
-                                 (unless (eq ctx branch-ctx)
-                                   (lambda (test prefix &optional pending-vars)
-                                     (unless ready-ctx-computed-p
-                                       (setf ready-ctx (append (unrefined-constructor-predicate-context (list pat) (list input) env) ctx)
-                                             ready-ctx-computed-p t))
-                                     (literal-dictionaries-ready-p test ready-ctx prefix pending-vars env))))
-                       :body (translate-expression (tc:node-catch-branch-body branch) branch-ctx env))))
+                    (let ((pat (tc:node-catch-branch-pattern branch)))
+                      (multiple-value-bind (pattern branch-ctx)
+                          (translate-branch-pattern pat (tc:qualified-ty-type (tc:pattern-type pat)) ctx env)
+                        (make-catch-branch
+                         :exception-type (tc:node-catch-branch-exception-type branch)
+                         :pattern pattern
+                         :body (translate-expression (tc:node-catch-branch-body branch) branch-ctx env)))))
                   (tc:node-catch-branches expr)))))
 
   (:method ((expr tc:node-resumable) ctx env)
@@ -1198,21 +1162,12 @@ Returns a `node'.")
        :expr (translate-expression (tc:node-resumable-expr expr) ctx env)
        :branches (mapcar
                   (lambda (branch)
-                    (let* ((pat (tc:node-resumable-branch-pattern branch))
-                           (input (tc:qualified-ty-type (tc:pattern-type pat)))
-                           (branch-ctx (pattern-predicate-context (list pat) (list input) ctx env))
-                           (ready-ctx nil)
-                           (ready-ctx-computed-p nil))
-                      (make-resumable-branch
-                       :pattern (coalton-impl/codegen/codegen-match:order-pattern-tests
-                                 (translate-pattern pat branch-ctx env) input env
-                                 (unless (eq ctx branch-ctx)
-                                   (lambda (test prefix &optional pending-vars)
-                                     (unless ready-ctx-computed-p
-                                       (setf ready-ctx (append (unrefined-constructor-predicate-context (list pat) (list input) env) ctx)
-                                             ready-ctx-computed-p t))
-                                     (literal-dictionaries-ready-p test ready-ctx prefix pending-vars env))))
-                       :body (translate-expression (tc:node-resumable-branch-body branch) branch-ctx env))))
+                    (let ((pat (tc:node-resumable-branch-pattern branch)))
+                      (multiple-value-bind (pattern branch-ctx)
+                          (translate-branch-pattern pat (tc:qualified-ty-type (tc:pattern-type pat)) ctx env)
+                        (make-resumable-branch
+                         :pattern pattern
+                         :body (translate-expression (tc:node-resumable-branch-body branch) branch-ctx env)))))
                   (tc:node-resumable-branches expr)))))
 
   (:method ((expr tc:node-progn) ctx env)
@@ -1709,11 +1664,6 @@ Returns a `node'.")
 (defun literal-dictionaries-ready-p (test full-ctx prefix pending-vars env)
   "Can this prefix of the pattern justify the exact dictionaries used by TEST?
 A captured dictionary may keep its head even when a hidden field needs a later witness."
-  (when (intersection (coalton-impl/codegen/transformations:node-variables
-                       test :variable-namespace-only t)
-                      pending-vars
-                      :test #'eq)
-    (return-from literal-dictionaries-ready-p nil))
   (let* ((active-ctx (remove-if (lambda (entry)
                                   (member (cdr entry) pending-vars :test #'eq))
                                 full-ctx))
@@ -1751,6 +1701,27 @@ A captured dictionary may keep its head even when a hidden field needs a later w
                            (action (:before node-field n) (check n) (values))
                            (action (:before node-let n) (check-coercion n) (values))))
       t)))
+
+(defun make-pattern-dictionary-readiness-test (patterns inputs incoming-ctx branch-ctx env)
+  "When the branch refines its context, check literal dictionaries against the established prefix."
+  (unless (eq incoming-ctx branch-ctx)
+    (let ((ready-ctx nil)
+          (computed-p nil))
+      (lambda (test prefix pending-vars)
+        (unless computed-p
+          (setf ready-ctx (append (unrefined-constructor-predicate-context patterns inputs env) incoming-ctx)
+                computed-p t))
+        (literal-dictionaries-ready-p test ready-ctx prefix pending-vars env)))))
+
+(defun translate-branch-pattern (pat input ctx env)
+  "Return the ordered pattern and the dictionary context for its branch body."
+  (let* ((patterns (list pat))
+         (inputs (list input))
+         (branch-ctx (pattern-predicate-context patterns inputs ctx env)))
+    (values (coalton-impl/codegen/codegen-match:order-pattern-tests
+             (translate-pattern pat branch-ctx env) input env
+             (make-pattern-dictionary-readiness-test patterns inputs ctx branch-ctx env))
+            branch-ctx)))
 
 (defgeneric translate-pattern (pat ctx env)
   (:documentation "Translate the typechecker AST pattern to the codegen AST.")
@@ -1835,31 +1806,22 @@ dictionaries applied."
                 :rands nil)
                inner-node)))
         ((tc:function-type-p type)
-         (bind-hidden-function-arguments inner-node (physical-callable-type type) dicts))
+         (bind-hidden-function-arguments inner-node type dicts))
         (t
          (make-node-application :type type :properties nil :rator inner-node :rands dicts))))))
 
 (defun wrap-with-pattern-params (params inner ctx incoming-ctx env)
   (let* ((items (remove-if (lambda (p) (typep p '(or tc:pattern-var tc:pattern-wildcard)))
                            params :key #'third))
-         (patterns (loop :for item :in items :collect (translate-pattern (third item) ctx env)))
-         (ready-ctx nil)
-         (ready-ctx-computed-p nil)
-         (dicts (unless (eq ctx incoming-ctx)
-                  (lambda (test prefix &optional pending-vars)
-                    (unless ready-ctx-computed-p
-                      (setf ready-ctx (append (unrefined-constructor-predicate-context
-                                               (mapcar #'third items)
-                                               (mapcar #'second items)
-                                               env)
-                                              incoming-ctx)
-                            ready-ctx-computed-p t))
-                    (literal-dictionaries-ready-p test ready-ctx prefix pending-vars env)))))
+         (source-patterns (mapcar #'third items))
+         (inputs (mapcar #'second items))
+         (patterns (loop :for pat :in source-patterns :collect (translate-pattern pat ctx env)))
+         (dicts (make-pattern-dictionary-readiness-test source-patterns inputs incoming-ctx ctx env)))
     (cond
       ((and (rest items)
             (some (lambda (p) (coalton-impl/codegen/transformations:pattern-contains-gadt-p p env)) patterns))
        (coalton-impl/codegen/codegen-match:lower-parameter-row
-        patterns (mapcar #'first items) (mapcar #'second items) inner env dicts))
+        patterns (mapcar #'first items) inputs inner env dicts))
       (t
        (loop :for (name type) :in items :for p :in patterns
              :do (setf inner (make-node-match

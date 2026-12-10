@@ -85,11 +85,7 @@
                          (tc:type-variables (cons pred context-preds))))
          (max-given-height (if *static-dict-resolution-stack*
                                *static-dict-max-given-height*
-                               (loop :for p :in (if equations
-                                                    (append (cons pred context-preds)
-                                                            (tc:apply-substitution equations (cons pred context-preds)))
-                                                    (cons pred context-preds))
-                                     :maximize (tc:predicate-height p))))
+                               (tc:max-predicate-height (cons pred context-preds) equations)))
          (*static-dict-fixed-vars* fixed-vars)
          (*static-dict-max-given-height* max-given-height)
          (effective-pred pred)

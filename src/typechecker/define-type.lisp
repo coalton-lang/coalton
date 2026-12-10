@@ -19,6 +19,7 @@
    (#:pt #:coalton-impl/typechecker/parse-type))
   (:export
    #:toplevel-define-type               ; FUNCTION
+   #:check-duplicate-type-definitions   ; FUNCTION
    #:validate-gadt-redefinitions        ; FUNCTION
    #:type-definition                    ; STRUCT
    #:make-type-definition               ; CONSTRUCTOR
@@ -284,6 +285,24 @@ itself without passing through a nominal type."
                                 (parser:type-definition-name other))))))))
   nil)
 
+(defun check-duplicate-type-definitions (definitions)
+  (declare (type parser:type-definition-list definitions))
+  (check-duplicates
+   definitions
+   (alexandria:compose #'parser:identifier-src-name #'parser:type-definition-name)
+   (lambda (first second)
+     (tc:tc-error "Duplicate type definitions"
+                  (tc:tc-note first "first definition here")
+                  (tc:tc-note second "second definition here"))))
+  ;; A struct also defines a constructor with its name.
+  (check-duplicates
+   (alexandria:mappend #'parser:type-definition-ctors definitions)
+   (alexandria:compose #'parser:identifier-src-name #'parser:type-definition-ctor-name)
+   (lambda (first second)
+     (tc:tc-error "Duplicate constructor definitions"
+                  (tc:tc-note first "first definition here")
+                  (tc:tc-note second "second definition here")))))
+
 (defun toplevel-define-type (types structs type-aliases env)
   (declare (type parser:toplevel-define-type-list types)
            (type parser:toplevel-define-struct-list structs)
@@ -306,25 +325,7 @@ itself without passing through a nominal type."
                  (alexandria:compose #'source:location
                                      #'parser:constructor-name))
 
-  ;; Ensure that there are no duplicate type definitions
-  (check-duplicates
-   (append types structs type-aliases)
-   (alexandria:compose #'parser:identifier-src-name #'parser:type-definition-name)
-   (lambda (first second)
-     (tc:tc-error "Duplicate type definitions"
-                  (tc:tc-note first "first definition here")
-                  (tc:tc-note second "second definition here"))))
-
-  ;; Ensure that there are no duplicate constructors
-  ;; NOTE: structs define a constructor with the same name
-  (check-duplicates
-   (mapcan (alexandria:compose #'copy-list #'parser:type-definition-ctors)
-           (append types structs))
-   (alexandria:compose #'parser:identifier-src-name #'parser:type-definition-ctor-name)
-   (lambda (first second)
-     (tc:tc-error "Duplicate constructor definitions"
-                  (tc:tc-note first "first definition here")
-                  (tc:tc-note second "second definition here"))))
+  (check-duplicate-type-definitions (append types structs type-aliases))
 
   ;; Ensure that no type has duplicate type variables
   (loop :for type :in (append types structs type-aliases)
@@ -778,7 +779,7 @@ signaled with the expectation that they may be ignored."
                        (let ((local (constructor-signature-env env)))
                          (pt:seed-qualified-type-variables signature local)
                          (setf ksubs (nth-value 1 (pt:infer-top-qualified-type-kinds
-                                                   signature tc:+kstar+ ksubs local)))))
+                                                   signature ksubs local)))))
                       (t
                        (dolist (field (parser:type-definition-ctor-field-types ctor))
                          (setf ksubs (nth-value 1 (pt:infer-type-kinds field tc:+kstar+ ksubs env))))))))

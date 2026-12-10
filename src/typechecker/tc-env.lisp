@@ -19,7 +19,6 @@
    #:tc-env-add-definition              ; FUNCTION
    #:tc-env-bound-variables             ; FUNCTION
    #:tc-env-bindings-variables          ; FUNCTION
-   #:predicate-at-use                   ; FUNCTION
    #:tc-env-parser-env                  ; FUNCTION
    #:tc-env-extend-type-variable-scope  ; FUNCTION
    #:tc-env-shadow-definition           ; FUNCTION
@@ -125,11 +124,11 @@
               suggestions)))
     (nreverse suggestions)))
 
-(defgeneric predicate-at-use (pred location)
-  (:method ((pred tc:ty-predicate) location)
-    (tc:inherit-predicate-context
-     pred (tc:make-ty-predicate :class (tc:ty-predicate-class pred) :types (tc:ty-predicate-types pred)
-                                :superclass-evidence (tc:ty-predicate-superclass-evidence pred) :location location))))
+(defun predicate-at-use (pred location)
+  (declare (type tc:ty-predicate pred))
+  (tc:inherit-predicate-context
+   pred (tc:make-ty-predicate :class (tc:ty-predicate-class pred) :types (tc:ty-predicate-types pred)
+                              :superclass-evidence (tc:ty-predicate-superclass-evidence pred) :location location)))
 
 (defun tc-env-lookup-value (env var)
   "Lookup the type of a variable named VAR in ENV."

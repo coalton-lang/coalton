@@ -653,15 +653,7 @@ speaking, the following kinds of transformations happen:
            (type tc:environment env)
            (values node &optional))
   (labels ((lift-static-dict (node)
-             (unless (and
-                      ;; The function is a variable
-                      (node-global-variable-p (node-application-rator node))
-
-                      ;; The function constructs a typeclass dictionary
-                      (tc:lookup-instance-by-codegen-sym
-                       env
-                       (node-variable-value (node-application-rator node))
-                       :no-error t))
+             (unless (dictionary-node-instance node env)
                (return-from lift-static-dict nil))
 
              ;; Don't lift a function in itself
@@ -674,22 +666,6 @@ speaking, the following kinds of transformations happen:
              (push-hoist-point (node-abstraction-bound-variables node) hoister)
              nil)
 
-           (handle-pop-hoist-point (node)
-             ;; If definitions were hoisted to this lambda
-             ;; then add them to the ast
-             (let ((hoisted (pop-hoist-point hoister)))
-               (if hoisted
-                   (make-node-abstraction
-                    :type (node-type node)
-                    :vars (node-abstraction-vars node)
-                    :keyword-params (node-abstraction-keyword-params node)
-                    :subexpr (make-node-let
-                              :type (node-type (node-abstraction-subexpr node))
-                              :bindings hoisted
-                              :subexpr (node-abstraction-subexpr node)))
-
-                   node)))
-
            (wrap-with-hoisted (subexpr hoisted)
              (if hoisted
                  (make-node-let
@@ -697,6 +673,15 @@ speaking, the following kinds of transformations happen:
                   :bindings hoisted
                   :subexpr subexpr)
                  subexpr))
+
+           (wrap-abstraction-with-hoisted (node hoisted)
+             (if hoisted
+                 (make-node-abstraction
+                  :type (node-type node)
+                  :vars (node-abstraction-vars node)
+                  :keyword-params (node-abstraction-keyword-params node)
+                  :subexpr (wrap-with-hoisted (node-abstraction-subexpr node) hoisted))
+                 node))
 
            (lift-in-scope (bound-vars subexpr)
              (if (null bound-vars)
@@ -720,15 +705,9 @@ speaking, the following kinds of transformations happen:
                               (push-hoist-point pat-vars hoister)
                               (let ((new-test (funcall *traverse* test))
                                     (hoisted (pop-hoist-point hoister)))
-                                (cond
-                                  ((null hoisted) new-test)
-                                  ((typep new-test 'node-abstraction)
-                                   (make-node-abstraction
-                                    :type (node-type new-test)
-                                    :vars (node-abstraction-vars new-test)
-                                    :keyword-params (node-abstraction-keyword-params new-test)
-                                    :subexpr (wrap-with-hoisted (node-abstraction-subexpr new-test) hoisted)))
-                                  (t (wrap-with-hoisted new-test hoisted))))))))
+                                (if (node-abstraction-p new-test)
+                                    (wrap-abstraction-with-hoisted new-test hoisted)
+                                    (wrap-with-hoisted new-test hoisted)))))))
                      (values new-pattern
                              (lift-in-scope pat-vars body)))))))
 
@@ -737,7 +716,8 @@ speaking, the following kinds of transformations happen:
      (list
       (action (:after node-application) #'lift-static-dict)
       (action (:before node-abstraction) #'handle-push-hoist-point)
-      (action (:after node-abstraction) #'handle-pop-hoist-point)
+      (action (:after node-abstraction node)
+        (wrap-abstraction-with-hoisted node (pop-hoist-point hoister)))
       (action (:traverse node-let node)
         (let ((bound-vars (mapcar #'car (node-let-bindings node))))
           (push-hoist-point bound-vars hoister)
@@ -796,10 +776,7 @@ speaking, the following kinds of transformations happen:
                       (multiple-value-bind (new-pat new-body)
                           (lift-pattern-and-body (match-branch-pattern branch)
                                                  (match-branch-body branch))
-                        (make-match-branch
-                         :index-equalities (match-branch-index-equalities branch)
-                         :pattern new-pat
-                         :body new-body)))
+                        (rebuild-match-branch branch :pattern new-pat :body new-body)))
                     (node-match-branches node))))
       (action (:traverse node-catch node)
         (make-node-catch
