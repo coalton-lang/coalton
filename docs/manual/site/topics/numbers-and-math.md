@@ -242,33 +242,34 @@ and magnitude, but not equality or principal phase.
 
 ## Defining Your Own Number Type
 
-You can always implement each algebraic type class in a fine-grained way using
-`define-instance` (see [The Algebraic Class Hierarchy](#the-algebraic-class-hierarchy)
-below). However, Coalton provides a simple macro, `define-num` (from
-`coalton/classes`), for defining routine numerical types that don't need so much
-control.
-
-You provide `+`, `-`, `*`, and `from-int` (how to convert an `Integer` into your
-type). If you don't specify `zero`, `one`, or `neg`, `define-num` defines
-them automatically from `from-int` and `-`:
+To overload just `+`, implement `HasAdd`; you need not define a zero or
+multiplication. For an ordinary number type, the `define-num` macro from
+`coalton/classes` needs an `Eq` instance and definitions of `+`, `-`, `*`,
+and `from-int`. It derives `zero`, `one`, and `neg` from `from-int` and `-`
+unless you supply them:
 
 ```lisp
 (coalton-toplevel
   (derive Eq)
   (repr :transparent)
   (define-type Mod7
-    (Mod7 Integer))
+    (%Mod7 Integer))
 
   (declare mod7 (Integer -> Mod7))
   (define (mod7 n)
-    (Mod7 (coalton/math:mod n 7)))
+    (%Mod7 (coalton/math:mod n 7)))
 
   (define-num Mod7
-    (define (+ (Mod7 a) (Mod7 b)) (mod7 (+ a b)))
-    (define (- (Mod7 a) (Mod7 b)) (mod7 (- a b)))
-    (define (* (Mod7 a) (Mod7 b)) (mod7 (* a b)))
-    (define (from-int n)           (mod7 n))))
+    (define (+ (%Mod7 a) (%Mod7 b)) (mod7 (+ a b)))
+    (define (- (%Mod7 a) (%Mod7 b)) (mod7 (- a b)))
+    (define (* (%Mod7 a) (%Mod7 b)) (mod7 (* a b)))
+    (define (from-int n)            (mod7 n))))
+
+(coalton (== (+ (mod7 6) 3) (mod7 2))) ; => True
 ```
+
+Keep the raw constructor `%Mod7` private. The public `mod7` reduces its
+argument to the range 0 through 6, so derived equality compares residues correctly.
 
 If your type has a more direct way to construct `zero` or `one` or to compute
 `neg`, you can include `(define zero ...)`, `(define one ...)`, or
@@ -302,6 +303,7 @@ needs `HasMul :a`. Neither constraint supplies an identity or permits changing
 the order or grouping of operations. For example, an entrywise matrix sum can
 check the two shapes at runtime without needing a matrix `zero`. Summing a
 possibly empty list without an explicit seed, on the other hand, needs `Additive`.
+Use `zero` for that identity: the integer literal `0` requires `Ring`.
 
 ```mermaid
 graph TD
@@ -578,6 +580,7 @@ normal forms and `nfield` to algebraic number fields.
   (:use #:coalton #:coalton-prelude)
   (:local-nicknames (#:mat #:coalton/xmath/matrix)
                     (#:dual #:coalton/xmath/dual)
+                    (#:gb #:coalton/xmath/groebner)
                     (#:sg #:coalton/xmath/semiring-graph)
                     (#:qr #:coalton/xmath/quotient)
                     (#:ff #:coalton/xmath/finite-field)
@@ -670,6 +673,24 @@ with `(dual:dual-part (f (dual:Dual x one)))`.
 (coalton (dual:d-x (fn (x) (if (< x 0) (neg (* x x)) (* x x))) -3))
 ;; => 6
 ```
+
+A zero test inside a library can affect the propagated tangent even when the
+scalar function is smooth. Constructing a constant sparse polynomial and
+evaluating it gives back its coefficient. The empty exponent list below
+denotes the constant monomial:
+
+```lisp
+(coalton-toplevel
+  (define (sparse-identity x)
+    (gb:mpoly-evaluate (gb:mpoly [#[x []]]) [])))
+
+(coalton (dual:d-x sparse-identity (the Fraction 0))) ; => 0
+(coalton (dual:dual-part (sparse-identity (dual:Dual (the Fraction 0) 1)))) ; => 1
+```
+
+With `AD`, the sparse constructor sees a zero primal and drops the term,
+including its tangent. With `Dual`, the coefficient is the nonzero
+infinitesimal, so it survives and gives the derivative of the identity.
 
 `d-x-map` calls the function once with a unit tangent and extracts the
 derivative at each position of the result. The result constructor can be any

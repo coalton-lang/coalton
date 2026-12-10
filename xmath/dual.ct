@@ -464,8 +464,10 @@ with the `AD` pattern to compare both coefficients as algebraic data."
   (inline)
   (declare d-x (Multiplicative :a => (AD :a -> AD :a) * :a -> :a))
   (define (d-x f x)
-    "Compute $f'(x)$ by evaluating `f` once with unit tangent and extracting
-its result's tangent. Use `d-x-map` when the result is a container."
+    "Evaluate `f` once at $x$ with unit tangent and return the tangent of the
+execution path taken. Comparisons on `AD` see only the primal, even inside
+functions called by `f`. Seed a `Dual` instead when algebraic zero tests
+must retain a nonzero tangent. Use `d-x-map` when the result is a container."
     (tangent (f (make-ad x one))))
 
   (declare d-x-map
