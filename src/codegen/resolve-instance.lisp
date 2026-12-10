@@ -11,6 +11,7 @@
   (:export
    #:pred-context                       ; TYPE
    #:pred-type                          ; FUNCTION
+   #:dictionary-node-instance           ; FUNCTION
    #:dictionary-node-p                  ; FUNCTION
    #:register-static-dict-resolver      ; FUNCTION
    #:resolve-dict                       ; FUNCTION
@@ -19,14 +20,17 @@
 
 (in-package #:coalton-impl/codegen/resolve-instance)
 
-(defun dictionary-node-p (node env)
+(defun dictionary-node-instance (node env)
   (let ((name (typecase node
                 (node-global-variable (node-variable-value node))
                 (node-direct-application (node-direct-application-rator node))
                 (node-application
                  (when (node-global-variable-p (node-application-rator node))
                    (node-variable-value (node-application-rator node)))))))
-    (and name (tc:lookup-instance-by-codegen-sym env name :no-error t) t)))
+    (and name (tc:lookup-instance-by-codegen-sym env name :no-error t))))
+
+(defun dictionary-node-p (node env)
+  (not (null (dictionary-node-instance node env))))
 
 (defun pred-context-p (x)
   (and (alexandria:proper-list-p x)
