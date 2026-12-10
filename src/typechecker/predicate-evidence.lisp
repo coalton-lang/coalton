@@ -5,9 +5,12 @@
    (#:util #:coalton-impl/util))
   (:export
    #:make-reflection-scope              ; CONSTRUCTOR
+   #:reflection-outer-variables         ; FUNCTION
    #:occurrence-guard                   ; GENERIC FUNCTION
    #:+hidden-obligation-max-depth+      ; CONSTANT
    #:predicate-and-evidence-variables   ; FUNCTION
+   #:inverse-renamings                  ; FUNCTION
+   #:blocked-variables                  ; FUNCTION
    #:improve-instance-context-preds     ; FUNCTION
    #:can-discharge-hidden-pred-p        ; FUNCTION
    #:improve-preds-from-givens          ; FUNCTION
@@ -44,8 +47,6 @@ existential type. A predicate needing a deeper proof is reported as unsolved.")
 (defvar *in-can-discharge-hidden-pred-p* nil
   "True while checking whether a candidate hidden-output substitution discharges a predicate.")
 
-(declaim (ftype (function (t (or null reflection-scope) t t t &optional t) boolean) can-discharge-hidden-pred-p))
-
 (defun predicate-and-evidence-variables (predicates &optional subs)
   "Free variables of these dictionary heads and their stored fields; do not open new witnesses."
   (let ((types nil)
@@ -58,6 +59,96 @@ existential type. A predicate needing a deeper proof is reported as unsolved.")
                (mapc #'visit (tc:ty-predicate-superclass-evidence p))))
       (mapc #'visit predicates))
     (tc:type-variables (tc:apply-substitution subs (nreverse types)))))
+
+(defun inverse-renamings (renamings)
+  "Map the variables introduced by RENAMINGS back to the ones they replace."
+  (loop :for s :in renamings
+        :collect (tc:make-substitution :from (tc:substitution-to s) :to (tc:substitution-from s))))
+
+(defun blocked-variables (blocked subs)
+  "BLOCKED together with the variables of their current types."
+  (and blocked (tc:union-tys blocked (tc:type-variables (tc:apply-substitution subs blocked)))))
+
+(defun older-variables (vars subs watermark)
+  "Variables of the current types of those VARS, and of the domain of SUBS, created before WATERMARK."
+  (when watermark
+    (append (loop :for v :in vars
+                  :when (< (tc:tyvar-id v) watermark)
+                    :append (tc:type-variables (tc:apply-substitution subs v)))
+            (loop :for s :in subs
+                  :for from := (tc:substitution-from s)
+                  :when (< (tc:tyvar-id from) watermark)
+                    :append (tc:type-variables (tc:apply-substitution subs (tc:substitution-to s)))))))
+
+(defun unsealed-respeller (equations unsealed visible)
+  "Return a function that respells a type through the EQUATIONS for the UNSEALED
+evidence variables. A component that still mentions one of them becomes the
+VISIBLE variable whose local type it is, when there is one."
+  (let ((unsealed-eqs
+          (when (and equations unsealed)
+            (remove-if-not (lambda (s) (member (tc:substitution-from s) unsealed :test #'tc:ty=))
+                           equations)))
+        (aliases
+          (when (and equations unsealed)
+            (loop :for v :in (set-difference visible unsealed :test #'tc:ty=)
+                  :for local-type := (tc:apply-substitution equations v)
+                  :when (intersection unsealed (tc:type-variables local-type) :test #'tc:ty=)
+                    :collect (cons local-type v)))))
+    (labels ((unalias (ty)
+               (let ((ty (if unsealed-eqs (tc:apply-substitution unsealed-eqs ty) ty)))
+                 (cond
+                   ((not (and unsealed (intersection unsealed (tc:type-variables ty) :test #'tc:ty=))) ty)
+                   ((cdr (assoc ty aliases :test #'tc:ty=)))
+                   (t (tc:map-monotype-components #'unalias ty))))))
+      #'unalias)))
+
+(defun frozen-view (env protected wanted-vars equation-givens reflection-watermark unmatchable)
+  "Freeze PROTECTED for a trial improvement. Returns the renaming, the field equations
+of EQUATION-GIVENS in the frozen view, the equations for matching possible suppliers,
+and the inverse renaming. A supplier may still match a frozen variable of WANTED-VARS
+created inside a reflected operand since REFLECTION-WATERMARK, unless it is UNMATCHABLE."
+  (let* ((freeze (tc:freeze-variables protected))
+         (unfreeze (inverse-renamings freeze))
+         (matchable
+           (when reflection-watermark
+             (loop :for s :in unfreeze
+                   :for v := (tc:substitution-to s)
+                   :when (and (>= (tc:tyvar-id v) reflection-watermark)
+                              (member v wanted-vars :test #'tc:ty=)
+                              (not (member v unmatchable :test #'tc:ty=)))
+                     :collect s)))
+         (frozen-eqs (when equation-givens
+                       (tc:given-evidence-equations env equation-givens freeze))))
+    (values freeze
+            frozen-eqs
+            (if matchable (tc:compose-substitution-lists matchable frozen-eqs) frozen-eqs)
+            unfreeze)))
+
+(defun frozen-fundep-improvements (env wanted available possible-fields protected
+                                   equation-givens reflection-watermark unmatchable)
+  "Improve WANTED from AVAILABLE and POSSIBLE-FIELDS in the FROZEN-VIEW of PROTECTED, and
+return the improvements in the original variables. Conflicting predicates are improved one by one."
+  (multiple-value-bind (freeze frozen-eqs supplier-eqs unfreeze)
+      (frozen-view env protected (tc:type-variables wanted) equation-givens reflection-watermark unmatchable)
+    (let ((frozen-wanted (tc:apply-substitution freeze wanted))
+          (frozen-available (tc:apply-substitution freeze available))
+          (frozen-possible (when possible-fields (tc:apply-substitution freeze possible-fields)))
+          (untouchables (tc:apply-substitution freeze protected)))
+      (flet ((solve (preds)
+               (nth-value 1 (tc:solve-fundeps env preds nil
+                                              :available frozen-available
+                                              :possible-fields frozen-possible
+                                              :given-equations frozen-eqs
+                                              :supplier-equations supplier-eqs
+                                              :untouchables untouchables))))
+        (loop :for s :in (when frozen-wanted
+                           (handler-case (solve frozen-wanted)
+                             (tc:coalton-internal-type-error ()
+                               (loop :for p :in frozen-wanted
+                                     :append (handler-case (solve (list p))
+                                               (tc:coalton-internal-type-error () nil))))))
+              :collect (tc:make-substitution :from (tc:substitution-from s)
+                                             :to (tc:apply-substitution unfreeze (tc:substitution-to s))))))))
 
 (defun improve-instance-context-preds (env scope givens ctx-preds subs
                                        &key watermark hidden protected-result-vars forbid-result-vars-p blocked-hidden-vars)
@@ -78,14 +169,7 @@ existential type. A predicate needing a deeper proof is reported as unsolved.")
                     reflection-outer-vars
                     (when forbid-result-vars-p
                       protected-result-vars)
-                    (when watermark
-                      (append (loop :for v :in ctx-vars
-                                    :when (< (tc:tyvar-id v) watermark)
-                                      :append (tc:type-variables (tc:apply-substitution subs v)))
-                              (loop :for s :in subs
-                                    :for from := (tc:substitution-from s)
-                                    :when (< (tc:tyvar-id from) watermark)
-                                      :append (tc:type-variables (tc:apply-substitution subs (tc:substitution-to s)))))))
+                    (older-variables ctx-vars subs watermark))
             :test #'tc:ty=))
          (extended-p nil))
     (labels ((editable-var-p (v)
@@ -94,22 +178,16 @@ existential type. A predicate needing a deeper proof is reported as unsolved.")
                     (not (member v outer-vars :test #'tc:ty=))
                     (not (and reflection-watermark (< (tc:tyvar-id v) reflection-watermark)))
                     (or (null watermark) (>= (tc:tyvar-id v) watermark))))
-             (orient-and-keep (raw unsealed-ev unsealed-eqs aliases current-blocked)
+             (orient-and-keep (raw unsealed-ev unalias current-blocked)
                (labels ((mentions-unsealed-p (ty)
                           (and unsealed-ev
                                (intersection unsealed-ev (tc:type-variables ty) :test #'tc:ty=)))
                         (mentions-hidden-p (ty)
                           (and hidden
-                               (intersection hidden (tc:type-variables ty) :test #'tc:ty=)))
-                        (unalias (ty)
-                          (let ((ty (if unsealed-eqs (tc:apply-substitution unsealed-eqs ty) ty)))
-                            (cond
-                              ((not (mentions-unsealed-p ty)) ty)
-                              ((cdr (assoc ty aliases :test #'tc:ty=)))
-                              (t (tc:map-monotype-components #'unalias ty))))))
+                               (intersection hidden (tc:type-variables ty) :test #'tc:ty=))))
                  (loop :for s :in raw
                        :for from := (tc:substitution-from s)
-                       :for to := (unalias (tc:substitution-to s))
+                       :for to := (funcall unalias (tc:substitution-to s))
                        :when (not (tc:ty= from to))
                          :if (and (editable-var-p from)
                                   (not (mentions-unsealed-p to))
@@ -119,17 +197,15 @@ existential type. A predicate needing a deeper proof is reported as unsolved.")
                            :collect (tc:make-substitution :from from :to to)
                          :else :if (and (typep to 'tc:tyvar)
                                         (editable-var-p to)
-                                        (let ((from-unaliased (unalias from)))
+                                        (let ((from-unaliased (funcall unalias from)))
                                           (and (not (mentions-unsealed-p from-unaliased))
                                                (not (and current-blocked
                                                          (member to current-blocked :test #'tc:ty=)
                                                          (mentions-hidden-p from-unaliased))))))
-                           :collect (tc:make-substitution :from to :to (unalias from))))))
+                           :collect (tc:make-substitution :from to :to (funcall unalias from))))))
       (loop :for round :below tc:+fundep-max-depth+
             :for changed := nil
-            :for current-blocked := (and blocked-hidden-vars
-                                         (tc:union-tys blocked-hidden-vars
-                                                       (tc:type-variables (tc:apply-substitution subs blocked-hidden-vars))))
+            :for current-blocked := (blocked-variables blocked-hidden-vars subs)
             :do (dolist (allow-hidden-output-p '(nil t))
                   (loop :for i :below tc:+fundep-max-depth+
                         :for new-subs := (improve-preds-from-givens
@@ -155,92 +231,25 @@ existential type. A predicate needing a deeper proof is reported as unsolved.")
                            (set-difference (predicate-and-evidence-variables applied-givens)
                                            (tc:union-tys (tc:type-variables applied-givens) hidden)
                                            :test #'tc:ty=)))
-                       (avail-for-solve expanded-givens)
                        (equations (tc:given-evidence-equations env applied-givens))
-                       (unsealed-eqs
-                         (when (and equations unsealed-ev)
-                           (remove-if-not (lambda (s)
-                                            (member (tc:substitution-from s) unsealed-ev :test #'tc:ty=))
-                                          equations)))
                        (active (tc:apply-substitution subs ctx-preds))
-                       (visible-vars
-                         (set-difference (tc:union-tys (tc:type-variables active)
-                                                       (tc:type-variables applied-givens))
-                                         unsealed-ev
-                                         :test #'tc:ty=))
-                       (aliases
-                         (when (and equations unsealed-ev)
-                           (loop :for v :in visible-vars
-                                 :for local-type := (tc:apply-substitution equations v)
-                                 :when (intersection unsealed-ev (tc:type-variables local-type) :test #'tc:ty=)
-                                   :collect (cons local-type v))))
-                       (reflection-outer-vars (reflection-outer-variables scope subs))
+                       (unalias (unsealed-respeller equations unsealed-ev
+                                                    (tc:union-tys (tc:type-variables active)
+                                                                  (tc:type-variables applied-givens))))
                        (protected (remove-if #'editable-var-p
-                                             (tc:type-variables (append active avail-for-solve arm-possible-fields))))
-                       (freeze (loop :for v :in protected
-                                     :unless (tc:tyvar-rigid-p v)
-                                       :collect (tc:make-substitution
-                                                 :from v
-                                                 :to (tc:make-skolem :kind (tc:kind-of v)
-                                                                     :source-name (tc:tyvar-source-name v)
-                                                                     :allow-result-p (tc:tyvar-allow-result-p v)))))
-                       (unfreeze (loop :for s :in freeze
-                                       :collect (tc:make-substitution
-                                                 :from (tc:substitution-to s)
-                                                 :to (tc:substitution-from s))))
-                       (active-vars (tc:type-variables active))
-                       (private-given-vars
-                         (set-difference given-vars (tc:type-variables applied-givens) :test #'tc:ty=))
-                       (matchable
-                         (when reflection-watermark
-                           (loop :for s :in unfreeze
-                                 :for v := (tc:substitution-to s)
-                                 :when (and (>= (tc:tyvar-id v) reflection-watermark)
-                                            (member v active-vars :test #'tc:ty=)
-                                            (not (member v private-given-vars :test #'tc:ty=))
-                                            (not (member v reflection-outer-vars :test #'tc:ty=))
-                                            (not (and forbid-result-vars-p
-                                                      (member v protected-result-vars :test #'tc:ty=))))
-                                   :collect s)))
-                       (frozen-active (tc:apply-substitution freeze active))
-                       (frozen-avail (tc:apply-substitution freeze avail-for-solve))
-                       (frozen-possible (when arm-possible-fields
-                                          (tc:apply-substitution freeze (tc:apply-substitution subs arm-possible-fields))))
-                       (frozen-eqs (when equations
-                                     (tc:given-evidence-equations env applied-givens freeze)))
-                       (supplier-eqs (if matchable
-                                         (tc:compose-substitution-lists matchable frozen-eqs)
-                                         frozen-eqs))
-                       (untouchables (tc:apply-substitution freeze protected))
-                       (raw-fd-subs
-                         (when frozen-active
-                           (handler-case
-                               (nth-value 1 (tc:solve-fundeps env frozen-active nil
-                                                              :available frozen-avail
-                                                              :possible-fields frozen-possible
-                                                              :given-equations frozen-eqs
-                                                              :supplier-equations supplier-eqs
-                                                              :untouchables untouchables))
-                             (tc:coalton-internal-type-error ()
-                               (loop :for p :in frozen-active
-                                     :append (handler-case
-                                                 (nth-value 1 (tc:solve-fundeps env (list p) nil
-                                                                                :available frozen-avail
-                                                                                :possible-fields frozen-possible
-                                                                                :given-equations frozen-eqs
-                                                                                :supplier-equations supplier-eqs
-                                                                                :untouchables untouchables))
-                                               (tc:coalton-internal-type-error () nil)))))))
+                                             (tc:type-variables (append active expanded-givens arm-possible-fields))))
                        (fd-subs
-                         (loop :for s :in raw-fd-subs
-                               :collect (tc:make-substitution
-                                         :from (tc:substitution-from s)
-                                         :to (tc:apply-substitution unfreeze (tc:substitution-to s)))))
+                         (frozen-fundep-improvements
+                          env active expanded-givens (tc:apply-substitution subs arm-possible-fields) protected
+                          (when equations applied-givens) reflection-watermark
+                          (append (set-difference given-vars (tc:type-variables applied-givens) :test #'tc:ty=)
+                                  (reflection-outer-variables scope subs)
+                                  (when forbid-result-vars-p protected-result-vars))))
                        (accepted
                          (remove-if (lambda (s)
                                       (tc:ty= (tc:apply-substitution subs (tc:substitution-from s))
                                               (tc:apply-substitution subs (tc:substitution-to s))))
-                                    (orient-and-keep fd-subs unsealed-ev unsealed-eqs aliases current-blocked))))
+                                    (orient-and-keep fd-subs unsealed-ev unalias current-blocked))))
                   (when accepted
                     (setf subs (tc:compose-substitution-lists accepted subs)
                           ctx-preds (tc:apply-substitution accepted ctx-preds)
@@ -263,12 +272,7 @@ existential type. A predicate needing a deeper proof is reported as unsolved.")
          (all-hidden (tc:union-tys hidden given-evidence-vars))
          (fixed-vars (tc:type-variables (cons pred expanded-givens)))
          (height-cache (make-hash-table :test #'eq))
-         (all-given-preds (if equations
-                              (append (cons pred expanded-givens)
-                                      (tc:apply-substitution equations (cons pred expanded-givens)))
-                              (cons pred expanded-givens)))
-         (max-given-height (loop :for p :in all-given-preds
-                                 :maximize (tc:predicate-height p height-cache))))
+         (max-given-height (tc:max-predicate-height (cons pred expanded-givens) equations height-cache)))
     (labels ((mentions-hidden-p (p)
                (some (lambda (v) (member v all-hidden :test #'tc:ty=))
                      (tc:type-variables p)))
@@ -280,26 +284,16 @@ existential type. A predicate needing a deeper proof is reported as unsolved.")
                       (<= +hidden-obligation-max-depth+ (length stack)))
                   nil)
                  (t
-                  (let ((effective-p p))
-                    (multiple-value-bind (ctx foundp inst)
-                        (multiple-value-bind (ctx foundp inst) (tc:by-inst env p)
-                          (if (or foundp (null equations))
-                              (values ctx foundp inst)
-                              (let ((rewritten (tc:apply-substitution equations p)))
-                                (if (tc:type-predicate= p rewritten)
-                                    (values nil nil nil)
-                                    (progn
-                                      (setf effective-p rewritten)
-                                      (tc:by-inst env rewritten))))))
-                      (and foundp
-                           (not (tc:instance-recursion-blocked-p
-                                 env inst effective-p stack fixed-vars max-given-height height-cache))
-                           (multiple-value-bind (improved-ctx next-subs __)
-                               (improve-instance-context-preds env scope givens ctx cur-subs :hidden all-hidden)
-                             (declare (ignore __))
-                             (let ((next-stack (acons inst effective-p stack)))
-                               (every (lambda (cp) (prove cp next-stack next-subs))
-                                      improved-ctx))))))))))
+                  (multiple-value-bind (ctx foundp inst effective-p) (tc:by-inst-modulo-equations env p equations)
+                    (and foundp
+                         (not (tc:instance-recursion-blocked-p
+                               env inst effective-p stack fixed-vars max-given-height height-cache))
+                         (multiple-value-bind (improved-ctx next-subs __)
+                             (improve-instance-context-preds env scope givens ctx cur-subs :hidden all-hidden)
+                           (declare (ignore __))
+                           (let ((next-stack (acons inst effective-p stack)))
+                             (every (lambda (cp) (prove cp next-stack next-subs))
+                                    improved-ctx)))))))))
       (prove pred nil subs))))
 
 (defun improve-preds-from-givens (env scope givens preds subs
@@ -327,43 +321,21 @@ existential type. A predicate needing a deeper proof is reported as unsolved.")
                              :test #'tc:ty=))
            (outer-vars
              (remove-duplicates
-              (append given-evidence-vars
-                      (when watermark
-                        (append (loop :for v :in caller-vars
-                                      :when (< (tc:tyvar-id v) watermark)
-                                        :append (tc:type-variables (tc:apply-substitution subs v)))
-                                (loop :for s :in subs
-                                      :for from := (tc:substitution-from s)
-                                      :when (< (tc:tyvar-id from) watermark)
-                                        :append (tc:type-variables (tc:apply-substitution subs (tc:substitution-to s)))))))
+              (append given-evidence-vars (older-variables caller-vars subs watermark))
               :test #'tc:ty=))
            (reflection-watermark (and scope (reflection-scope-watermark scope)))
            (reflection-outer-vars (reflection-outer-variables scope subs))
+           (unmatchable (append given-evidence-vars reflection-outer-vars
+                                (when forbid-result-vars-p protected-result-vars)))
            (equations (tc:given-evidence-equations env applied-givens))
            (unsealed-evidence-vars
              (unless *in-can-discharge-hidden-pred-p*
                (set-difference given-evidence-vars hidden :test #'tc:ty=)))
-           (unsealed-eqs
-             (when (and equations unsealed-evidence-vars)
-               (remove-if-not (lambda (s)
-                                (member (tc:substitution-from s) unsealed-evidence-vars :test #'tc:ty=))
-                              equations)))
-           (visible-vars
-             (set-difference caller-vars unsealed-evidence-vars :test #'tc:ty=))
-           (unsealed-aliases
-             (when (and equations unsealed-evidence-vars)
-               (loop :for v :in visible-vars
-                     :for local-type := (tc:apply-substitution equations v)
-                     :when (intersection unsealed-evidence-vars (tc:type-variables local-type) :test #'tc:ty=)
-                       :collect (cons local-type v))))
+           (unalias-unsealed (unsealed-respeller equations unsealed-evidence-vars caller-vars))
            (fixed-vars (tc:type-variables (append applied-preds expanded-givens)))
            (height-cache (make-hash-table :test #'eq))
-           (all-given-preds (if equations
-                                (append applied-preds expanded-givens
-                                        (tc:apply-substitution equations (append applied-preds expanded-givens)))
-                                (append applied-preds expanded-givens)))
-           (max-given-height (loop :for p :in all-given-preds
-                                   :maximize (tc:predicate-height p height-cache))))
+           (max-given-height
+             (tc:max-predicate-height (append applied-preds expanded-givens) equations height-cache)))
       (labels ((equal-modulo-equations-p (left right)
                  (tc:ty= (tc:apply-substitution equations left)
                          (tc:apply-substitution equations right)))
@@ -373,12 +345,6 @@ existential type. A predicate needing a deeper proof is reported as unsolved.")
                (mentions-unsealed-p (obj)
                  (and unsealed-evidence-vars
                       (intersection unsealed-evidence-vars (tc:type-variables obj) :test #'tc:ty=)))
-               (unalias-unsealed (ty)
-                 (let ((ty (if unsealed-eqs (tc:apply-substitution unsealed-eqs ty) ty)))
-                   (cond
-                     ((not (mentions-unsealed-p ty)) ty)
-                     ((cdr (assoc ty unsealed-aliases :test #'tc:ty=)))
-                     (t (tc:map-monotype-components #'unalias-unsealed ty)))))
                (orient-and-keep-subs (raw allowed-vars allow-outer-for-pred-p &optional extra-outer-vars)
                  (let ((known-vars (union allowed-vars fixed-vars :test #'tc:ty=)))
                    (flet ((valid-binding-p (from to)
@@ -408,12 +374,12 @@ existential type. A predicate needing a deeper proof is reported as unsolved.")
                                             (member from allowed-vars :test #'tc:ty=)))))))
                      (loop :for s :in raw
                            :for from := (tc:substitution-from s)
-                           :for to := (unalias-unsealed (tc:substitution-to s))
+                           :for to := (funcall unalias-unsealed (tc:substitution-to s))
                            :if (valid-binding-p from to)
                              :collect (tc:make-substitution :from from :to to)
                            :else :if (and (typep to 'tc:tyvar)
-                                          (valid-binding-p to (unalias-unsealed from)))
-                             :collect (tc:make-substitution :from to :to (unalias-unsealed from))))))
+                                          (valid-binding-p to (funcall unalias-unsealed from)))
+                             :collect (tc:make-substitution :from to :to (funcall unalias-unsealed from))))))
                (unify-non-rigid (acc left right allowed-vars allow-outer-for-pred-p &optional extra-outer-vars)
                  (let* ((left (tc:apply-substitution acc left))
                         (right (tc:apply-substitution acc right))
@@ -494,38 +460,15 @@ existential type. A predicate needing a deeper proof is reported as unsolved.")
                                                         (not (member v outer-vars :test #'tc:ty=))
                                                         (not (member v arm-protected :test #'tc:ty=))
                                                         (or (null watermark) (>= (tc:tyvar-id v) watermark)))))
-                                             (tc:union-tys p-vars cand-vars)))
-                                (freeze (loop :for v :in non-editable
-                                              :collect (tc:make-substitution
-                                                        :from v
-                                                        :to (tc:make-skolem :kind (tc:kind-of v)
-                                                                            :source-name (tc:tyvar-source-name v)
-                                                                            :allow-result-p (tc:tyvar-allow-result-p v)))))
-                                (unfreeze (loop :for s :in freeze
-                                                :collect (tc:make-substitution
-                                                          :from (tc:substitution-to s)
-                                                          :to (tc:substitution-from s))))
-                                (matchable
-                                  (when reflection-watermark
-                                    (loop :for s :in unfreeze
-                                          :for v := (tc:substitution-to s)
-                                          :when (and (>= (tc:tyvar-id v) reflection-watermark)
-                                                     (member v p-vars :test #'tc:ty=)
-                                                     (not (member v given-evidence-vars :test #'tc:ty=))
-                                                     (not (member v reflection-outer-vars :test #'tc:ty=))
-                                                     (not (and forbid-result-vars-p
-                                                               (member v protected-result-vars :test #'tc:ty=))))
-                                            :collect s)))
-                                (frozen-p (tc:apply-substitution freeze p))
-                                (frozen-cands (tc:apply-substitution freeze candidate-givens))
-                                (frozen-eqs (when equations
-                                              (tc:given-evidence-equations env applied-givens freeze)))
-                                (supplier-eqs (if matchable
-                                                  (tc:compose-substitution-lists matchable frozen-eqs)
-                                                  frozen-eqs)))
-                           (and (or (not (eq supplier-eqs frozen-eqs))
-                                    (some (complement #'tc:tyvar-rigid-p) (tc:type-variables frozen-p)))
-                                (tc:possible-suppliers frozen-p frozen-cands supplier-eqs))))
+                                             (tc:union-tys p-vars cand-vars))))
+                           (multiple-value-bind (freeze frozen-eqs supplier-eqs)
+                               (frozen-view env non-editable p-vars (when equations applied-givens)
+                                            reflection-watermark unmatchable)
+                             (let ((frozen-p (tc:apply-substitution freeze p)))
+                               (and (or (not (eq supplier-eqs frozen-eqs))
+                                        (some (complement #'tc:tyvar-rigid-p) (tc:type-variables frozen-p)))
+                                    (tc:possible-suppliers frozen-p (tc:apply-substitution freeze candidate-givens)
+                                                           supplier-eqs))))))
                        (visit (p stack)
                          (let ((p (first (tc:instantiate-context-superclasses env (list p)))))
                            (unless (member p visited :test #'tc:type-predicate=)
@@ -537,25 +480,20 @@ existential type. A predicate needing a deeper proof is reported as unsolved.")
                                            allowed-vars))
                              (dolist (s (tc:distinct-superclass-predicates env (list p) #'tc:instantiate-superclasses))
                                (push (cons s stack) expanded))
-                             (let ((rewritten-p (if equations (tc:apply-substitution equations p) p)))
-                               (unless (or (tc:super-entail env applied-givens p)
-                                           (and equations
-                                                (tc:super-entail env
-                                                                 (tc:apply-substitution equations applied-givens)
-                                                                 rewritten-p))
-                                           (has-possible-supplier-p p))
-                                 (let ((effective-p p))
-                                   (multiple-value-bind (ctx foundp inst) (tc:by-inst env p)
-                                     (when (and (not foundp) equations (not (tc:type-predicate= rewritten-p p)))
-                                       (multiple-value-setq (ctx foundp inst) (tc:by-inst env rewritten-p))
-                                       (when foundp
-                                         (setf effective-p rewritten-p)))
-                                     (when (and foundp
-                                                (not (tc:instance-recursion-blocked-p
-                                                      env inst effective-p stack fixed-vars max-given-height height-cache)))
-                                       (let ((next-stack (acons inst effective-p stack)))
-                                         (dolist (cp ctx)
-                                           (visit cp next-stack))))))))))))
+                             (unless (or (tc:super-entail env applied-givens p)
+                                         (and equations
+                                              (tc:super-entail env
+                                                               (tc:apply-substitution equations applied-givens)
+                                                               (tc:apply-substitution equations p)))
+                                         (has-possible-supplier-p p))
+                               (multiple-value-bind (ctx foundp inst effective-p)
+                                   (tc:by-inst-modulo-equations env p equations)
+                                 (when (and foundp
+                                            (not (tc:instance-recursion-blocked-p
+                                                  env inst effective-p stack fixed-vars max-given-height height-cache)))
+                                   (let ((next-stack (acons inst effective-p stack)))
+                                     (dolist (cp ctx)
+                                       (visit cp next-stack))))))))))
                 (visit current-orig nil)
                 (setf expanded (nreverse expanded))
                 (loop :for round :below tc:+fundep-max-depth+
@@ -657,65 +595,11 @@ existential type. A predicate needing a deeper proof is reported as unsolved.")
                                                    (and (not v-outer-p)
                                                         (member v allowed-vars :test #'tc:ty=))))))
                                       (tc:type-variables (append current-expanded avail-for-solve arm-possible-fields))))
-                                   (freeze (loop :for v :in protected
-                                                 :unless (tc:tyvar-rigid-p v)
-                                                   :collect (tc:make-substitution
-                                                             :from v
-                                                             :to (tc:make-skolem :kind (tc:kind-of v)
-                                                                                 :source-name (tc:tyvar-source-name v)
-                                                                                 :allow-result-p (tc:tyvar-allow-result-p v)))))
-                                   (unfreeze (loop :for s :in freeze
-                                                   :collect (tc:make-substitution
-                                                             :from (tc:substitution-to s)
-                                                             :to (tc:substitution-from s))))
-                                   (expanded-vars (tc:type-variables current-expanded))
-                                   (matchable
-                                     (when reflection-watermark
-                                       (loop :for s :in unfreeze
-                                             :for v := (tc:substitution-to s)
-                                             :when (and (>= (tc:tyvar-id v) reflection-watermark)
-                                                        (member v expanded-vars :test #'tc:ty=)
-                                                        (not (member v given-evidence-vars :test #'tc:ty=))
-                                                        (not (member v reflection-outer-vars :test #'tc:ty=))
-                                                        (not (and forbid-result-vars-p
-                                                                  (member v protected-result-vars :test #'tc:ty=))))
-                                               :collect s)))
-                                   (frozen-expanded (tc:apply-substitution freeze current-expanded))
-                                   (frozen-avail (tc:apply-substitution freeze avail-for-solve))
-                                   (frozen-possible (when arm-possible-fields
-                                                      (tc:apply-substitution freeze (tc:apply-substitution local-subs arm-possible-fields))))
-                                   (frozen-eqs (when equations
-                                                 (tc:given-evidence-equations
-                                                  env (tc:apply-substitution local-subs applied-givens) freeze)))
-                                   (supplier-eqs (if matchable
-                                                     (tc:compose-substitution-lists matchable frozen-eqs)
-                                                     frozen-eqs))
-                                   (untouchables (tc:apply-substitution freeze protected))
-                                   (raw-global
-                                     (when frozen-expanded
-                                       (handler-case
-                                           (nth-value 1 (tc:solve-fundeps env frozen-expanded nil
-                                                                          :available frozen-avail
-                                                                          :possible-fields frozen-possible
-                                                                          :given-equations frozen-eqs
-                                                                          :supplier-equations supplier-eqs
-                                                                          :untouchables untouchables))
-                                         (tc:coalton-internal-type-error ()
-                                           (loop :for p :in frozen-expanded
-                                                 :append (handler-case
-                                                             (nth-value 1 (tc:solve-fundeps env (list p) nil
-                                                                                            :available frozen-avail
-                                                                                            :possible-fields frozen-possible
-                                                                                            :given-equations frozen-eqs
-                                                                                            :supplier-equations supplier-eqs
-                                                                                            :untouchables untouchables))
-                                                           (tc:coalton-internal-type-error ()
-                                                             nil)))))))
                                    (global-subs
-                                     (loop :for s :in raw-global
-                                           :collect (tc:make-substitution
-                                                     :from (tc:substitution-from s)
-                                                     :to (tc:apply-substitution unfreeze (tc:substitution-to s)))))
+                                     (frozen-fundep-improvements
+                                      env current-expanded avail-for-solve (tc:apply-substitution local-subs arm-possible-fields)
+                                      protected (when equations (tc:apply-substitution local-subs applied-givens))
+                                      reflection-watermark unmatchable))
                                    (accepted-global
                                      (remove-if (lambda (s)
                                                   (equal-modulo-equations-p
@@ -729,9 +613,6 @@ existential type. A predicate needing a deeper proof is reported as unsolved.")
                             (return))
                       :finally (util:coalton-bug "Fundep chain failed to converge")))
               (let* ((inst-only-vars (set-difference allowed-vars caller-vars :test #'tc:ty=))
-                     (unsealed-evidence-vars
-                       (unless *in-can-discharge-hidden-pred-p*
-                         (set-difference given-evidence-vars hidden :test #'tc:ty=)))
                      (sealed-evidence-vars
                        (unless *in-can-discharge-hidden-pred-p*
                          (intersection given-evidence-vars hidden :test #'tc:ty=)))

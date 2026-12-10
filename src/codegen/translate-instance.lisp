@@ -16,8 +16,7 @@
    #:make-keyword-forwarders
    #:keyword-forwarding-properties
    #:prepend-codegen-hidden-input-types
-   #:translate-toplevel
-   #:physical-callable-type)
+   #:translate-toplevel)
   (:local-nicknames
    (#:util #:coalton-impl/util)
    (#:lazy-field #:coalton-impl/runtime/lazy-field)
@@ -275,7 +274,7 @@ function directly, so it observes a redefinition through this function."
                           (push (cons sym code) method-definitions)
                           (adapt (bind-hidden-function-arguments
                                   (make-node-global-variable :type (node-type code) :value sym)
-                                  (physical-callable-type field-type)
+                                  field-type
                                   ctx-nodes))))
 
                        (t

@@ -9,11 +9,7 @@
    (#:ast #:coalton-impl/codegen/ast)
    (#:pattern #:coalton-impl/codegen/pattern))
   (:export
-   #:match-emit-jumptable-p             ; FUNCTION
-   #:match-emit-fallback-p              ; FUNCTION
-   #:match-emit-branchless-p            ; FUNCTION
    #:match-emit-if-p                    ; FUNCTION
-   #:codegen-match-branch               ; FUNCTION
    #:codegen-match                      ; FUNCTION
    #:codegen-pattern                    ; FUNCTION
    #:codegen-pattern-test               ; FUNCTION
@@ -22,72 +18,6 @@
    ))
 
 (in-package #:coalton-impl/codegen/codegen-match)
-
-;;;
-;;; Optimization Predicates
-;;;
-
-(defun match-exhaustive-p (match env)
-  "Check if match branches cover all cases of the type of the match
-subexpression."
-  (declare (type ast:node-match match)
-           (type tc:environment env)
-           (values t &optional))
-
-  (pattern:patterns-exhaustive-p
-   (mapcar #'ast:match-branch-pattern (ast:node-match-branches match))
-   (ast:node-type (ast:node-match-expr match))
-   env))
-
-(defun match-has-catch-all-p (match)
-  "Check if match expression has a branch with a wildcard or variable
-pattern to catch all inputs."
-  (declare (type ast:node-match match)
-           (values t &optional))
-
-  (member-if (lambda (pat)
-               (or (pattern:pattern-wildcard-p pat)
-                   (pattern:pattern-var-p pat)))
-             (ast:node-match-branches match)
-             :key #'ast:match-branch-pattern))
-
-(defun match-emit-jumptable-p (match env)
-  "Emit a `cl:case' instead of a `cl:cond' when matching on an enum type."
-  (declare (type ast:node-match match)
-           (type tc:environment env)
-           (values t &optional))
-
-  (let ((ty (ast:node-type (ast:node-match-expr match))))
-    (and (tc:tycon-p ty)
-         (tc:type-entry-enum-repr
-          (tc:lookup-type env (tc:tycon-name ty))))))
-
-(defun match-emit-fallback-p (match env)
-  "Emit a fallback branch when there is no catch-all branch or if
-the match is exhaustive and settings demand it."
-  (declare (type ast:node-match match)
-           (type tc:environment env)
-           (values t &optional))
-
-  (not (or
-        (match-has-catch-all-p match)
-        (and (settings:coalton-release-p)
-             settings:*emit-type-annotations*
-             (match-exhaustive-p match env)))))
-
-(defun match-emit-branchless-p (match env)
-  "Emit no conditional branching in cases where match is not used
-for control flow."
-  (declare (type ast:node-match match)
-           (type tc:environment env)
-           (values t &optional))
-
-  (let ((one-branch-p (= 1 (length (ast:node-match-branches match)))))
-    (and one-branch-p
-         (or
-          (match-has-catch-all-p match)
-          (and (settings:coalton-release-p)
-               (match-exhaustive-p match env))))))
 
 (defun match-emit-if-p (match)
   "Emit match as `cl:if' in cases where the subexpression is a `Boolean'
@@ -520,8 +450,8 @@ test. Return bindings and final evidence only on the success path."
   (:documentation "Emit a literal's translated comparison against Lisp EXPR."))
 
 (defun codegen-pattern (pat expr expr-type env)
-  "Emit a handler predicate, bindings usable on success, their Lisp types,
-and whether success is possible. Use the same incoming column types as
+  "Emit a handler predicate, bindings usable on success, and whether
+success is possible. Use the same incoming column types as
 MATCH: checking a class tag establishes its accessor, not its erased type
 arguments. Record access paths rather than temporaries because the branch
 body may bind its variables *after* unwinding."
@@ -560,12 +490,12 @@ body may bind its variables *after* unwinding."
                         :for reader :in (constructor-specialization-readers spec)
                         :do (setf (gethash (match-column-var field) paths)
                                   (project-field reader operand)))))))))
+      (declare (ignore givens))
       (unless possible (push nil tests))
       (values (cond ((null tests) t)
                     ((null (cdr tests)) (car tests))
                     (t `(and ,@(nreverse tests))))
               (loop :for b :in bindings :collect (list (match-binding-var b) (gethash (match-binding-source b) paths)))
-              (loop :for b :in bindings :collect (tc:lisp-type (tc:apply-substitution givens (match-binding-type b)) env))
               possible))))
 
 (defun order-pattern-tests (pat type env dictionaries-ready-p)
@@ -737,13 +667,12 @@ matches, compiled with the evidence available before these rows were tried."
        (or (tc:type-entry-newtype (dtree-constructor-switch-type-entry node))
            (and (settings:coalton-release-p) settings:*emit-type-annotations*))))
 
-(defun compute-free-column-vars (tree table &optional col-type-table)
+(defun compute-free-column-vars (tree table col-type-table)
   "Compute TREE's free variables from its successors, already visited in postorder."
-  (declare (type (or null dtree) tree)
+  (declare (type dtree tree)
+           (type hash-table table col-type-table)
            (values list &optional))
   (etypecase tree
-    (null nil)
-    (dtree-fail nil)
     (dtree-leaf
      (remove-duplicates (mapcar #'match-binding-source (dtree-leaf-bindings tree))
                         :test #'eq))
@@ -760,7 +689,7 @@ matches, compiled with the evidence available before these rows were tried."
     (dtree-literal-if
      (let* ((test (pattern:pattern-literal-test (dtree-literal-if-pattern tree)))
             (test-col-vars
-              (when (and test col-type-table)
+              (when test
                 (remove-if-not (lambda (v) (nth-value 1 (gethash v col-type-table)))
                                (coalton-impl/codegen/transformations:node-variables
                                 test :variable-namespace-only t)))))
@@ -771,10 +700,11 @@ matches, compiled with the evidence available before these rows were tried."
                      :test #'eq)
               :test #'eq)))))
 
-(defun analyze-dtree-dag (tree &optional col-type-table)
+(defun analyze-dtree-dag (tree col-type-table)
   "Count references, record free variables and find joins in one traversal.
 In particular, don't expand a shared row-failure continuation at each edge."
-  (declare (type dtree tree))
+  (declare (type dtree tree)
+           (type hash-table col-type-table))
   (let ((action-counts (make-hash-table :test #'eql))
         (node-counts (make-hash-table :test #'eq))
         (free-vars (make-hash-table :test #'eq))
@@ -874,70 +804,6 @@ In particular, don't expand a shared row-failure continuation at each edge."
                 :for type :in types
                 :collect `(type ,type ,var)))))
 
-(defun codegen-cond-match-branch (code pattern match-var match-expr-type env)
-  "Generate code for a `cl:cond' branch."
-  (declare (type t code)
-           (type pattern:pattern pattern)
-           (type symbol match-var)
-           (type tc:ty match-expr-type)
-           (type tc:environment env)
-           (values t &optional))
-
-  (multiple-value-bind (pred bindings types possible)
-      (codegen-pattern pattern match-var match-expr-type env)
-
-    `(,pred
-      ,(cond ((not possible) nil)
-             ((endp bindings) code)
-             (t `(let ,bindings
-                   ,(codegen-binding-types bindings types)
-                   ,code))))))
-
-(defun codegen-case-match-branch (code pattern match-var match-expr-type env)
-  "Generate code for a `cl:case' branch."
-  (declare (type t code)
-           (type pattern:pattern pattern)
-           (type symbol match-var)
-           (type tc:ty match-expr-type)
-           (type tc:environment env)
-           (values t &optional))
-
-  (multiple-value-bind (pred bindings types)
-      (codegen-pattern pattern match-var match-expr-type env)
-    (declare (ignore pred))
-
-    (cond
-      ((pattern:pattern-constructor-p pattern)
-       (let* ((name (pattern:pattern-constructor-name pattern))
-              (entry (tc:lookup-constructor env name)))
-         `((,(tc:constructor-entry-compressed-repr entry))
-           ,code)))
-
-      (t
-       `(otherwise
-         (let ,bindings
-           ,(codegen-binding-types bindings types)
-           ,code))))))
-
-(defun codegen-match-branch (code pattern match-var match-expr-type env emit-jumptable-p)
-  "Generate code for a match branch."
-  (declare (type t code)
-           (type pattern:pattern pattern)
-           (type symbol match-var)
-           (type tc:ty match-expr-type)
-           (type tc:environment env)
-           (type boolean emit-jumptable-p)
-           (values t &optional))
-
-  (funcall (if emit-jumptable-p
-               #'codegen-case-match-branch
-               #'codegen-cond-match-branch)
-           code
-           pattern
-           match-var
-           match-expr-type
-           env))
-
 (defun make-last-branch-unconditional (branches catch-all-key)
   "Replace the test of the last of BRANCHES with CATCH-ALL-KEY.
 
@@ -966,14 +832,13 @@ compiling self-calls in the other branches as tail calls."
       (t
        `(eql ,val ,operand)))))
 
-(defun emit-dtree (tree branch-patterns branch-codes arm-fn-table node-join-table free-vars env &key ignore-join-root)
+(defun emit-dtree (tree branch-patterns branch-codes arm-fn-table node-join-table free-vars env)
   "Emit Common Lisp code for decision DAG TREE."
   (declare (type dtree tree)
            (type vector branch-patterns branch-codes)
            (type hash-table arm-fn-table node-join-table)
            (type tc:environment env))
-  (alexandria:if-let ((join-entry (and (not (eq tree ignore-join-root))
-                                       (gethash tree node-join-table))))
+  (alexandria:if-let ((join-entry (gethash tree node-join-table)))
     `(,(car join-entry) ,@(cdr join-entry))
     (labels ((emit-constructor-case-body (c)
                (let* ((subtree (dtree-constructor-case-subtree c))
@@ -1125,32 +990,19 @@ compiling self-calls in the other branches as tail calls."
                                  var-types)
                                ,code)
                             labels-defs)))
-        ;; 2. Shared interior DAG decision nodes (in postorder so earlier definitions can be called by later ones)
+        ;; Postorder makes descendant joins available while emitting each body.
         (loop :for shared-node :in shared-nodes
               :for idx :from 0
-              :unless (eq shared-node tree)
-                :do (let ((fn-name (gensym (format nil "MATCH-JOIN-~D-" idx)))
-                          (free-vars (gethash shared-node free-table)))
-                      (setf (gethash shared-node node-join-table)
-                            (cons fn-name free-vars))))
-        (loop :for shared-node :in shared-nodes
-              :for join-entry := (gethash shared-node node-join-table)
-              :when join-entry
-                :do (let* ((fn-name (car join-entry))
-                           (free-vars (cdr join-entry))
-                           (free-types
-                             (loop :for v :in free-vars
-                                   :collect (gethash v col-type-table 't)))
-                           (node-code
-                             (emit-dtree shared-node branch-patterns branch-codes
-                                         arm-fn-table node-join-table free-table env
-                                         :ignore-join-root shared-node)))
-                      (push `(,fn-name ,free-vars
-                               ,(codegen-binding-types
-                                 (mapcar #'list free-vars free-vars)
-                                 free-types)
-                               ,node-code)
-                            labels-defs)))
+              :for fn-name := (gensym (format nil "MATCH-JOIN-~D-" idx))
+              :for free-vars := (gethash shared-node free-table)
+              :for free-types := (loop :for v :in free-vars :collect (gethash v col-type-table 't))
+              :for node-code := (emit-dtree shared-node branch-patterns branch-codes
+                                            arm-fn-table node-join-table free-table env)
+              :do (push `(,fn-name ,free-vars
+                           ,(codegen-binding-types (mapcar #'list free-vars free-vars) free-types)
+                           ,node-code)
+                        labels-defs)
+                  (setf (gethash shared-node node-join-table) (cons fn-name free-vars)))
         (let ((tree-code (emit-dtree tree branch-patterns branch-codes
                                      arm-fn-table node-join-table free-table env)))
           (if (null labels-defs)

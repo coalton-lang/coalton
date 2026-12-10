@@ -16,6 +16,7 @@
    #:specialize-match
    #:open-known-constructor
    #:unwrap-known-constructor-branch
+   #:unwrap-unary-constructor-match
    #:pattern-contains-gadt-p
    #:inlined-some-operand
    #:inlined-cons-operands
@@ -139,6 +140,31 @@ operand types don't identify the binders (e.g. a lowered forall), keep the match
       (make-match-branch :index-equalities (tc:apply-substitution bindings (match-branch-index-equalities branch))
                          :pattern (first children) :body body))))
 
+(defun unwrap-unary-constructor-match (match branches name fields env &key allow-unused-vars)
+  "Match the sole field of known constructor NAME against the remaining BRANCHES.
+Return NIL if a relevant branch cannot be opened or needs the whole scrutinee."
+  (let ((field (first fields))
+        (unwrapped nil))
+    (dolist (branch branches)
+      (let ((pat (match-branch-pattern branch)))
+        (cond
+          ((or (pattern-wildcard-p pat)
+               (and allow-unused-vars (pattern-var-p pat)
+                    (node-free-p (match-branch-body branch) (list (pattern-var-name pat)))))
+           (push (rebuild-match-branch branch :pattern (make-pattern-wildcard :type (node-type field)))
+                 unwrapped)
+           (return))
+          ((not (pattern-constructor-p pat))
+           (return-from unwrap-unary-constructor-match nil))
+          ((eq name (pattern-constructor-name pat))
+           (push (or (and (= 1 (length (pattern-constructor-patterns pat)))
+                          (unwrap-known-constructor-branch branch fields env))
+                     (return-from unwrap-unary-constructor-match nil))
+                 unwrapped)))))
+    (when unwrapped
+      (specialize-match (make-node-match :type (node-type match) :expr field :branches (nreverse unwrapped))
+                        field env))))
+
 (defun prune-impossible-match-branches (node env &optional givens)
   "Remove match bodies ruled out by GIVENS, keeping any observable tests."
   (traverse
@@ -157,11 +183,11 @@ operand types don't identify the binders (e.g. a lowered forall), keep the match
                  ;; Even an impossible row can run a comparison to the left
                  ;; of its refuting witness. Keep its tests, not its body.
                  (when (or possible-p (pattern-has-user-test-p (match-branch-pattern branch)))
-                   (list (make-match-branch
+                   (list (rebuild-match-branch
+                          branch
                           :pattern (map-pattern
                                     (match-branch-pattern branch)
                                     :test-function (lambda (test) (funcall *traverse* test subs)))
-                          :index-equalities (match-branch-index-equalities branch)
                           :body (if possible-p
                                     (funcall *traverse* (match-branch-body branch) branch-subs)
                                     (make-node-lisp :type (node-type match) :vars nil

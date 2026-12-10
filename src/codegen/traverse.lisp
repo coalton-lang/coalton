@@ -154,13 +154,11 @@ nodes."
        :expr (apply *traverse* (node-match-expr node) args)
        :branches (mapcar
                   (lambda (branch)
-                    (make-match-branch
-                     :index-equalities (match-branch-index-equalities branch)
+                    (rebuild-match-branch
+                     branch
                      :pattern (map-pattern (match-branch-pattern branch)
                                            :test-function (lambda (test) (apply *traverse* test args)))
-                     :body (apply *traverse*
-                                  (match-branch-body branch)
-                                  args)))
+                     :body (apply *traverse* (match-branch-body branch) args)))
                   (node-match-branches node))))
     (action (:traverse node-protect node &rest args)
       (make-node-protect
@@ -486,8 +484,8 @@ NAME-IN-SCOPE supplies the emitted lexical binder name in the extended scope."
        :branches (mapcar
                   (lambda (branch)
                     (let ((scope (funcall extend (pattern-variables (match-branch-pattern branch)) bound-variables)))
-                      (make-match-branch
-                       :index-equalities (match-branch-index-equalities branch)
+                      (rebuild-match-branch
+                       branch
                        :pattern (map-pattern (match-branch-pattern branch)
                                              :name-function (lambda (name) (funcall name-in-scope name scope))
                                              :test-function (lambda (test) (funcall *traverse* test scope)))

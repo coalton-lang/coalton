@@ -5,7 +5,6 @@
    (#:tc #:coalton-impl/typechecker)
    (#:util #:coalton-impl/util))
   (:export
-   #:non-exhaustive-match-warning
    #:exhaustive-patterns-p
    #:useful-pattern-p
    #:find-non-matching-value
@@ -166,47 +165,19 @@ PATTERN-CONSTRUCTOR whose subpatterns are typed wildcards. Otherwise return NIL.
                                                              (tc:function-type-arguments constructor-ty))))))))))
 
 (defun type-entry-for-seen-constructor-patterns (patterns env)
-  "Return the TYPE-ENTRY implied by constructor patterns in PATTERNS, if any.
+  "Return the TYPE-ENTRY implied by the constructor PATTERNS, if any.
 
 This is needed when COLUMN-TYPE is still a tyvar. In that case the column
 type has no type-constructor head, but the constructors already present in
-the pattern matrix may sitll identify the full ADT signature."
+the pattern matrix may still identify the full ADT signature."
   (declare (type tc:pattern-list patterns)
            (type tc:environment env)
            (values (or null tc:type-entry)))
   (loop :for pattern :in patterns
-        :when (tc:pattern-constructor-p pattern)
-          :do (let ((entry (type-entry-for-column-type
-                            (pattern-bare-type pattern)
-                            env)))
-                (when (and entry
-                           (member (tc:pattern-constructor-name pattern)
-                                   (tc:type-entry-constructors entry)
-                                   :test #'eq))
-                  (return entry)))))
-
-(defun possible-constructor-patterns (column-type env seen-patterns)
-  "Return synthetic constructor patterns for every constructor that can produce COLUMN-TYPE.
-
-If COLUMN-TYPE has no concrete type-constructor head, use SEEN-PATTERNS as a fallback to
-recover the constructor signature from the matrix itself."
-  (declare (type tc:ty column-type)
-           (type tc:environment env)
-           (type tc:pattern-list seen-patterns)
-           (values tc:pattern-list))
-  (let ((entry (or (type-entry-for-column-type column-type env)
-                   (and (tc:tyvar-p column-type)
-                        (type-entry-for-seen-constructor-patterns
-                         seen-patterns
-                         env)))))
-    (if entry
-        (loop :for constructor-name :in (tc:type-entry-constructors entry)
-              :for pattern := (possible-constructor-pattern constructor-name
-                                                            column-type
-                                                            env)
-              :when pattern
-                :collect pattern)
-        nil)))
+        :for entry := (type-entry-for-column-type (pattern-bare-type pattern) env)
+        :when (and entry (member (tc:pattern-constructor-name pattern)
+                                 (tc:type-entry-constructors entry) :test #'eq))
+          :return entry))
 
 ;;; Field obligations
 ;;; -----------------
@@ -403,11 +374,17 @@ specialized column types and the obligations."
                 :thereis (and (seen-p name)
                               (multiple-value-bind (ctor fields) (case-pattern name)
                                 (funcall specialize ctor (append fields tail) nil)))))))
-    (search-refined-column-cases seen column-types obligations env default specialize)))
+    (search-refined-column-cases
+     (or entry (and (tc:tyvar-p type) (type-entry-for-seen-constructor-patterns seen env)))
+     seen column-types obligations env default specialize)))
 
-(defun search-refined-column-cases (seen column-types obligations env default specialize)
-  (let* ((candidates (possible-constructor-patterns (first column-types) env seen))
+(defun search-refined-column-cases (entry seen column-types obligations env default specialize)
+  (let* ((type (first column-types))
          (tail (rest column-types))
+         (candidates (when entry
+                       (loop :for name :in (tc:type-entry-constructors entry)
+                             :for pattern := (possible-constructor-pattern name type env)
+                             :when pattern :collect pattern)))
          ;; A constructor is a case only if its fields, the remaining columns
          ;; and the obligations, as refined by its result type, have a value
          ;; together. A field and a later column can each be inhabited while
@@ -426,7 +403,7 @@ specialized column types and the obligations."
          (refutations *obligation-refutations*))
     (unless cases
       (return-from search-refined-column-cases
-        (unless (or candidates (empty-indexed-column-p (list (first column-types)) env))
+        (unless (or candidates (empty-indexed-column-p (list type) env))
           (funcall default nil tail obligations))))
     ;; Without shared indices, every missing constructor leaves the same
     ;; remaining columns and default rows, so the first one decides them all
@@ -441,7 +418,7 @@ specialized column types and the obligations."
                            (or tail obligations)
                            (tc:constructor-entry-gadt-p
                             (tc:lookup-constructor env (tc:pattern-constructor-name (first (first cases)))))
-                           (intersection (tc:type-variables (first column-types))
+                           (intersection (tc:type-variables type)
                                          (tc:type-variables (append tail obligations))
                                          :test #'tc:ty=)))
           (fields-shared (loop :for (nil types fields outer) :in missing

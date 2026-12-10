@@ -16,7 +16,7 @@ later passes and Lisp compilers see simpler code.")
    #:inlined-cons-operands
    #:specialize-match
    #:open-known-constructor
-   #:unwrap-known-constructor-branch
+   #:unwrap-unary-constructor-match
    #:specialize-node
    #:rename-type-variables)
   (:import-from
@@ -576,37 +576,9 @@ Returns a status keyword and a replacement body. Status is one of:
            (multiple-value-bind (name rands known? constructor?)
                (node-known-application expr env)
              (when (and known? constructor? (= 1 (length rands)))
-               (let* ((rand0 (first rands))
-                      (unwrapped
-                        (loop :for rem-branch :in rest-branches
-                              :for rem-pat := (match-branch-pattern rem-branch)
-                              :for rem-body := (match-branch-body rem-branch)
-                              :if (pattern-wildcard-p rem-pat)
-                                :collect (make-match-branch
-                                          :index-equalities (match-branch-index-equalities rem-branch)
-                                          :pattern (make-pattern-wildcard
-                                                    :type (node-type rand0))
-                                          :body rem-body)
-                                :and :do (loop-finish)
-                              :else :if (and (pattern-constructor-p rem-pat)
-                                             (not (eq name (pattern-constructor-name rem-pat))))
-                                      :do (progn)
-                              :else :if (and (pattern-constructor-p rem-pat)
-                                             (eq name (pattern-constructor-name rem-pat))
-                                             (= 1 (length (pattern-constructor-patterns rem-pat))))
-                                      :collect (or (unwrap-known-constructor-branch rem-branch rands env)
-                                                   (return nil))
-                              :else
-                                :do (return nil))))
-                 (when unwrapped
-                   (return-from maybe-reduce-known-match
-                     (values (specialize-match
-                              (make-node-match
-                               :type (node-type node)
-                               :expr rand0
-                               :branches unwrapped)
-                              rand0 env)
-                             t))))))
+               (alexandria:when-let ((unwrapped (unwrap-unary-constructor-match
+                                                 node rest-branches name rands env)))
+                 (return-from maybe-reduce-known-match (values unwrapped t)))))
            (return-from maybe-reduce-known-match
              (values node nil))))))
     (values node nil)))
@@ -655,11 +627,8 @@ Returns a status keyword and a replacement body. Status is one of:
              :expr (node-match-expr expr)
              :branches
              (loop :for branch :in (node-match-branches expr)
-                   :collect
-                   (make-match-branch
-                    :index-equalities (match-branch-index-equalities branch)
-                    :pattern (match-branch-pattern branch)
-                    :body (match-with-expr node (match-branch-body branch)))))
+                   :collect (rebuild-match-branch branch
+                                                  :body (match-with-expr node (match-branch-body branch)))))
             t)
            (values node nil)))
 
@@ -1124,11 +1093,8 @@ lexical access to them. Never duplicate a capture at a use of the closure."
                 :expr (node-match-expr rator)
                 :branches
                 (loop :for branch :in (node-match-branches rator)
-                      :collect
-                      (make-match-branch
-                       :index-equalities (match-branch-index-equalities branch)
-                       :pattern (match-branch-pattern branch)
-                       :body (application-with-rator node (match-branch-body branch)))))
+                      :collect (rebuild-match-branch branch
+                                                     :body (application-with-rator node (match-branch-body branch)))))
                t)
               (values node nil)))
 

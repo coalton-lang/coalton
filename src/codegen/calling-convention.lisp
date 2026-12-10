@@ -1286,13 +1286,10 @@ preserving tail calls and eliminating constructor allocations at leaves."
         :type target-type
         :expr (node-match-expr node)
         :branches (loop :for branch :in (node-match-branches node)
-                        :collect (make-match-branch
-                                  :index-equalities (match-branch-index-equalities branch)
-                                  :pattern (match-branch-pattern branch)
+                        :collect (rebuild-match-branch
+                                  branch
                                   :body (unpack-output-node
-                                         (match-branch-body branch)
-                                         output-layout
-                                         env)))))
+                                         (match-branch-body branch) output-layout env)))))
 
       (node-block
        (let* ((block-name (node-block-name node))

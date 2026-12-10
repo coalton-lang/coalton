@@ -87,37 +87,9 @@
                 (tc:toplevel-define-class classes env)
               (return-from define-program-types-and-classes
                 (values type-definitions instances class-definitions env)))))
-        (tc:check-duplicates
-         all-type-defs
-         #'def-name
-         (lambda (first second)
-           (tc:tc-error "Duplicate type definitions"
-                        (tc:tc-note first "first definition here")
-                        (tc:tc-note second "second definition here"))))
-        (tc:check-duplicates
-         (mapcan (alexandria:compose #'copy-list #'parser:type-definition-ctors)
-                 (append types structs))
-         (alexandria:compose #'parser:identifier-src-name #'parser:type-definition-ctor-name)
-         (lambda (first second)
-           (tc:tc-error "Duplicate constructor definitions"
-                        (tc:tc-note first "first definition here")
-                        (tc:tc-note second "second definition here"))))
-        (tc:check-duplicates
-         classes
-         #'cls-name
-         (lambda (first second)
-           (tc:tc-error "Duplicate class definition"
-                        (tc:tc-location (parser:toplevel-define-class-head-location first)
-                                        "first definition here")
-                        (tc:tc-location (parser:toplevel-define-class-head-location second)
-                                        "second definition here"))))
-        (tc:check-duplicates
-         (mapcan (alexandria:compose #'copy-list #'parser:toplevel-define-class-methods) classes)
-         (alexandria:compose #'parser:identifier-src-name #'parser:method-definition-name)
-         (lambda (first second)
-           (tc:tc-error "Duplicate method definition"
-                        (tc:tc-note first "first definition here")
-                        (tc:tc-note second "second definition here"))))
+        ;; Duplicates may span waves that will be checked separately.
+        (tc:check-duplicate-type-definitions all-type-defs)
+        (tc:check-duplicate-class-definitions classes)
         (let ((type-by-name (make-hash-table :test #'eq))
               (class-by-name (make-hash-table :test #'eq)))
           (dolist (def all-type-defs)

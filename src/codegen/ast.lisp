@@ -91,6 +91,7 @@
    #:node-locally-subexpr               ; READER
    #:match-branch                       ; STRUCT
    #:make-match-branch                  ; CONSTRUCTOR
+   #:rebuild-match-branch               ; FUNCTION
    #:match-branch-pattern               ; READER
    #:match-branch-body                  ; READER
    #:match-branch-index-equalities      ; READER
@@ -386,6 +387,11 @@ unmarked call. NODE-DIRECT-APPLICATION uses the same keys:
   ;; with a physical tag test. They are not additional runtime tests.
   (index-equalities nil :type tc:ty-list :read-only t)
   (body    (util:required 'body)    :type node    :read-only t))
+
+(defun rebuild-match-branch (branch &key (pattern (match-branch-pattern branch))
+                                         (body (match-branch-body branch)))
+  "Copy BRANCH with a replacement pattern or body, retaining its index equalities."
+  (make-match-branch :pattern pattern :body body :index-equalities (match-branch-index-equalities branch)))
 
 (defmethod make-load-form ((self match-branch) &optional env)
   (make-load-form-saving-slots self :environment env))

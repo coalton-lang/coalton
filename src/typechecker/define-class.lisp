@@ -16,6 +16,7 @@
    (#:tc #:coalton-impl/typechecker/stage-1))
   (:export
    #:toplevel-define-class              ; FUNCTION
+   #:check-duplicate-class-definitions  ; FUNCTION
    ))
 
 ;;;;
@@ -131,6 +132,26 @@
 ;;; Entrypoint
 ;;;
 
+(defun check-duplicate-class-definitions (classes)
+  (declare (type parser:toplevel-define-class-list classes))
+  (check-duplicates
+   classes
+   (alexandria:compose #'parser:identifier-src-name #'parser:toplevel-define-class-name)
+   (lambda (first second)
+     (tc:tc-error "Duplicate class definition"
+                  (tc:tc-location (parser:toplevel-define-class-head-location first)
+                                  "first definition here")
+                  (tc:tc-location (parser:toplevel-define-class-head-location second)
+                                  "second definition here"))))
+
+  (check-duplicates
+   (alexandria:mappend #'parser:toplevel-define-class-methods classes)
+   (alexandria:compose #'parser:identifier-src-name #'parser:method-definition-name)
+   (lambda (first second)
+     (tc:tc-error "Duplicate method definition"
+                  (tc:tc-note first "first definition here")
+                  (tc:tc-note second "second definition here")))))
+
 (defun toplevel-define-class (classes env)
   (declare (type parser:toplevel-define-class-list classes)
            (type tc:environment env)
@@ -148,25 +169,7 @@
                                      #'parser:method-definition-name)
                  #'source:location)
 
-  ;; Check for duplicate class definitions
-  (check-duplicates
-   classes
-   (alexandria:compose #'parser:identifier-src-name #'parser:toplevel-define-class-name)
-   (lambda (first second)
-     (tc:tc-error "Duplicate class definition"
-                  (tc:tc-location (parser:toplevel-define-class-head-location first)
-                                  "first definition here")
-                  (tc:tc-location (parser:toplevel-define-class-head-location second)
-                                  "second definition here"))))
-
-  ;; Check for duplicate method definitions
-  (check-duplicates
-   (mapcan (alexandria:compose #'copy-list #'parser:toplevel-define-class-methods) classes)
-   (alexandria:compose #'parser:identifier-src-name #'parser:method-definition-name)
-   (lambda (first second)
-     (tc:tc-error "Duplicate method definition"
-                  (tc:tc-note first "first definition here")
-                  (tc:tc-note second "second definition here"))))
+  (check-duplicate-class-definitions classes)
 
   (loop :for class :in classes :do
     ;; Classes cannot have duplicate variables
