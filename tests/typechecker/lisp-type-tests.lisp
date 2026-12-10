@@ -27,6 +27,22 @@
   (define (transparent-type-fn-1 (TransparentTypeTest x))
     (coalton/lisparray:aref x 0))
 
+  (repr :transparent)
+  (define-type (TransparentHigherKinded :f :a)
+    (TransparentHigherKinded (:f :a)))
+
+  (declare transparent-higher-kinded-fn ((TransparentHigherKinded List :a) -> List :a))
+  (define (transparent-higher-kinded-fn (TransparentHigherKinded x))
+    x)
+
+  (repr :transparent)
+  (define-type (TransparentSecondParam :a :b)
+    (TransparentSecondParamWrap (coalton/lisparray:LispArray :b)))
+
+  (declare transparent-second-param-fn ((TransparentSecondParam UFix F64) -> F64))
+  (define (transparent-second-param-fn (TransparentSecondParamWrap x))
+    (coalton/lisparray:aref x 0))
+
   (define-type (LispArrayMultiTyvar :a :b))
   (declare lisp-array-multi-tyvar-fn ((coalton/lisparray:LispArray (LispArrayMultiTyvar :a :b)) -> (LispArrayMultiTyvar :a :b)))
   (define (lisp-array-multi-tyvar-fn x)
@@ -114,6 +130,10 @@
                  (lisp-type (coalton-type-of-arg1 'coalton-native-tests::transparent-type-fn))))
       (is (equal '(simple-array fixnum (*))
                  (lisp-type (coalton-type-of-arg1 'coalton-native-tests::transparent-type-fn-1))))
+      (is (equal 'list
+                 (lisp-type (coalton-type-of-arg1 'coalton-native-tests::transparent-higher-kinded-fn))))
+      (is (equal '(simple-array double-float (*))
+                 (lisp-type (coalton-type-of-arg1 'coalton-native-tests::transparent-second-param-fn))))
 
       ;; LispArray with multi-tyvar element type
       (is (equal '(simple-array coalton-native-tests::LispArrayMultiTyvar (*))
