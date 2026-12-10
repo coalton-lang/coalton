@@ -16,7 +16,7 @@ weight: 45
 ## Semantics
 
 - `derive` must appear immediately before a `define-type` or `define-struct` (or separated from it only by a [`repr`](/manual/operators/repr/) attribute). At most one `derive` attribute may be attached to a definition.
-- The target type must have at least one constructor.
+- The target type must have at least one constructor and cannot be a [GADT](/manual/operators/define-type/#gadts).
 - For each listed `⟨class-name⟩`, Coalton synthesizes a [`define-instance`](/manual/operators/define-instance/) for `(⟨class-name⟩ ⟨type⟩)` whose context requires `(⟨class-name⟩ ⟨field-type⟩)` for every constructor or struct field type `⟨field-type⟩`.
 - Built-in derivable classes in the standard library:
   - `Eq`: Implements `==` by checking that two values have the same constructor and recursively comparing corresponding fields left-to-right with `==`.

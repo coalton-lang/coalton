@@ -400,9 +400,7 @@ Coalton type-checks each `coalton-toplevel` form before emitting code. It reject
 
 You can still work incrementally at the REPL. Common Lisp restarts let you choose `Continue anyway` or `Abort redefinition`, and `:auto-continue-redefinition` controls whether Coalton continues automatically with a warning. You can install the new definition and work through the callers one by one, with the diagnostics as your checklist.
 
-In development mode, redefining a GADT also checks the runtime representation and the type of each named constructor, including indices and hidden fields. Changing the constructor set can invalidate an exhaustive match even if the changed constructor was never mentioned. Compiled matches also depend on the positions of quantified variables in constructor signatures, and an unpacked sum uses constructor order to assign tags. Renaming quantified variables in place is compatible; permuting their positions is not. Constructors of a `repr :enum` type may be reordered because their tags are symbols.
-
-Coalton reports incompatible changes on compilation or FASL load even when it knows of no callers. Aborting keeps the old definition; continuing does **not** migrate existing values or recompile old matches. Use a fresh image and recompile dependent code before relying on the new definition.
+Redefining a GADT in development mode is checked the same way: Coalton reports incompatible changes to its constructors or representation, even when it knows of no callers. Continuing anyway does not migrate existing values or recompile old matches, so recompile dependent code in a fresh image before relying on the new definition.
 
 ## Familiar syntax, different rules
 
