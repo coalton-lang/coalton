@@ -4,7 +4,6 @@
    :coalton
    :coalton/classes
    :coalton/hash
-   :coalton/tuple
    :coalton/functions)
   (:local-nicknames
    (#:tree :coalton/ordtree)
@@ -52,9 +51,9 @@
   (define (compare-key k pair)
     (<=> k (key pair)))
 
-  (define-instance (Into (MapPair :key :value) (Tuple :key :value))
+  (define-instance (Into (MapPair :key :value) #[:key :value])
     (define (into pair)
-      (Tuple (key pair) (value pair))))
+      #[(key pair) (value pair)]))
 
   (define-instance ((Eq :key) => Eq (MapPair :key :value))
     (define (== left right)
@@ -88,22 +87,22 @@
     (let (%Map tre) = mp)
     (map value (tree::%lookup-by compare-key tre k)))
 
-  (declare max-key-entry ((Ord :key) => OrdMap :key :value -> (Optional (Tuple :key :value))))
+  (declare max-key-entry ((Ord :key) => OrdMap :key :value -> (Optional #[:key :value])))
   (define (max-key-entry mp)
-    "Returns the entry (Tuple :key :value) with the maximum key in the map `mp`. If the map is empty, None is returned."
+    "Returns the entry `#[:key :value]` with the maximum key in the map `mp`. If the map is empty, None is returned."
     (let (%Map tre) = mp)
     (map into (tree:max-element tre)))
 
-  (declare min-key-entry ((Ord :key) => OrdMap :key :value -> (Optional (Tuple :key :value))))
+  (declare min-key-entry ((Ord :key) => OrdMap :key :value -> (Optional #[:key :value])))
   (define (min-key-entry mp)
-    "Returns the entry (Tuple :key :value) with the minimum key in the map `mp`. If the map is empty, None is returned."
+    "Returns the entry `#[:key :value]` with the minimum key in the map `mp`. If the map is empty, None is returned."
     (let (%Map tre) = mp)
     (map into (tree:min-element tre)))
 
   (declare lookup-neighbors ((Ord :key) => OrdMap :key :value * :key
-                             -> (Tuple3 (Optional (Tuple :key :value))
-                                        (Optional (Tuple :key :value))
-                                        (Optional (Tuple :key :value)))))
+                             -> #[(Optional #[:key :value])
+                                  (Optional #[:key :value])
+                                  (Optional #[:key :value])]))
   (define (lookup-neighbors mp k)
     "Returns elements LO, ON, and HI, such that LO has the closest
 key that is strictly less than `k`, ON is the entry with `k`,
@@ -111,8 +110,8 @@ and HI has the closest key that is strictly greater than 'k'.
 Any of these values can be None if there's no such entry."
     (let (%Map tre) = mp)
     (match (tree::%lookup-neighbors-by compare-key tre k)
-      ((Tuple3 lo on hi)
-       (Tuple3 (map into lo) (map into on) (map into hi)))))
+      (#[lo on hi]
+       #[(map into lo) (map into on) (map into hi)])))
 
   ;; Mapping API
   (declare insert (Ord :key => OrdMap :key :value * :key * :value -> OrdMap :key :value))
@@ -148,13 +147,13 @@ If `mp` doesn't has an association with `k`, `mp` is returned as is."
     (let (%Map tre) = mp)
     (%Map (tree::%remove-by compare-key tre k)))
 
-  (declare entries ((OrdMap :key :value) -> (iter:Iterator (Tuple :key :value))))
+  (declare entries ((OrdMap :key :value) -> (iter:Iterator #[:key :value])))
   (define (entries mp)
-    "Iterate over the (key value) pairs in MP, sorted by the keys in least-to-greatest order."
+    "Iterate over the `#[key value]` pairs in MP, sorted by the keys in least-to-greatest order."
     (match mp
       ((%Map tre) (map into (tree:increasing-order tre)))))
 
-  (define-instance (iter:IntoIterator (OrdMap :key :value) (Tuple :key :value))
+  (define-instance (iter:IntoIterator (OrdMap :key :value) #[:key :value])
     (define (iter:into-iter x)
       (entries x)))
 
@@ -186,31 +185,31 @@ If `mp` doesn't has an association with `k`, `mp` is returned as is."
                             (fn () (iter:next! map-entries)) (Some "=>"))
       (f "]>")))
 
-  (declare collect! ((Ord :key) => ((iter:Iterator (Tuple :key :value)) -> (OrdMap :key :value))))
+  (declare collect! ((Ord :key) => ((iter:Iterator #[:key :value]) -> (OrdMap :key :value))))
   (define (collect! iter)
-    "Construct a `OrdMap` containing all the `(key value)` pairs in `iter`.
+    "Construct a `OrdMap` containing all the `#[key value]` pairs in `iter`.
 
 If `iter` contains duplicate keys, later values will overwrite earlier values."
     (iter:fold! (fn (mp tpl)
                   (match tpl
-                    ((Tuple k v)
+                    (#[k v]
                      (insert mp k v))))
                 empty
                 iter))
 
-  (declare collect ((Ord :key) (Foldable :collection) => ((:collection (Tuple :key :value)) -> (OrdMap :key :value))))
+  (declare collect ((Ord :key) (Foldable :collection) => ((:collection #[:key :value]) -> (OrdMap :key :value))))
   (define (collect coll)
-    "Construct a `OrdMap` containing all the `(key value)` pairs in `coll`.
+    "Construct a `OrdMap` containing all the `#[key value]` pairs in `coll`.
 
 If `coll` contains duplicate keys, later values will overwrite earlier values."
     (fold (fn (mp tpl)
             (match tpl
-              ((Tuple k v)
+              (#[k v]
                (insert mp k v))))
           empty
           coll))
 
-  (define-instance (Ord :key => iter:FromIterator (OrdMap :key :value) (Tuple :key :value))
+  (define-instance (Ord :key => iter:FromIterator (OrdMap :key :value) #[:key :value])
     (define (iter:collect! x)
       (collect! x)))
 
