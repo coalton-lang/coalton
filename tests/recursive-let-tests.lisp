@@ -237,9 +237,7 @@
       (define (from-cycle)
         (rec go ((s (type-of f)) (f (fn (b) (if b (g False) True))) (g (fn (b) (if b (f False) False)))) s))")
     (dolist (case '(("forward" "Boolean") ("chain" "(List Boolean)") ("from-field" "Boolean") ("from-cycle" "(Boolean -> Boolean)")))
-      (let ((want (tc:parse-ty-scheme (parse-form (second case) #'parser:parse-qualified-type) entry:*global-environment*))
-            (got (codegen-test-eval (format nil "(~A)" (first case)))))
-        (is (tc:ty-scheme= want got) "~A reflected ~A instead of ~A" (first case) got want)))))
+      (is-scheme (second case) (format nil "(~A)" (first case))))))
 
 (deftest recursive-type-observers-share-monotypes-not-arm-evidence ()
   (with-codegen-test-environment
@@ -255,8 +253,7 @@
                  (g (fn (_) (f Unit) (Box (Box x))))) (f Unit)))")
     (dolist (case '(("(observe-arm Exact True)" "Boolean") ("(observe-arm AnyTag \"x\")" ":a")
                     ("(observe-field True)" "Boolean")))
-      (let ((want (tc:parse-ty-scheme (parse-form (second case) #'parser:parse-qualified-type) entry:*global-environment*)))
-        (is (tc:ty-scheme= want (codegen-test-eval (first case))))))
+      (is-scheme (second case) (first case)))
     (signals tc:tc-error (codegen-test-inspect "(define (bad) (observe-field \"not a Boolean\"))"))))
 
 (deftest a-rec-body-can-determine-a-field-read-in-an-initializer ()
@@ -350,8 +347,7 @@
       (define (probe)
         (type-of (fn () (rec go ((a None) (f (fn (b) (map .flag (if True b a)))))
                           (f (the (Optional Row) a))))))")
-    (let ((expected (tc:parse-ty-scheme (parse-form "(Void -> Optional Boolean)" #'parser:parse-qualified-type) entry:*global-environment*)))
-      (is (tc:ty-scheme= expected (codegen-test-eval "(probe)"))))
+    (is-scheme "(Void -> Optional Boolean)" "(probe)")
     (signals tc:tc-error
       (codegen-test-inspect "(define (private-field) (type-of (rec go ((f (fn (b) (.flag b)))) (f (Row True)))))"))))
 
@@ -403,13 +399,12 @@
       (define-exception Notice (Notified Packed)) (define-resumption (Retry Packed))
       (define-type (Same :a :b) (declare Refl (Same :a :a)) (declare Nope (Same :a :b)))
       (declare mk-nope (:a * :b -> Same :a :b)) (define (mk-nope _ _) Nope)")
+    ;; An existential opened inside the operand must not escape via a delayed field.
     (dolist (outer '("(match ex ((Pack e) ~A))" "(catch Nil ((Notified (Pack e)) ~A))" "(resumable Nil ((Retry (Pack e)) ~A))"))
       (let ((body (format nil outer "(match (mk-nope (Cons e Nil) a) ((Refl) (.item (g Unit))) ((Nope) Nil))")))
-        (handler-case
-            (progn (codegen-test-inspect (format nil "(define (bad ex a) (let _ = (the Packed ex))
-                    (rec go ((f (fn (_) (type-of ~A))) (g (fn (_) (f Unit) (Box a)))) (f Unit)))" body))
-                   (is nil "An existential opened inside the operand escaped via a delayed field"))
-          (tc:tc-error (err) (is (string= "Existential type escapes GADT pattern scope" (source:message err)))))))))
+        (is-tc-error ("Existential type escapes GADT pattern scope")
+          (codegen-test-inspect (format nil "(define (bad ex a) (let _ = (the Packed ex))
+                    (rec go ((f (fn (_) (type-of ~A))) (g (fn (_) (f Unit) (Box a)))) (f Unit)))" body)))))))
 
 (deftest a-rec-observation-chooses-its-gadt-result-after-field-improvement ()
   (with-codegen-test-environment
@@ -434,9 +429,8 @@
         (rec go ((f (fn (_) (type-of (match tag ((IsBool) True) ((AnyTag) (.item (g Unit)))))))
                  (h (fn (_) (type-of (match alt ((IsStr) \"value\") ((OtherTag) (.item (g Unit)))))))
                  (g (fn (_) (f Unit) (h Unit) (Box w)))) (Tuple (f Unit) (h Unit))))")
-    (let ((want (tc:parse-ty-scheme (parse-form "(Tag :i * Other :i * :i * :i -> Tuple coalton/types:TypeScheme coalton/types:TypeScheme)"
-                                                #'parser:parse-qualified-type) entry:*global-environment*)))
-      (is (tc:ty-scheme= want (tc:lookup-value-type entry:*global-environment* (intern "JOINT")))))))
+    (is-scheme "(Tag :i * Other :i * :i * :i -> Tuple coalton/types:TypeScheme coalton/types:TypeScheme)"
+               (intern "JOINT"))))
 
 (deftest private-superclass-types-stay-with-their-local-declaration ()
   (with-codegen-test-environment
@@ -447,14 +441,13 @@
       (define-instance (Keyed Boolean Char) (define (stored _) #\\a))
       (define-instance (HasStored Boolean))
       (declare same-arg (:a * :a -> :a)) (define (same-arg a _) a)")
-    (handler-case
-        (progn (codegen-test-inspect "(define (bad x)
+    ;; A private dictionary field must not become the type of an outer argument.
+    (is-tc-error ("Type variable escape")
+      (codegen-test-inspect "(define (bad x)
                  (rec go ((f (fn (_) (let ((declare use (HasStored :k => :k -> coalton/types:TypeScheme))
                                            (use (fn (k) (let v = (stored k)) (type-of (same-arg v (.item (g Unit)))))))
                                       (use True))))
-                          (g (fn (_) (f Unit) (Box x)))) (f Unit)))")
-               (is nil "A private dictionary field became the type of an outer argument"))
-      (tc:tc-error (err) (is (string= "Type variable escape" (source:message err)))))))
+                          (g (fn (_) (f Unit) (Box x)))) (f Unit)))"))))
 
 (deftest rec-reduction-preserves-method-and-argument-effects ()
   (with-codegen-test-environment

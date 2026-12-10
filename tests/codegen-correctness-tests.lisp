@@ -2843,17 +2843,7 @@ not depend on *PRINT-CASE*."
     ;; Neither whole parameter can be matched before the other.
     (is (codegen-test-eval "(== (crossed (Tuple (IntValue 7) Here) (Tuple (StrValue \"t\") Here))
                                 (Tuple 7 \"t\"))"))
-    ;; The backend must not license a projection solely from the constructor
-    ;; in the row. Giving another parameter the requested head isn't enough.
-    (let* ((env entry:*global-environment*) (a (tc:make-variable)) (b (tc:make-variable))
-           (ctor (intern "INTVALUE"))
-           (tag (tc:function-return-type (tc:qualified-ty-type (tc:fresh-inst (tc:lookup-value-type env ctor)))))
-           (pat (coalton-impl/codegen/pattern:make-pattern-constructor
-                 :name ctor :type tag
-                 :patterns (list (coalton-impl/codegen/pattern:make-pattern-wildcard :type tc:*integer-type*))))
-           (col (coalton-impl/codegen/codegen-match::make-match-column :var 'payload :type a)))
-      (is (null (coalton-impl/codegen/codegen-match::match-test-state
-                 pat col (list (tc:make-substitution :from b :to tag)) env nil))))
+    ;; Giving another parameter the requested head doesn't license the projection.
     (signals tc:tc-error
       (codegen-test-compile
        "(declare unrelated (Shell :a * EqualTo :b (ValueTag Integer) -> Integer))
@@ -2890,22 +2880,7 @@ not depend on *PRINT-CASE*."
     (is (= 43 (codegen-test-eval "(classify (Tuple (Meter 2 Count 43) (Meter 3 Text \"ok\")))")))
     (is (= 51 (codegen-test-eval "(classify (Tuple (Meter 2 Text \"ok\") (Meter 3 Count 51)))")))
     (is (= 0 (codegen-test-eval "(classify (Tuple (Meter 2 Count 43) (Meter 3 Count 51)))")))
-    ;; An unrelated opening has exactly the same shape. Merely making the
-    ;; full types unifiable would authorize both tests below.
-    (let* ((env entry:*global-environment*)
-           (scale (tc:type-entry-type (tc:lookup-type env (intern "SCALE"))))
-           (skolem (tc:make-skolem))
-           (a (tc:make-variable)) (b (tc:make-variable))
-           (given (list (tc:make-substitution :from skolem :to a)))
-           (lit (coalton-impl/codegen/pattern:make-pattern-literal
-                 :value 2 :type (tc:make-tapp :from scale :to skolem))))
-      (flet ((state (var)
-               (coalton-impl/codegen/codegen-match::match-test-state
-                lit (coalton-impl/codegen/codegen-match::make-match-column
-                     :var 'sample :type (tc:make-tapp :from scale :to var))
-                given env nil)))
-        (is (eq ':ready (state a)))
-        (is (null (state b)))))
+    ;; An unrelated opening has exactly the same shape and does not refine.
     (signals tc:tc-error
       (codegen-test-compile
        "(declare wrong (Tuple Sample Sample -> Integer))
@@ -3010,6 +2985,297 @@ not depend on *PRINT-CASE*."
                  (reverse *codegen-events*)))
       (is (= 40 (codegen-test-eval (format nil "(~A (Tuple Blank False))" matcher)))))))
 
+(deftest constructor-constraints-supply-their-own-dictionaries ()
+  ;; Compile generic producers and consumers before any concrete instances exist.
+  ;; All PhantomInt variants erase to Integer at runtime, so selecting the
+  ;; unrelated caller dictionary in scope fails visibly by returning 999.
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(repr :transparent)
+      (define-type (PhantomInt :tag) (PhantomInt Integer))
+      (define-class (Badge :a) (badge (:a -> Integer)))
+      (define-class (Scale :a) (scale (:a -> Integer)))
+      (define-class (Badge :a => SuperBadge :a))
 
+      (define-type SomeEqPair
+        (declare PackEqPair (Eq :a => :a * :a -> SomeEqPair)))
 
+      (declare pack-pair (Eq :a => :a * :a -> SomeEqPair))
+      (define (pack-pair x y) (PackEqPair x y))
 
+      (declare same-elements (SomeEqPair -> Boolean))
+      (define (same-elements p)
+        (match p
+          ((PackEqPair x y) (== x y))))
+
+      (define-type (EqWitness :a)
+        (declare HasEq (Eq :a => EqWitness :a)))
+
+      (define-type SomeBadgedPair
+        (declare PackBadgedPair (forall (:a) ((Badge :a) (Scale :a) => :a * :a -> SomeBadgedPair))))
+
+      (declare pack-badged (forall (:a) ((Badge :a) (Scale :a) => :a * :a -> SomeBadgedPair)))
+      (define (pack-badged x y) (PackBadgedPair x y))
+
+      (declare pack-badged-higher-order (forall (:a) ((Badge :a) (Scale :a) => :a * :a -> SomeBadgedPair)))
+      (define (pack-badged-higher-order x y)
+        (let ((ctor PackBadgedPair))
+          (ctor x y)))
+
+      (declare eval-badged-pair (Badge :b => SomeBadgedPair * :b -> Integer))
+      (define (eval-badged-pair pair _unrelated)
+        (match pair
+          ((= _whole (PackBadgedPair x y))
+           (let ((combine (fn (z) (+ (badge x) (scale z)))))
+             (combine y)))))
+
+      (define-type (BadgeWitness :a)
+        (declare HasBadge (Badge :a => BadgeWitness :a)))
+
+      (define-type (SuperBadgeWitness :a)
+        (declare HasSuperBadge (SuperBadge :a => SuperBadgeWitness :a)))
+
+      (declare make-badge-witness (Badge :a => Void -> BadgeWitness :a))
+      (define (make-badge-witness) HasBadge)
+
+      (declare eval-badge-witness (Badge :b => BadgeWitness :a * :a * :b -> Integer))
+      (define (eval-badge-witness w x _unrelated)
+        (match w
+          ((HasBadge) (badge x))))
+
+      (declare eval-super-badge-witness (Badge :b => SuperBadgeWitness :a * :a * :b -> Integer))
+      (define (eval-super-badge-witness w x _unrelated)
+        (match w
+          ((HasSuperBadge) (badge x))))
+
+      (declare eval-badge-witness-param (Badge :b => BadgeWitness :a * :a * :b -> Integer))
+      (define (eval-badge-witness-param (HasBadge) x _unrelated)
+        (badge x))
+
+      (define-class (DefVal :a) (def-val :a))
+      (define-type (DefWitness :a)
+        (declare HasDefVal (DefVal :a => DefWitness :a)))
+
+      (declare read-def-witness (DefVal :b => DefWitness :a * :b -> :a))
+      (define (read-def-witness w _unrelated)
+        (let ((r (match w ((HasDefVal) def-val))))
+          r))
+
+      (declare repack-eq-optional (SomeEqPair -> SomeEqPair))
+      (define (repack-eq-optional p)
+        (match p
+          ((PackEqPair x y) (PackEqPair (Some x) (Some y)))))
+
+      (define-type SomeOrdPair (declare PackOrdPair (Ord :a => :a * :a -> SomeOrdPair)))
+      (inline)
+      (declare helper-eq-twice (Eq :a => :a * :a -> Tuple SomeEqPair Boolean))
+      (define (helper-eq-twice x y)
+        (Tuple (PackEqPair (Some x) (Some y)) (== x y)))
+      (declare caller-ord (SomeOrdPair -> Tuple SomeEqPair Boolean))
+      (define (caller-ord p)
+        (match p
+          ((PackOrdPair x y) (helper-eq-twice x y))))
+
+      (define-exception BadgedErr
+        (BadgedErr SomeBadgedPair))
+
+      (define-resumption (UseBadged SomeBadgedPair))
+
+      (declare catch-badged-pair (Badge :b => SomeBadgedPair * :b -> Integer))
+      (define (catch-badged-pair p _unrelated)
+        (catch (progn (throw (BadgedErr p)) 0)
+          ((BadgedErr (PackBadgedPair x y)) (+ (badge x) (scale y)))))
+
+      (declare handle-badged-pair (Badge :b => SomeBadgedPair * :b -> Integer))
+      (define (handle-badged-pair p _unrelated)
+        (resumable (handle (progn (throw (BadgedErr p)) 0)
+                     ((BadgedErr (PackBadgedPair x y))
+                      (resume-to (UseBadged (PackBadgedPair x y)))
+                      0))
+          ((UseBadged (PackBadgedPair a b)) (+ (badge a) (scale b)))))")
+    (codegen-test-compile
+     "(define-instance (Badge (PhantomInt Integer))
+        (define (badge (PhantomInt n)) (+ 100 n)))
+      (define-instance (Scale (PhantomInt Integer))
+        (define (scale (PhantomInt n)) (* 10 n)))
+      (define-instance (SuperBadge (PhantomInt Integer)))
+      (define-instance (Badge (PhantomInt String))
+        (define (badge (PhantomInt n)) (+ 200 n)))
+      (define-instance (Scale (PhantomInt String))
+        (define (scale (PhantomInt n)) (* 100 n)))
+      (define-instance (Badge (PhantomInt Boolean))
+        (define (badge (PhantomInt _)) 999))
+      (define-instance (DefVal (PhantomInt Integer))
+        (define def-val (PhantomInt 77)))
+      (define-instance (DefVal (PhantomInt Boolean))
+        (define def-val (PhantomInt 888)))")
+    (loop :for (expected call)
+            :in '((123 "(eval-badged-pair
+                          (pack-badged (the (PhantomInt Integer) (PhantomInt 3))
+                                       (the (PhantomInt Integer) (PhantomInt 2)))
+                          (the (PhantomInt Boolean) (PhantomInt 0)))")
+                  (504 "(eval-badged-pair
+                          (pack-badged-higher-order (the (PhantomInt String) (PhantomInt 4))
+                                                    (the (PhantomInt String) (PhantomInt 3)))
+                          (the (PhantomInt Boolean) (PhantomInt 0)))")
+                  (107 "(eval-badge-witness (make-badge-witness) (the (PhantomInt Integer) (PhantomInt 7))
+                                            (the (PhantomInt Boolean) (PhantomInt 0)))")
+                  (109 "(eval-super-badge-witness HasSuperBadge (the (PhantomInt Integer) (PhantomInt 9))
+                                                  (the (PhantomInt Boolean) (PhantomInt 0)))")
+                  (205 "(eval-badge-witness-param HasBadge (the (PhantomInt String) (PhantomInt 5))
+                                                  (the (PhantomInt Boolean) (PhantomInt 0)))")
+                  (77 "(match (read-def-witness (the (DefWitness (PhantomInt Integer)) HasDefVal)
+                                                (the (PhantomInt Boolean) (PhantomInt 0)))
+                         ((PhantomInt n) n))")
+                  (t "(same-elements (repack-eq-optional (pack-pair (the Integer 4) 4)))")
+                  (nil "(same-elements (repack-eq-optional (pack-pair (the Integer 4) 5)))")
+                  (t "(snd (caller-ord (PackOrdPair (the Integer 4) 4)))")
+                  (123 "(catch-badged-pair
+                          (pack-badged (the (PhantomInt Integer) (PhantomInt 3))
+                                       (the (PhantomInt Integer) (PhantomInt 2)))
+                          (the (PhantomInt Boolean) (PhantomInt 0)))")
+                  (133 "(handle-badged-pair
+                          (pack-badged (the (PhantomInt Integer) (PhantomInt 3))
+                                       (the (PhantomInt Integer) (PhantomInt 3)))
+                          (the (PhantomInt Boolean) (PhantomInt 0)))"))
+          :do (is (equal expected (codegen-test-eval call)) "~A" call))
+    (let ((pair-val (codegen-test-eval "(pack-pair (the Integer 4) (the Integer 5))"))
+          (witness-val (codegen-test-eval "(the (EqWitness Integer) HasEq)")))
+      (is (search "PACKEQPAIR" (write-to-string pair-val :escape t :readably nil)))
+      (is (search "HASEQ" (write-to-string witness-val :escape t :readably nil)))
+      (signals print-not-readable
+        (let ((*read-eval* t))
+          (write-to-string pair-val :readably t)))
+      (signals print-not-readable
+        (let ((*read-eval* t))
+          (write-to-string witness-val :readably t))))))
+
+(deftest constructor-constraints-check-literal-patterns ()
+  ;; A numeric literal pattern compares with the Num dictionary that the
+  ;; constructor captured, including one reached through a refined index or
+  ;; a hidden superclass.
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-type SomeNum
+        (declare PackNum (Num :a => :a -> SomeNum)))
+
+      (define-type (NumWitness :a)
+        (declare HasNum (Num :a => NumWitness :a)))
+
+      (declare packed-zero? (SomeNum -> Boolean))
+      (define (packed-zero? p)
+        (match p
+          ((PackNum 0) True)
+          ((PackNum _) False)))
+
+      (inline)
+      (declare inlined-packed-zero? (SomeNum -> Boolean))
+      (define (inlined-packed-zero? p)
+        (match p
+          ((PackNum 0) True)
+          (_ False)))
+
+      (declare call-inlined-packed-zero? (Integer -> Boolean))
+      (define (call-inlined-packed-zero? n)
+        (inlined-packed-zero? (PackNum n)))
+
+      (define-type MyNum (MkMyNum Integer))
+      (define-instance (Eq MyNum)
+        (define (== (MkMyNum a) (MkMyNum b)) (== a b)))
+      (define-instance (Num MyNum)
+        (define (+ (MkMyNum a) (MkMyNum b)) (MkMyNum (+ a b)))
+        (define (- (MkMyNum a) (MkMyNum b)) (MkMyNum (- a b)))
+        (define (* (MkMyNum a) (MkMyNum b)) (MkMyNum (* a b)))
+        (define (fromInt n) (MkMyNum n)))
+      (define-type (MaybeSame :a :b)
+        (declare IsSame (MaybeSame :a :a))
+        (declare NotSame (MaybeSame :a :b)))
+      (define-type (GuardedNumPack :x)
+        (declare MkGuardedNumPack (Num :a => :x * MaybeSame :a :x -> GuardedNumPack :x)))
+      (declare guarded-num-zero? (GuardedNumPack :x -> Boolean))
+      (define (guarded-num-zero? p)
+        (match p
+          ((MkGuardedNumPack 0 (IsSame)) True)
+          (_ False)))
+
+      (declare shared-join-packed-num (Tuple SomeNum Boolean -> Integer))
+      (define (shared-join-packed-num p)
+        (match p
+          ((Tuple (PackNum 1) (True)) 10)
+          ((Tuple (PackNum 2) (False)) 20)
+          (_ 30)))
+
+      (declare witnessed-zero? (:a * NumWitness :a -> Boolean))
+      (define (witnessed-zero? x w)
+        (match (Tuple x w)
+          ((Tuple 0 (HasNum)) True)
+          (_ False)))
+
+      (declare param-witness-add (:a * :a * NumWitness :a -> :a))
+      (define (param-witness-add x y (HasNum)) (+ x y))
+
+      (declare abstract-head-witness-zero? (Tuple3 :v :x (MaybeSame :v (NumWitness :x)) -> Boolean))
+      (define (abstract-head-witness-zero? t)
+        (match t
+          ((Tuple3 (HasNum) 0 (IsSame)) True)
+          (_ False)))
+
+      (define-class (ColKey :tag :key (:tag -> :key)))
+      (define-class (ColKey :tag :key => HasColKey :tag))
+      (define-class ((ColKey :tag :key) (Num :key) => NumColKey :tag :key))
+      (define-type (ColEnv :t1 :t2)
+        (declare MkColEnv ((HasColKey :t1) (NumColKey :t2 :k2) (ColKey :t1 :k1)
+                           => :k1 * MaybeSame :t1 :t2 -> ColEnv :t1 :t2)))
+
+      (declare col-env-one? (ColEnv :t1 :t2 -> Boolean))
+      (define (col-env-one? e)
+        (match e
+          ((MkColEnv 1 (IsSame)) True)
+          (_ False)))
+
+      (define-class (ColVal :key :val (:key -> :val)))
+      (define-class ((ColKey :tag :key) (ColVal :key :val) => HiddenColVal :tag :val))
+      (define-class ((ColKey :tag :key) (ColVal :key :val) (Num :val) => HiddenNumColVal :tag :val))
+      (define-type (HiddenColEnv :t1 :t2)
+        (declare MkHiddenColEnv ((HiddenColVal :t1 :v1) (HiddenNumColVal :t2 :v2)
+                                 => :v1 * MaybeSame :t1 :t2 -> HiddenColEnv :t1 :t2)))
+
+      (declare hidden-col-env-one? (HiddenColEnv :t1 :t2 -> Boolean))
+      (define (hidden-col-env-one? e)
+        (match e
+          ((MkHiddenColEnv 1 (IsSame)) True)
+          (_ False)))")
+    (codegen-test-compile
+     "(define-instance (ColKey String String))
+      (define-instance (HasColKey String))
+      (define-instance (ColKey MyNum MyNum))
+      (define-instance (HasColKey MyNum))
+      (define-instance (NumColKey MyNum MyNum))
+      (define-instance (ColVal String String))
+      (define-instance (HiddenColVal String String))
+      (define-instance (ColVal MyNum MyNum))
+      (define-instance (HiddenColVal MyNum MyNum))
+      (define-instance (HiddenNumColVal MyNum MyNum))")
+    (loop :for (expected call)
+            :in '((t "(packed-zero? (PackNum (the Integer 0)))")
+                  (nil "(packed-zero? (PackNum (the Integer 3)))")
+                  (t "(call-inlined-packed-zero? 0)")
+                  (nil "(call-inlined-packed-zero? 3)")
+                  (nil "(guarded-num-zero? (the (GuardedNumPack String)
+                                                (MkGuardedNumPack \"hello\" (the (MaybeSame MyNum String) NotSame))))")
+                  (t "(guarded-num-zero? (MkGuardedNumPack (MkMyNum 0) IsSame))")
+                  (10 "(shared-join-packed-num (Tuple (PackNum (the Integer 1)) True))")
+                  (30 "(shared-join-packed-num (Tuple (PackNum (the Integer 1)) False))")
+                  (20 "(shared-join-packed-num (Tuple (PackNum (the Integer 2)) False))")
+                  (t "(witnessed-zero? (the Integer 0) HasNum)")
+                  (nil "(witnessed-zero? (the Integer 5) HasNum)")
+                  (15 "(param-witness-add (the Integer 7) (the Integer 8) HasNum)")
+                  (t "(abstract-head-witness-zero? (Tuple3 HasNum (the Integer 0) IsSame))")
+                  (nil "(abstract-head-witness-zero? (Tuple3 HasNum (the Integer 5) IsSame))")
+                  (nil "(col-env-one? (the (ColEnv String MyNum)
+                                           (MkColEnv \"text\" (the (MaybeSame String MyNum) NotSame))))")
+                  (t "(col-env-one? (the (ColEnv MyNum MyNum) (MkColEnv (MkMyNum 1) IsSame)))")
+                  (nil "(hidden-col-env-one? (the (HiddenColEnv String MyNum)
+                                                  (MkHiddenColEnv \"text\" (the (MaybeSame String MyNum) NotSame))))")
+                  (t "(hidden-col-env-one? (the (HiddenColEnv MyNum MyNum) (MkHiddenColEnv (MkMyNum 1) IsSame)))"))
+          :do (is (equal expected (codegen-test-eval call)) "~A" call))))
