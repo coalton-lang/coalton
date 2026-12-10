@@ -868,14 +868,11 @@ must be distinguished even though the predicate-only variables are ambiguous."
     (codegen-test-inspect
      "(define-class (Pick :k :v (:k -> :v)) (pick (:k -> :v)))
       (define-class (Fields :k :a :b (:k -> :a :b)))")
-    (handler-case
-        (progn
-          (codegen-test-inspect
-           "(declare bad (Pick :k (Tuple Integer String) => :k -> Boolean))
-            (define (bad k) (let (Tuple a b) = (pick k)) (let _z = (if True a b)) False)")
-          (is nil "Accepted incompatible field types"))
-      (tc:tc-error (c)
-        (is (string= "Explicit type is missing inferred predicate" (source:message c)))
+    (let ((c (is-tc-error ("Explicit type is missing inferred predicate")
+               (codegen-test-inspect
+                "(declare bad (Pick :k (Tuple Integer String) => :k -> Boolean))
+                 (define (bad k) (let (Tuple a b) = (pick k)) (let _z = (if True a b)) False)"))))
+      (when c
         (is (source:location (first (source:notes c))))))
     (let ((k (tc:make-variable)) (v (tc:make-variable)))
       (flet ((pred (a b) (tc:make-ty-predicate :class (intern "FIELDS") :types (list k a b))))
@@ -904,8 +901,7 @@ must be distinguished even though the predicate-only variables are ambiguous."
                         (tc:make-ty-predicate :class (intern "WRAP") :types (list tc:*integer-type*)))))
     (dolist (case '(("(define (bad-default) (wrap-it 1))" "Ambiguous predicate")
                     ("(define-instance (MustWrap Integer))" "Instance missing context")))
-      (handler-case (progn (codegen-test-inspect (first case)) (is nil "Accepted ~A" (first case)))
-        (tc:tc-error (c) (is (string= (second case) (source:message c))))))))
+      (is-tc-error ((second case)) (codegen-test-inspect (first case))))))
 
 (deftest materializing-fields-preserves-pattern-evidence ()
   (with-codegen-test-environment

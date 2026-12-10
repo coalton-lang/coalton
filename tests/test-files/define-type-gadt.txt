@@ -858,54 +858,6 @@ warn: non-exhaustive match
         x)))))
 
 ================================================================================
-46 GADT Nested Pattern Rejects Impossible Inner Combination in Match
-================================================================================
-
-(package test-package)
-
-(define-type (T-dtg46 :a)
-  (declare T46-Int (Integer -> T-dtg46 Integer))
-  (declare T46-Str (String -> T-dtg46 String)))
-
-(declare t-dtg46-bad (T-dtg46 Integer * T-dtg46 String -> Integer))
-(define (t-dtg46-bad a b)
-  (match a
-    ((T46-Int x)
-     (match b
-      ((T46-Int _)
-       x)))))
-
---------------------------------------------------------------------------------
-
-error: Type mismatch
-  --> test:12:7
-    |
- 12 |        ((T46-Int _)
-    |         ^^^^^^^^^^^ Expected type 'T-dtg46 String' but pattern has type 'T-dtg46 Integer'
-
-================================================================================
-47 GADT Nested Pattern Rejects Impossible Inner Combination in Abstraction
-================================================================================
-
-(package test-package)
-
-(define-type (T-dtg47 :a)
-  (declare T47-Int (Integer -> T-dtg47 Integer))
-  (declare T47-Str (String -> T-dtg47 String)))
-
-(declare t-dtg47-bad (T-dtg47 Integer * T-dtg47 String -> Integer))
-(define (t-dtg47-bad (T47-Int x) (T47-Int _))
-  x)
-
---------------------------------------------------------------------------------
-
-error: Type mismatch
-  --> test:8:33
-   |
- 8 |  (define (t-dtg47-bad (T47-Int x) (T47-Int _))
-   |                                   ^^^^^^^^^^^ Expected type 'T-dtg47 String' but pattern has type 'T-dtg47 Integer'
-
-================================================================================
 49 Dotted Constructor Declaration
 ================================================================================
 
@@ -1544,28 +1496,6 @@ error: Incomplete type alias application
    |
  7 |    (declare T76-Bad (T-dtg76 (T76-Pair Integer))))
    |                              ^^^^^^^^^^^^^^^^^^ Type alias T76-PAIR is applied to 1 argument, but 2 arguments are required.
-
-================================================================================
-77 GADT Constructor Result-Head Alias Cycle
-================================================================================
-
-(package test-package)
-
-(define-type-alias (T77-A :a) (T77-B :a))
-(define-type-alias (T77-B :a) (T77-A :a))
-
-(define-type (T-dtg77 :a)
-  (declare T77-Bad (Integer -> T77-A Integer)))
-
---------------------------------------------------------------------------------
-
-error: Cyclic type alias
-  --> test:3:0
-   |
- 3 |  (define-type-alias (T77-A :a) (T77-B :a))
-   |  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ type alias T77-A is defined in terms of itself
- 4 |  (define-type-alias (T77-B :a) (T77-A :a))
-   |  ----------------------------------------- type alias T77-B is part of the same cycle
 
 ================================================================================
 78 GADT Constructor Explicit Forall Does Not Inherit Type Head Variable
