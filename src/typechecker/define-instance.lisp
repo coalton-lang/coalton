@@ -259,10 +259,6 @@ must not collapse distinct variables or specialize one to a concrete type.
                                    "instance overlaps with ~A; both instances must have an (overlap) attribute"
                                    (type-object-string (tc:overlapping-instance-error-inst2 e) env)))))
 
-        (loop :for method-name :in method-names
-              :for method-codegen-sym :in method-codegen-syms :do
-                (setf env (tc:set-method-inline env method-name instance-codegen-sym method-codegen-sym)))
-
         (values instance-entry env)))))
 
 (defun typecheck-instance (instance unparsed-instance env)
@@ -419,6 +415,7 @@ must not collapse distinct variables or specialize one to a concrete type.
     ;; Only a field actually determined by the class head may use the type
     ;; chosen by superclass construction in the public method signature.
     (let* ((evidence (append context (a:mappend #'cdr given-expansions)))
+           (recomputed-methods nil)
            (methods (loop :with tc:*given-superclass-expansions* := given-expansions
                           :with table := (make-hash-table :test #'eq)
                           :with instance-scoped-tvars := (tc:type-variables (cons pred context))
@@ -473,16 +470,20 @@ must not collapse distinct variables or specialize one to a concrete type.
                                  :test #'tc:ty=)
                                 :hidden (set-difference fixed-tvars instance-scoped-tvars :test #'tc:ty=))
 
-                          :do (multiple-value-bind (preds method subs)
+                          :do (multiple-value-bind (preds method subs accessors pending recomputed-p)
                                   (with-fundep-errors ((source:location method) env)
                                     (infer-expl-binding-type method
                                                              instance-method-scheme
                                                              (source:location method)
                                                              nil
-                                                             instance-method-env :fixed-types fixed-tvars))
+                                                             instance-method-env :fixed-types fixed-tvars
+                                                             :captured-predicate-count (length context)))
+                                (declare (ignore accessors pending))
                                 ;; Deferred predicates should always be null
                                 (unless (null preds)
                                   (util:coalton-bug "Instance definition predicates should not be null."))
+                                (when recomputed-p
+                                  (push name recomputed-methods))
 
                                 (check-instance-predicate-not-narrowed method pred evidence subs env)
                                 ;; Unify each predicate in the inferred type with the
@@ -528,6 +529,7 @@ must not collapse distinct variables or specialize one to a concrete type.
        :given-expansions tc:*given-superclass-expansions*
        :pred pred
        :methods methods
+       :recomputed-methods recomputed-methods
        :location (source:location unparsed-instance)
        :head-location (parser:toplevel-define-instance-head-location unparsed-instance)))))
 

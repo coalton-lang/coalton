@@ -384,7 +384,7 @@ Coalton prevents this by combining an ML-style syntactic *value restriction* wit
 
 When generalizing an implicitly typed `define` or `let` binding, Coalton classifies the right-hand side:
 
-- A **non-expansive** expression is syntactically value-like: variables, literals, `fn` abstractions, and data constructor applications over non-expansive arguments.
+- A **non-expansive** expression is syntactically value-like: ordinary variable references, literals, `fn` abstractions, and data constructor applications over non-expansive arguments. Reading a constrained non-function binding can call an initializer with implicit dictionary arguments, so even a bare reference to it is treated as expansive.
 - An **expansive** expression is everything else. In particular, any ordinary function application is treated as expansive, even if the called function happens to be pure.
 - Expansive bindings introduce **weak** type-variable candidates. Weak variables are generalized into polymorphic type parameters only when every occurrence in the inferred type is **covariant** and the variable does not appear in any retained type class constraints.
 

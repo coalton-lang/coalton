@@ -3170,7 +3170,7 @@ produces runtime dictionary applications."
             ;; that are evaluated once rather than wrapped in a dictionary abstraction.
             (when (and (null given-preds)
                        skolems
-                       (not (nonexpansive-expression-p node (tc-env-env env))))
+                       (not (nonexpansive-expression-p node env)))
               (let ((variances
                       (tc:collect-tyvar-variances
                        (tc:apply-substitution subs skolem-body-ty)
@@ -7536,11 +7536,20 @@ Constructor applications are treated as non-expansive only when:
 All other applications are considered expansive. This is conservative but
 matches the value-restriction safety argument."
   (declare (type parser:node node)
-           (type tc:environment env)
+           (type tc-env env)
            (values boolean &optional))
   (typecase node
-    ((or parser:node-variable
-         parser:node-literal
+    (parser:node-variable
+      ;; A bare qualified value can call an initializer (e.g. EMPTY).
+      ;; A reference to a declared function only binds its dictionaries.
+      (let* ((name (parser:node-variable-name node))
+             (scheme (or (gethash name (tc-env-ty-table env))
+                         (tc:lookup-value-type (tc-env-env env) name :no-error t)))
+             (type (when scheme (tc:ty-scheme-type scheme))))
+        (or (null type)
+            (null (tc:qualified-ty-predicates type))
+            (tc:function-type-p (tc:qualified-ty-type type)))))
+    ((or parser:node-literal
          parser:node-integer-literal
          parser:node-abstraction
          parser:node-type-of)
@@ -7554,7 +7563,7 @@ matches the value-restriction safety argument."
     (parser:node-application
       (and (typep (parser:node-application-rator node) 'parser:node-variable)
            (let* ((name (parser:node-variable-name (parser:node-application-rator node)))
-                  (ctor (tc:lookup-constructor env name :no-error t))
+                  (ctor (tc:lookup-constructor (tc-env-env env) name :no-error t))
                   (rands (parser:node-application-rands node)))
              (and ctor
                   (= (length rands) (tc:constructor-entry-arity ctor))
@@ -7570,7 +7579,7 @@ Function bindings are always non-expansive because they denote lambdas.
 Non-function bindings are eligible only when their initializer is
 non-expansive."
   (declare (type (or parser:toplevel-define parser:node-let-binding parser:instance-method-definition) binding)
-           (type tc:environment env)
+           (type tc-env env)
            (values boolean &optional))
   (or (parser:binding-function-p binding)
       (let ((init-expr (binding-init-expression binding)))
@@ -7585,7 +7594,7 @@ Those variables may unify with concrete types later. Covariant occurrences may
 still be generalized by the relaxed value restriction."
   (declare (type list bindings)
            (type tc:ty-list expr-tys)
-           (type tc:environment env)
+           (type tc-env env)
            (values tc:tyvar-list &optional))
   (remove-duplicates
    (loop :for binding :in bindings
@@ -8045,19 +8054,22 @@ as a recursive function rather than a recursive value."
                                                 (tc:qualify nil type))
                   subs))))))
 
-(defun infer-expl-binding-type (binding declared-ty location subs env &key defer-accessors fixed-types)
+(defun infer-expl-binding-type (binding declared-ty location subs env &key defer-accessors fixed-types (captured-predicate-count 0))
   "Check BINDING against DECLARED-TY. FIXED-TYPES belong to the surrounding
-instance dictionary, not to this method's quantified scheme."
+instance dictionary, not to this method's quantified scheme. Its first
+CAPTURED-PREDICATE-COUNT dictionaries are supplied when the instance is built.
+The sixth value is true when the value must be computed at each use."
   (declare (type (or parser:toplevel-define parser:node-let-binding parser:instance-method-definition) binding)
            (type tc:ty-scheme declared-ty)
            (type tc:tyvar-list fixed-types)
+           (type unsigned-byte captured-predicate-count)
            (type source:location location)
            (type tc:substitution-list subs)
            (type tc-env env)
            (values tc:ty-predicate-list
                    (or toplevel-define node-let-binding instance-method-definition)
                    tc:substitution-list
-                   &optional accessor-list list))
+                   &optional accessor-list list boolean))
   
   (with-type-string-environment (env)
     ;; Top-level and instance bindings are validated with typed information so that
@@ -8160,22 +8172,29 @@ instance dictionary, not to this method's quantified scheme."
                                              :test #'tc:ty=)
                                             env-tvars
                                             :test #'tc:ty=))
-               ;; A declaration cannot make an expansive initializer safe to
-               ;; generalize. Qualified bindings receive dictionary parameters,
-               ;; so their initializer is evaluated on each dictionary call.
-               (generalizable-tvars
-                 (if expr-preds
-                     local-tvars
-                     (generalizable-type-variables
-                      local-tvars
-                      (weak-binding-type-variables (list binding)
-                                                   (list expr-type)
-                                                   (tc-env-env env))
-                      (list expr-type) expr-preds nil (tc-env-env env))))
                (ordered-explicit-tvars
                  (mapcar (lambda (declared-tvar)
                            (tc:apply-substitution subs declared-tvar))
                          declared-instantiation-types))
+               ;; Only call-time dictionaries delay the initializer. Instance
+               ;; prerequisites are already captured by a stored method value.
+               (restricted-tvars
+                 (if (nthcdr captured-predicate-count expr-preds)
+                     local-tvars
+                     (generalizable-type-variables
+                      local-tvars
+                      (weak-binding-type-variables (list binding) (list expr-type) env)
+                      (list expr-type) expr-preds nil (tc-env-env env))))
+               ;; When one stored value cannot serve every type of the method's
+               ;; own variables, a dictionary built from a context computes it
+               ;; at each use instead.
+               (recomputed-p
+                 (and (plusp captured-predicate-count)
+                      (some (lambda (tvar)
+                              (and (find tvar local-tvars :test #'tc:ty=)
+                                   (not (find tvar restricted-tvars :test #'tc:ty=))))
+                            (tc:type-variables ordered-explicit-tvars))))
+               (generalizable-tvars (if recomputed-p local-tvars restricted-tvars))
 
                (output-qual-type (tc:qualify expr-preds expr-type))
                (quantified-tvars (if declared-explicit-p
@@ -8331,7 +8350,7 @@ instance dictionary, not to this method's quantified scheme."
                         (attach-explicit-binding-type
                          (finalize-branch-result-proofs binding-node binding (first *branch-predicate-scopes*) subs)
                          (tc:apply-substitution subs binding-qual-type))
-                        subs accessors pending)))))))))
+                        subs accessors pending recomputed-p)))))))))
 
 (defun infer-dynamic-binding-type (binding subs env)
   "Infer the initializer of dynamic BINDING against the existing scheme of its dynamic variable.
@@ -8385,9 +8404,7 @@ value-restriction and variance logic used for implicit bindings."
                  (parameters nil)
                  (weak-tvars
                    (intersection
-                    (weak-binding-type-variables (list synthetic-binding)
-                                                 (list expr-ty)
-                                                 (tc-env-env env))
+                    (weak-binding-type-variables (list synthetic-binding) (list expr-ty) env)
                     local-tvars
                     :test #'tc:ty=)))
 
@@ -8656,7 +8673,7 @@ as a recursive function rather than a recursive value."
                      :collect (multiple-value-bind (preds_ accessors_ node_ subs_ pending)
                                   (let ((*retain-unproved-branch-result-predicates*
                                           (and *retain-unproved-branch-result-predicates*
-                                               (not (binding-nonexpansive-p binding (tc-env-env env))))))
+                                               (not (binding-nonexpansive-p binding env)))))
                                     (infer-binding-type binding ty subs env :share-result-choices
                                                         (typep binding 'parser:node-let-binding)))
                                 (setf subs subs_)
@@ -8692,7 +8709,7 @@ as a recursive function rather than a recursive value."
                    (set-difference expr-tvars env-tvars :test #'tc:ty=))
                  (weak-tvars
                    (intersection
-                    (weak-binding-type-variables bindings expr-tys (tc-env-env env))
+                    (weak-binding-type-variables bindings expr-tys env)
                     local-tvars
                     :test #'tc:ty=)))
 

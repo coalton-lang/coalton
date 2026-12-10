@@ -4,6 +4,12 @@
   (define-instance (Needs :a => Needs (Wrapper :a))
     (define (tag _) "wrapper"))
   (define (call-outer) (outer (the Integer 1)))
+  (declare remember-int (Integer -> Optional Integer))
+  (define (remember-int x) (remember x))
+  (declare use-callback ((Integer -> Optional Integer) -> Boolean))
+  (define (use-callback f)
+    (let _ = (f 7))
+    (== (Some 7) (f 8)))
 
   (define-instance (Badge Integer)
     (define (badge _) "int"))
@@ -36,4 +42,7 @@
            (== "str" (client-unpack-witness w-str "ok" False))))))
 
 (cl:assert (cl:string= "wrapper" (coalton (call-outer))))
+(cl:assert (coalton (== None (remember-int 41))))
+(cl:assert (coalton (== (Some 41) (remember-int 42))))
+(cl:assert (coalton (noinline (use-callback remember))))
 (cl:assert (cl:eq cl:t (coalton (exercise-constrained-constructors))))

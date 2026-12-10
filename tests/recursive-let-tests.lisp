@@ -485,12 +485,12 @@
       (define (run count)
         (rec next ((i count) (x Nil))
           (if (== i 0) x (next (- i 1) loop-value))))")
-    ;; A contextual value method must not be moved into the recursive body.
-    ;; In the existing dictionary path it is not evaluated by these calls.
+    ;; A contextual value method is computed once, when it is first used. It
+    ;; is not moved into the recursive body.
+    (setf *codegen-events* nil)
     (dolist (count '(0 1 3))
-      (setf *codegen-events* nil)
-      (codegen-test-eval (format nil "(run ~D)" count))
-      (is (null *codegen-events*)))
+      (codegen-test-eval (format nil "(run ~D)" count)))
+    (is (equal '(9) *codegen-events*))
     ;; Keep its dictionary even after the enclosing declaration fixes :a.
     (is (equal '(3) (rec-test-local-function-arities "RUN")))))
 

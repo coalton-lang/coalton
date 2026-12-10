@@ -28,6 +28,7 @@
    #:make-keyword-forwarders             ; FUNCTION
    #:keyword-forwarding-properties       ; FUNCTION
    #:bind-hidden-function-arguments      ; FUNCTION
+   #:prepend-codegen-hidden-input-types  ; FUNCTION
    #:block-return-target-used-p          ; FUNCTION
    #:physical-callable-type              ; FUNCTION
    #:physical-callable-argument-types    ; FUNCTION
@@ -210,6 +211,27 @@ preserve a nested function-valued result."
       :value (apply-dicts (tc:node-application-keyword-arg-value arg) ctx env)))
    keyword-rands))
 
+(defun qualified-variable-head (expr type dicts env)
+  "Return the callee and the dictionary arguments it still needs."
+  (let* ((name (tc:node-variable-name expr))
+         (dict-types (mapcar #'node-type dicts))
+         (scheme (when (and dicts (tc:function-type-p type))
+                   (tc:lookup-value-type env name :no-error t)))
+         (declared (when scheme (tc:ty-scheme-type scheme))))
+    (cond
+      ;; A declared value such as (service :f) can instantiate to a closure.
+      ;; Its accessor takes only dictionaries and returns the closure to call.
+      ((and declared (tc:qualified-ty-predicates declared)
+            (not (tc:function-type-p (tc:qualified-ty-type declared))))
+       (values (make-node-application
+                :type type :properties nil
+                :rator (make-translated-variable (tc:make-function-type* dict-types type) name env)
+                :rands dicts)
+               nil))
+      (t
+       (values (make-translated-variable (prepend-codegen-hidden-input-types dict-types type) name env)
+               dicts)))))
+
 (defun make-qualified-variable-application (expr qual-ty result-type rands keyword-rands ctx env)
   (declare (type tc:node-variable expr)
            (type tc:qualified-ty qual-ty)
@@ -219,53 +241,33 @@ preserve a nested function-valued result."
            (type pred-context ctx)
            (type tc:environment env)
            (values node))
-  (let* ((dicts
-           (mapcar
-            (lambda (pred)
-              (resolve-dict pred ctx env))
-            (tc:qualified-ty-predicates qual-ty)))
-         (dict-types (mapcar #'node-type dicts)))
+  (multiple-value-bind (callee dicts)
+      (qualified-variable-head expr (tc:qualified-ty-type qual-ty)
+                               (mapcar (lambda (pred) (resolve-dict pred ctx env))
+                                       (tc:qualified-ty-predicates qual-ty))
+                               env)
     (make-node-application
      :type result-type
      :properties (keyword-forwarding-properties keyword-rands)
-     :rator (make-translated-variable
-             (physical-callable-type
-              (prepend-codegen-hidden-input-types
-               dict-types
-               (tc:qualified-ty-type qual-ty)))
-             (tc:node-variable-name expr)
-             env)
+     :rator callee
      :rands (append dicts rands)
      :keyword-rands keyword-rands)))
 
-(defun binding-codegen-abstraction-type (binding qual-ty preds env last-node)
+(defun binding-codegen-abstraction-type (qual-ty env)
   "Build the codegen function type for a translated toplevel binding.
 
 Codegen abstractions bind explicit predicate dictionaries before the
 source-level parameters, so their node type must include those extra
 inputs. The typechecker stores predicates separately on QUAL-TY, so we
 reconstruct the full codegen-visible function type here."
-  (declare (type tc:binding-type binding)
-           (type tc:qualified-ty qual-ty)
-           (type tc:ty-predicate-list preds)
+  (declare (type tc:qualified-ty qual-ty)
            (type tc:environment env)
-           (type tc:node last-node)
            (values tc:ty))
-  (declare (ignore last-node))
   (let ((dict-types
-          (loop :for pred :in preds
+          (loop :for pred :in (tc:qualified-ty-predicates qual-ty)
                 :collect (pred-type pred env)))
         (visible-type (tc:qualified-ty-type qual-ty)))
-    (physical-callable-type
-     (if (or (tc:binding-parameters binding)
-             (tc:binding-keyword-parameters binding)
-             (tc:binding-restricted-p binding))
-         (prepend-codegen-hidden-input-types
-          dict-types
-          visible-type)
-         (tc:merge-function-input-types
-          dict-types
-          visible-type)))))
+    (physical-callable-type (prepend-codegen-hidden-input-types dict-types visible-type))))
 
 (defun values-bind-vars (patterns)
   (declare (type tc:pattern-list patterns)
@@ -348,41 +350,25 @@ values."
            (values node &optional))
   (translate-body-elements-into body-nodes (zero-values-node) ctx env))
 
-(defun binding-eta-argument-types (binding qual-ty)
-  "Return extra positional argument types needed to eta-expand BINDING.
+(defun binding-eta-type (binding qual-ty)
+  "Return the visible function type when BINDING needs a forwarding call.
 
-Qualified value aliases like `(define lift-to lift)` must still compile to a
-runtime function that accepts the source-level positional inputs after any
-dictionary arguments. When the RHS is not already a lambda, translate-toplevel
-needs to synthesize those trailing parameters explicitly."
+The call takes the visible arguments after the dictionaries. Zero visible
+arguments still means invoking the computed nullary function, not returning it."
   (declare (type tc:binding-type binding)
            (type tc:qualified-ty qual-ty)
-           (values tc:ty-list &optional))
+           (values (or null tc:ty) &optional))
   (let ((type (tc:qualified-ty-type qual-ty)))
-    (if (and (tc:qualified-ty-predicates qual-ty)
-             (not (tc:binding-restricted-p binding))
-             (null (tc:binding-parameters binding))
-             (tc:function-type-p type)
-             (plusp (length (physical-callable-argument-types type))))
-        (physical-callable-argument-types type)
-        nil)))
+    (when (and (tc:qualified-ty-predicates qual-ty)
+               (not (tc:binding-restricted-p binding))
+               (null (tc:binding-parameters binding))
+               (null (tc:binding-keyword-parameters binding))
+               (tc:function-type-p type))
+      type)))
 
-(defun binding-eta-keyword-forwarders (binding qual-ty)
+(defun maybe-eta-expand-binding-body (binding eta-type translated-body eta-vars eta-arg-types eta-keyword-rands ctx env)
   (declare (type tc:binding-type binding)
-           (type tc:qualified-ty qual-ty)
-           (values keyword-param-list keyword-arg-list &optional))
-  (let ((type (tc:qualified-ty-type qual-ty)))
-    (if (and (tc:qualified-ty-predicates qual-ty)
-             (not (tc:binding-restricted-p binding))
-             (null (tc:binding-parameters binding))
-             (null (tc:binding-keyword-parameters binding))
-             (tc:function-type-p type))
-        (make-keyword-forwarders type)
-        (values nil nil))))
-
-(defun maybe-eta-expand-binding-body (binding qual-ty translated-body eta-vars eta-arg-types eta-keyword-rands ctx env)
-  (declare (type tc:binding-type binding)
-           (type tc:qualified-ty qual-ty)
+           (type (or null tc:ty) eta-type)
            (type node translated-body)
            (type list eta-vars)
            (type tc:ty-list eta-arg-types)
@@ -398,22 +384,19 @@ needs to synthesize those trailing parameters explicitly."
                            :type ty
                            :value var))))
     (cond
-      ((and (typep binding-value 'tc:node-variable)
-            (or eta-rands eta-keyword-rands))
+      ((null eta-type) translated-body)
+      ((typep binding-value 'tc:node-variable)
        (make-qualified-variable-application
         binding-value
         (tc:node-type binding-value)
-        (tc:function-return-type (tc:qualified-ty-type qual-ty))
+        (tc:function-return-type eta-type)
         eta-rands
         eta-keyword-rands
         ctx
         env))
-      ((and (null eta-rands)
-            (null eta-keyword-rands))
-       translated-body)
       (t
        (make-node-application
-        :type (tc:function-return-type (tc:qualified-ty-type qual-ty))
+        :type (tc:function-return-type eta-type)
         :properties (keyword-forwarding-properties eta-keyword-rands)
         :rator translated-body
         :rands eta-rands
@@ -615,81 +598,40 @@ before sibling GADT witnesses in the row have been tested."
          (vars (append (mapcar #'cdr ctx) (mapcar #'first pattern-params)))
          (incoming-ctx (append ctx extra-context))
          (full-ctx (pattern-predicate-context params inputs incoming-ctx env))
-         (eta-arg-types (binding-eta-argument-types binding qual-ty))
+         (eta-type (binding-eta-type binding qual-ty))
+         (eta-arg-types (when eta-type (physical-callable-argument-types eta-type)))
          (eta-vars (loop :repeat (length eta-arg-types)
                          :collect (gensym "ARG"))))
 
     (multiple-value-bind (eta-keyword-params eta-keyword-rands)
-        (binding-eta-keyword-forwarders binding qual-ty)
+        (when eta-type (make-keyword-forwarders eta-type))
+      (cond
+        ((and (null (tc:binding-parameters binding))
+              (tc:binding-restricted-p binding)
+              (typep last-node 'tc:node-abstraction))
+         (make-node-abstraction
+          :type (binding-codegen-abstraction-type qual-ty env)
+          :vars vars
+          :keyword-params (translate-keyword-params (tc:node-abstraction-keyword-params last-node))
+          :subexpr (wrap-with-pattern-params pattern-params
+                                             (translate-expression (tc:node-abstraction-body last-node) full-ctx env)
+                                             full-ctx incoming-ctx env)))
 
-      (labels ((wrap-qualified-nullary-result (node outer-vars outer-keyword-params)
-                 (if (and outer-vars
-                          (null outer-keyword-params)
-                          (null (tc:binding-parameters binding))
-                          (not (tc:binding-restricted-p binding))
-                          (tc:function-type-p (tc:qualified-ty-type qual-ty))
-                          (null (physical-callable-argument-types
-                                 (tc:qualified-ty-type qual-ty))))
-                     (make-node-abstraction
-                      :type (tc:qualified-ty-type qual-ty)
-                      :vars nil
-                      :keyword-params outer-keyword-params
-                      :subexpr node)
-                     node)))
+        ((or (tc:binding-parameters binding) preds (tc:binding-restricted-p binding))
+         (make-node-abstraction
+          :type (binding-codegen-abstraction-type qual-ty env)
+          :vars (append vars eta-vars)
+          :keyword-params (append (translate-keyword-params (tc:binding-keyword-parameters binding))
+                                  eta-keyword-params)
+          :subexpr (wrap-with-pattern-params
+                    pattern-params
+                    (maybe-eta-expand-binding-body binding eta-type
+                                                   (translate-expression (tc:binding-value binding) full-ctx env)
+                                                   eta-vars eta-arg-types eta-keyword-rands full-ctx env)
+                    full-ctx incoming-ctx env)))
 
-        (cond
-          ;; If the binding does not have parameters, and the
-          ;; body is a single lambda then generate a function
-          ;; to match the declared type and then translate the
-          ;; lambda.
-          ((and (null (tc:binding-parameters binding))
-                (tc:binding-restricted-p binding)
-                (typep last-node 'tc:node-abstraction))
-           (make-node-abstraction
-            :type (binding-codegen-abstraction-type binding qual-ty preds env last-node)
-            :vars vars
-            :keyword-params (translate-keyword-params
-                             (tc:node-abstraction-keyword-params last-node))
-            :subexpr (wrap-qualified-nullary-result
-                      (wrap-with-pattern-params
-                       pattern-params
-                       (translate-expression
-                        (tc:node-abstraction-body last-node)
-                        full-ctx
-                        env)
-                       full-ctx incoming-ctx env)
-                      vars
-                      (translate-keyword-params
-                       (tc:node-abstraction-keyword-params last-node)))))
-
-          ;; Function-syntax bindings and constrained bindings need an outer lambda.
-          ((or (tc:binding-parameters binding) preds (tc:binding-restricted-p binding))
-           (make-node-abstraction
-            :type (binding-codegen-abstraction-type binding qual-ty preds env last-node)
-            :vars (append vars eta-vars)
-            :keyword-params (append (translate-keyword-params
-                                     (tc:binding-keyword-parameters binding))
-                                    eta-keyword-params)
-            :subexpr (wrap-qualified-nullary-result
-                      (wrap-with-pattern-params
-                       pattern-params
-                       (maybe-eta-expand-binding-body
-                        binding
-                        qual-ty
-                        (translate-expression (tc:binding-value binding) full-ctx env)
-                        eta-vars
-                        eta-arg-types
-                        eta-keyword-rands
-                        full-ctx
-                        env)
-                       full-ctx incoming-ctx env)
-                      (append vars eta-vars)
-                      (append (translate-keyword-params
-                               (tc:binding-keyword-parameters binding))
-                              eta-keyword-params))))
-
-          (t
-           (translate-expression (tc:binding-value binding) full-ctx env)))))))
+        (t
+         (translate-expression (tc:binding-value binding) full-ctx env))))))
 
 (defun translate-variable-application (expr result-type rands keyword-rands ctx env)
   "Translate the immediate application of variable EXPR to RANDS.
@@ -1874,58 +1816,28 @@ dictionaries applied."
     (return-from apply-dicts
       (translate-expression expr ctx env)))
   (let* ((qual-ty (tc:node-type expr))
-
-         (dicts (mapcar
-                 (lambda (pred)
-                   (resolve-dict pred ctx env))
-                 (tc:qualified-ty-predicates qual-ty)))
-
-         (dict-types (mapcar #'node-type dicts))
-
-         (var-type (prepend-codegen-hidden-input-types
-                    dict-types
-                    (physical-callable-type (tc:qualified-ty-type qual-ty))))
-
-         (inner-node
-           (typecase expr
-             (tc:node-variable
-              (make-translated-variable
-               var-type
-               (tc:node-variable-name expr)
-               env))
-             (t
-              (translate-expression expr ctx env)))))
-    (cond
-      ((null dicts)
-       (if (and (typep expr 'tc:node-variable)
-                (not (util:dynamic-variable-name-p (tc:node-variable-name expr)))
-                (not (tc:function-type-p (tc:qualified-ty-type qual-ty))))
-           (alexandria:if-let ((entry (tc:lookup-function env (tc:node-variable-name expr) :no-error t)))
-             (if (zerop (tc:function-env-entry-arity entry))
-                 (make-node-application
-                  :type (tc:qualified-ty-type qual-ty)
-                  :properties '()
-                  :rator (make-translated-variable
-                          (tc:make-function-type* nil (tc:qualified-ty-type qual-ty))
-                          (tc:node-variable-name expr)
-                          env)
-                  :rands nil
-                  :keyword-rands nil)
-                 inner-node)
-             inner-node)
-           inner-node))
-      ((tc:function-type-p (tc:qualified-ty-type qual-ty))
-       (bind-hidden-function-arguments
-        inner-node
-        (physical-callable-type (tc:qualified-ty-type qual-ty))
-        dicts))
-	      (t
-	       (make-node-application
-	        :type (tc:qualified-ty-type qual-ty)
-	        :properties '()
-        :rator inner-node
-        :rands dicts
-        :keyword-rands nil)))))
+         (type (tc:qualified-ty-type qual-ty))
+         (dicts (mapcar (lambda (pred) (resolve-dict pred ctx env)) (tc:qualified-ty-predicates qual-ty))))
+    (multiple-value-bind (inner-node dicts)
+        (typecase expr
+          (tc:node-variable (qualified-variable-head expr type dicts env))
+          (t (values (translate-expression expr ctx env) dicts)))
+      (cond
+        ((null dicts)
+         (let ((entry (when (and (typep expr 'tc:node-variable)
+                                 (not (util:dynamic-variable-name-p (tc:node-variable-name expr)))
+                                 (not (tc:function-type-p type)))
+                        (tc:lookup-function env (tc:node-variable-name expr) :no-error t))))
+           (if (and entry (zerop (tc:function-env-entry-arity entry)))
+               (make-node-application
+                :type type :properties nil
+                :rator (make-translated-variable (tc:make-function-type* nil type) (tc:node-variable-name expr) env)
+                :rands nil)
+               inner-node)))
+        ((tc:function-type-p type)
+         (bind-hidden-function-arguments inner-node (physical-callable-type type) dicts))
+        (t
+         (make-node-application :type type :properties nil :rator inner-node :rands dicts))))))
 
 (defun wrap-with-pattern-params (params inner ctx incoming-ctx env)
   (let* ((items (remove-if (lambda (p) (typep p '(or tc:pattern-var tc:pattern-wildcard)))

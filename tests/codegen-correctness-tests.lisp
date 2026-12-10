@@ -887,6 +887,252 @@
     (codegen-test-eval "(coalton/cell:write! (get-counter) 42)")
     (is (= 42 (codegen-test-eval "(coalton/cell:read (get-counter))")))))
 
+(deftest contextual-class-constants-retain-the-stored-value ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-class (Seed :a) (seed :a))
+      (define-instance (Seed Boolean) (define seed False))
+      (define-class (HasCell :a)
+        (shared (coalton/cell:Cell :a))
+        (fresh-cell (Void -> coalton/cell:Cell :a)))
+      (define-instance (Seed :a => HasCell :a)
+        (define shared (coalton/cell:new seed))
+        (define (fresh-cell) (coalton/cell:new seed)))
+      (define-class (HasCell :a => Child :a))
+      (define-instance (Child Boolean))")
+    (codegen-test-compile
+     "(declare direct-cell (Void -> coalton/cell:Cell Boolean))
+      (define (direct-cell) shared)
+      (inline)
+      (declare child-cell (Child :a => :a -> coalton/cell:Cell :a))
+      (define (child-cell _) shared)
+      (declare inlined-cell (Void -> coalton/cell:Cell Boolean))
+      (define (inlined-cell) (child-cell True))
+      (declare stored-cell (Void -> coalton/cell:Cell Boolean))
+      (define (stored-cell) (noinline (child-cell True)))")
+    (codegen-test-eval "(coalton/cell:write! (direct-cell) True)")
+    (is (eq coalton:True (codegen-test-eval "(coalton/cell:read (direct-cell))")))
+    ;; Both paths start at the same Child dictionary, built in the first unit.
+    (is (eq (codegen-test-eval "(stored-cell)") (codegen-test-eval "(inlined-cell)")))
+    ;; An explicitly nullary method, unlike a constant, runs on every call.
+    (is (not (eq (codegen-test-eval "(the (coalton/cell:Cell Boolean) (fresh-cell))")
+                 (codegen-test-eval "(the (coalton/cell:Cell Boolean) (fresh-cell))"))))))
+
+(deftest contextual-function-fields-initialize-once ()
+  (dolist (inline-methods '(nil t))
+    (let ((coalton-impl/codegen/inliner::*inline-methods-p* inline-methods))
+      (with-codegen-test-environment
+        (codegen-test-compile
+         "(define-class (Seed :a) (seed :a))
+          (define-instance (Seed Boolean) (define seed False))
+          (define-instance (Seed String) (define seed \"s\"))
+          (define-class (Latch :a)
+            (exchange (:a -> :a))
+            (take-seed (Void -> Optional :a))
+            (pair-seeds (Seed :b => Void -> Tuple :a :b)))
+          (define-instance (Seed :a => Latch :a)
+            (inline)
+            (define exchange
+              (let ((state (coalton/cell:new seed)))
+                (fn (x) (coalton/cell:swap! state x))))
+            (define take-seed
+              (let ((state (coalton/cell:new (Some seed))))
+                (fn () (coalton/cell:swap! state None))))
+            (define pair-seeds (let ((pair (Tuple seed seed))) (fn () pair))))
+          (define-class (Latch :a => Child :a))
+          (define-instance (Child Boolean))")
+        (codegen-test-compile
+         "(declare direct (Boolean -> Boolean))
+          (define (direct x) (exchange x))
+          (declare stored (Child :a => :a -> (:a -> :a)))
+          (define (stored _) exchange)
+          (declare take-once (Void -> Optional Boolean))
+          (define (take-once) (take-seed))")
+        (is (eq coalton:False (codegen-test-eval "(direct True)")))
+        (is (eq coalton:True (codegen-test-eval "(direct True)")))
+        (let ((callback (codegen-test-eval "(noinline (stored False))")))
+          (coalton:call-coalton-function callback coalton:False)
+          (is (eq coalton:False (coalton:call-coalton-function callback coalton:True)))
+          (is (eq coalton:True (coalton:call-coalton-function callback coalton:True))))
+        (is (eq coalton:True (codegen-test-eval "(== (Some False) (take-once))")))
+        (is (eq coalton:True (codegen-test-eval "(== None (take-once))")))
+        (is (eq coalton:True (codegen-test-eval "(== (Tuple False \"s\") (pair-seeds))")))))))
+
+(deftest contextual-method-values-are-computed-on-first-use ()
+  (with-codegen-test-environment
+    (codegen-test-event-recorder)
+    (codegen-test-compile
+     "(define-class (Pretty :a) (pretty (:a -> String)) (pretty-line (:a -> String)))
+      (define-instance (Pretty Integer) (define (pretty _) \"n\") (define (pretty-line _) \"n\"))
+      (define-instance (Pretty :a => Pretty (List :a))
+        (define (pretty _) \"list\")
+        (define pretty-line pretty))
+
+      (define-class (Dflt :a) (dflt :a) (dflt-alias :a) (dflt-helper :a))
+      (define-instance (Dflt Integer) (define dflt 0) (define dflt-alias 0) (define dflt-helper 0))
+      (declare get-dflt (Dflt :a => Unit -> :a))
+      (define (get-dflt _) dflt)
+      (declare dict-only (Dflt :a => :a -> Unit))
+      (define (dict-only _) Unit)
+      (define-instance (Dflt :a => Dflt (List :a))
+        (define dflt (progn (observe 1) Nil))
+        (define dflt-alias dflt)
+        (define dflt-helper (noinline (get-dflt Unit))))
+
+      (define-class (Seed :a) (seed :a))
+      (define-instance (Seed Boolean) (define seed False))
+      (define-class (Shared :a) (shared (coalton/cell:Cell :a)) (shared-alias (coalton/cell:Cell :a)))
+      (define-instance (Seed :a => Shared :a)
+        (define shared (coalton/cell:new seed))
+        (define shared-alias shared))
+      (declare write-read (Shared :a => :a -> :a))
+      (define (write-read x)
+        (coalton/cell:write! shared x)
+        (coalton/cell:read shared-alias))
+
+      (define-class (Fun :f) (fmap* ((:a -> :b) * :f :a -> :f :b)))
+      (define-class (Fun :m => Mon :m) (unit* (:a -> :m :a)) (bind* (:m :a * (:a -> :m :b) -> :m :b)))
+      (define-instance (Fun Optional) (define (fmap* f x) (map f x)))
+      (define-instance (Mon Optional) (define (unit* x) (Some x)) (define (bind* x f) (>>= x f)))
+      (declare lift-m (Mon :m => (:a -> :b) * :m :a -> :m :b))
+      (define (lift-m f x) (bind* x (fn (a) (unit* (f a)))))
+      (define-type (Wrap :m :a) (Wrap (:m :a)))
+      (define-instance (Mon :m => Fun (Wrap :m)) (define fmap* lift-m))
+      (define-instance (Mon :m => Mon (Wrap :m))
+        (define (unit* x) (Wrap (unit* x)))
+        (define (bind* w f) (match w ((Wrap x) (Wrap (bind* x (fn (a) (match (f a) ((Wrap y) y)))))))))
+      (declare unwrap-wrap (Wrap :m :a -> :m :a))
+      (define (unwrap-wrap w) (match w ((Wrap x) x)))
+
+      (define-class (Circular :a) (left :a) (right :a))
+      (define-instance (Circular Integer) (define left 0) (define right 0))
+      (define-instance (Circular :a => Circular (List :a))
+        (define left right)
+        (define right left))")
+    ;; Building a dictionary does not run its initializers, so they can use
+    ;; the instance being defined, including through a superclass.
+    (is (equal "list" (codegen-test-eval "(pretty-line (the (List Integer) Nil))")))
+    (codegen-test-eval "(noinline (dict-only (the (List Integer) Nil)))")
+    (is (null *codegen-events*))
+    (is (null (codegen-test-eval "(the (List Integer) dflt-alias)")))
+    (is (equal '(1) *codegen-events*))
+    (is (null (codegen-test-eval "(the (List Integer) dflt-helper)")))
+    (is (= 42 (codegen-test-eval "(unwrap-wrap (fmap* (fn (x) (+ x 1)) (Wrap (Some 41))))")))
+    ;; An alias reads the value stored in the same dictionary.
+    (is (eq coalton:True (codegen-test-eval "(write-read True)")))
+    (handler-case (progn (codegen-test-eval "(the (List Integer) left)")
+                         (is nil "A circular method value was computed"))
+      (error (err)
+        (is (search "depends on itself" (princ-to-string err)))))))
+
+(deftest contextual-method-values-are-computed-at-each-type ()
+  ;; One stored value would serve every type that callers choose for the
+  ;; method's own variables, so the value is computed at each use.
+  (with-codegen-test-environment
+    (codegen-test-event-recorder)
+    (codegen-test-compile
+     "(define-class (Seed :a) (seed :a))
+      (define-instance (Seed Boolean) (define seed False))
+      (define-class (Slot :a) (slot (Tuple :a (coalton/cell:Cell (Optional :b)))))
+      (define-instance (Seed :a => Slot :a)
+        (define slot (Tuple seed (coalton/cell:new None))))
+      (declare probe (Void -> Optional String))
+      (define (probe)
+        (let (Tuple _ ints) = (the (Tuple Boolean (coalton/cell:Cell (Optional Integer))) slot))
+        (coalton/cell:write! ints (Some 5))
+        (let (Tuple _ strings) = (the (Tuple Boolean (coalton/cell:Cell (Optional String))) slot))
+        (coalton/cell:read strings))
+
+      (define-class (Monad :m => Fails :m) (fail-with (String -> :m :a)))
+      (define-instance (Fails Optional) (define (fail-with _) None))
+      (define-instance (Fails :m => Fails (coalton/monad/statet:StateT :s :m))
+        (define fail-with (progn (observe 1) (compose lift fail-with))))
+      (declare attempt (Integer -> Optional (Tuple Integer String)))
+      (define (attempt n)
+        (coalton/monad/statet:run-stateT (fail-with \"no\") n))")
+    (is (eq coalton:True (codegen-test-eval "(== None (probe))")))
+    (is (eq coalton:True (codegen-test-eval "(== None (attempt 1))")))
+    (is (eq coalton:True (codegen-test-eval "(== None (attempt 2))")))
+    (is (equal '(1 1) *codegen-events*))))
+
+(deftest value-methods-can-be-functions-in-an-instance ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-class (Pick :f) (pick :f))
+      (define-instance (Eq :a => Pick (:a -> Boolean)) (define (pick x) (== x x)))
+      (declare use-pick (Integer -> Boolean))
+      (define (use-pick n) (pick n))
+      (declare use-pick-noinline (Integer -> Boolean))
+      (define (use-pick-noinline n) (noinline (pick n)))
+      (declare map-pick (List Integer -> List Boolean))
+      (define (map-pick xs) (map pick xs))
+
+      (define-class (Pick0 :f) (pick0 :f))
+      (define-instance (Eq :a => Pick0 (Void -> List :a)) (define (pick0) Nil))
+      (declare use-pick0 (Void -> List Integer))
+      (define (use-pick0) ((the (Void -> List Integer) pick0)))
+
+      (define-class (Anything :x))
+      (define-instance (Anything :x))
+      (define-class (Constrained :f) (constrained (Anything :f => :f)))
+      (define-instance (Eq :a => Constrained (:a -> Boolean)) (define (constrained x) (== x x)))
+      (declare use-constrained (Integer -> Boolean))
+      (define (use-constrained n) (constrained n))
+      (define-class (Global :f) (global (Anything :f => :f)))
+      (define-instance (Global (String -> Boolean)) (define (global _) False))
+      (declare use-global (String -> Boolean))
+      (define (use-global s) (global s))")
+    (is (eq coalton:True (codegen-test-eval "(use-pick 5)")))
+    (is (eq coalton:True (codegen-test-eval "(use-pick-noinline 5)")))
+    (is (equal (list coalton:True coalton:True) (codegen-test-eval "(map-pick (Cons 1 (Cons 2 Nil)))")))
+    (is (null (codegen-test-eval "(use-pick0)")))
+    (is (eq coalton:True (codegen-test-eval "(use-constrained 5)")))
+    (is (eq coalton:False (codegen-test-eval "(use-global \"s\")")))))
+
+(deftest redefined-contextual-methods-reach-old-callers ()
+  ;; Release mode assumes no redefinition.
+  (unless (coalton-impl/settings:coalton-release-p)
+    (with-codegen-test-environment
+      (codegen-test-compile
+       "(define-class (Greet :a) (greet (:a -> String)))
+        (define-instance (Eq :a => Greet (List :a)) (define (greet _) \"old\"))
+        (define (hello) (greet (the (List Integer) Nil)))")
+      (is (equal "old" (codegen-test-eval "(hello)")))
+      (codegen-test-compile
+       "(define-instance (Eq :a => Greet (List :a)) (define greet (const \"new\")))")
+      (is (equal "new" (codegen-test-eval "(hello)"))))))
+
+(deftest lazy-fields-are-computed-once ()
+  (let* ((calls 0)
+         (field (coalton-impl/runtime/lazy-field:make-lazy-field
+                 (lambda (dict)
+                   (incf calls)
+                   (when (= calls 1)
+                     (error "First attempt fails"))
+                   (list dict)))))
+    ;; A computation that exits without a value is tried again.
+    (signals error (coalton-impl/runtime/lazy-field:field-value field 'dict))
+    (let ((value (coalton-impl/runtime/lazy-field:field-value field 'dict)))
+      (is (equal '(dict) value))
+      (is (eq value (coalton-impl/runtime/lazy-field:field-value field 'dict)))
+      (is (= 2 calls))))
+  #+sb-thread
+  (let* ((calls 0)
+         (lock (sb-thread:make-mutex))
+         (field (coalton-impl/runtime/lazy-field:make-lazy-field
+                 (lambda (dict)
+                   (declare (ignore dict))
+                   (sb-thread:with-mutex (lock) (incf calls))
+                   (sleep 0.05)
+                   (list 'value))))
+         (threads (loop :repeat 4
+                        :collect (sb-thread:make-thread
+                                  (lambda () (coalton-impl/runtime/lazy-field:field-value field nil)))))
+         (values (mapcar #'sb-thread:join-thread threads)))
+    ;; Concurrent first uses wait for one computation.
+    (is (= 1 calls))
+    (is (every (lambda (value) (eq value (first values))) values))))
+
 (deftest codegen-dictionary-hoisting-preserves-keywords ()
   (with-codegen-test-environment
     (codegen-test-compile

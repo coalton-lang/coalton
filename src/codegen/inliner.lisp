@@ -452,6 +452,21 @@ and user-supplied inline declarations to determine if it is appropriate."
                :value method-name)
        :rands inner-rands :keyword-rands (ast:node-keyword-rands node)))))
 
+(defun value-method-projection-p (method node env)
+  "Whether NODE reads METHOD, which its class declares as a value, at a
+function type.
+
+An instance method written as a function takes the instance context and the
+function's own arguments, so supplying only the context would call it."
+  (declare (type symbol method)
+           (type ast:node node)
+           (type tc:environment env)
+           (values boolean &optional))
+  (let ((scheme (tc:lookup-value-type env method :no-error t)))
+    (and scheme
+         (tc:function-type-p (ast:node-type node))
+         (not (tc:function-type-p (tc:qualified-ty-type (tc:ty-scheme-type scheme)))))))
+
 (defun inline-method (node env)
   (declare (type ast:node-application node)
            (type tc:environment env)
@@ -488,6 +503,9 @@ and user-supplied inline declarations to determine if it is appropriate."
                 (ast:node-properties node)
                 env
                 nil))
+
+              ((value-method-projection-p (ast:node-variable-value rator) node env)
+               node)
 
               (t
                (print-inline-success! ";; Inlining method to application ~a" method-name)
@@ -537,6 +555,9 @@ and user-supplied inline declarations to determine if it is appropriate."
                 (ast:node-properties node)
                 env
                 t))
+
+              ((value-method-projection-p (ast:node-direct-application-rator node) node env)
+               node)
 
               (t
                (print-inline-success! ";; Inlining direct method to application ~a" method-name)

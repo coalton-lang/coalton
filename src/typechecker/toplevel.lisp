@@ -39,6 +39,7 @@
    #:toplevel-define-instance-given-expansions ; ACCESSOR
    #:toplevel-define-instance-pred      ; ACCESSOR
    #:toplevel-define-instance-methods   ; ACCESSOR
+   #:toplevel-define-instance-recomputed-methods ; ACCESSOR
    #:toplevel-define-instance-head-location ; ACCESSOR
    #:toplevel-define-instance-list      ; TYPE
    ))
@@ -107,6 +108,8 @@
   (given-expansions nil                         :type list                 :read-only t)
   (pred          (util:required 'pred)          :type tc:ty-predicate      :read-only t)
   (methods       (util:required 'methods)       :type hash-table           :read-only t)
+  ;; Names of methods whose values the dictionary computes at each use.
+  (recomputed-methods nil                       :type list                 :read-only t)
   (head-location (util:required 'head-location) :type source:location      :read-only t))
 
 (util:define-list-type toplevel-define-instance-list toplevel-define-instance-p :compile-toplevel t)

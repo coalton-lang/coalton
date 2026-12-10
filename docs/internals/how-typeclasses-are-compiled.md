@@ -27,11 +27,11 @@ Each class defines a struct with fields for methods and superclasses. For instan
   FROMINT)
 ```
 
-Classes also define stub functions for dispatching methods on a dictionary. Each stub function selects the correct field from a dict and forwards the remaining arguments. See the definition of the `+` stub function below:
+Classes also define stub functions for dispatching methods on a dictionary. Each stub function selects the correct field from a dict and forwards the remaining arguments. A field may hold a lazy field (see below), so the stub reads it with `field-value`. See the definition of the `+` stub function below:
 
 ```lisp
 (defun + (dict a b)
-  (funcall (CLASS/NUM-+ dict) a b))
+  (funcall (field-value (CLASS/NUM-+ dict) dict) a b))
 ```
 
 ## Instances
@@ -68,6 +68,25 @@ These functions are used for static method calls. The `==` method on
   ...)
 ```
 
+In an instance with a context, a method defined by an expression rather than as
+a function, such as `(define next (make-counter seed))`, is stored as a lazy
+field. The first time the method is used, the field calls a separate function,
+`|INITIALIZER/INSTANCE/...-NEXT|`, with the dictionary and its context, and
+keeps the result. Within that function the dictionary is the instance's own
+evidence, so other methods of the instance are read from the same dictionary.
+Keeping the initializer out of the constructor stops optimizations from moving
+its work into dictionary construction, which would not terminate when the
+initializer needs a dictionary whose superclass is the one being built. The
+method's own function then builds a dictionary and calls the method through it,
+so code compiled against an earlier function definition observes a
+redefinition.
+
+If the value restriction would keep the value from being polymorphic in one of
+the method's own type variables, one stored value cannot serve every type that
+callers choose. The type checker records such a method in the instance's
+`recomputed-methods`, and its lazy field calls the initializer at each use
+without keeping the result.
+
 ## Static method inlining
 
 Coalton maintains a mapping of `(method, instance) -> static method`. These mappings are used to rewrite method calls on instances known at compile time.
@@ -76,3 +95,8 @@ Coalton maintains a mapping of `(method, instance) -> static method`. These mapp
 * `(== (|INSTANCE/EQ OPTIONAL :A| G106) (Some a) (Some b))` becomes `(|INSTANCE/EQ OPTIONAL :A-==| G106 (Some a) (Some b))`
 
 Note that in the second example, the context variable `G106` become a parameter to `|INSTANCE/EQ OPTIONAL :A-==|`.
+
+For an instance with a context, only methods defined as functions have such
+mappings. A method whose class declares a value, such as `(pick :f)`, is not
+rewritten where it is read at a function type: the method's function would need
+that function's arguments as well as the context.

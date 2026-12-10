@@ -13,10 +13,14 @@
   (:import-from
    #:coalton-impl/codegen/translate-expression
    #:bind-hidden-function-arguments
+   #:make-keyword-forwarders
+   #:keyword-forwarding-properties
+   #:prepend-codegen-hidden-input-types
    #:translate-toplevel
    #:physical-callable-type)
   (:local-nicknames
    (#:util #:coalton-impl/util)
+   (#:lazy-field #:coalton-impl/runtime/lazy-field)
    (#:tc #:coalton-impl/typechecker))
   (:export
    #:translate-instance                   ; FUNCTION
@@ -24,26 +28,166 @@
 
 (in-package #:coalton-impl/codegen/translate-instance)
 
-(defun translate-qualified-method-value (qual-sym qual-type visible-type dict-nodes)
-  (declare (type symbol qual-sym)
-           (type tc:ty qual-type visible-type)
-           (type list dict-nodes)
-           (values node &optional))
-  (let ((rator (make-node-global-variable
-                :type qual-type
-                :value qual-sym)))
-    (if (tc:function-type-p visible-type)
-        (bind-hidden-function-arguments
-         rator
-         (physical-callable-type visible-type)
-         dict-nodes)
-        (make-node-application
-         :type visible-type
-         :properties '()
-         :rator rator
-         :rands dict-nodes
-         :keyword-rands nil))))
+(defun declared-value-method-p (method)
+  "Whether the class declares METHOD with a type that is not a function.
 
+Its field takes only the method's own dictionaries and returns the value, even
+when that value is a function in a particular instance."
+  (declare (type tc:ty-class-method method)
+           (values boolean &optional))
+  (not (tc:function-type-p
+        (tc:qualified-ty-type (tc:fresh-inst (tc:ty-class-method-type method))))))
+
+(defun constant-node-p (node env)
+  "Whether evaluating NODE only reads global values and constructs data."
+  (declare (type node node)
+           (type tc:environment env)
+           (values boolean &optional))
+  (flet ((constructor-p (name)
+           (not (null (tc:lookup-constructor env name :no-error t))))
+         (constant-p (rand)
+           (constant-node-p rand env)))
+    (typecase node
+      ((or node-literal node-global-variable)
+       t)
+      (node-application
+       (let ((rator (node-application-rator node)))
+         (and (node-global-variable-p rator)
+              (constructor-p (node-variable-value rator))
+              (null (node-application-keyword-rands node))
+              (every #'constant-p (node-application-rands node)))))
+      (node-direct-application
+       (and (constructor-p (node-direct-application-rator node))
+            (null (node-direct-application-keyword-rands node))
+            (every #'constant-p (node-direct-application-rands node))))
+      (t
+       nil))))
+
+(defun adapt-field-to-declaration (field method method-type env)
+  "Return FIELD, a function of METHOD-TYPE's dictionaries and arguments, in the
+form that the class method reads.
+
+A method declared as a value takes its own dictionaries and returns its value,
+which in this instance is a function of the remaining arguments."
+  (declare (type node field)
+           (type tc:ty-class-method method)
+           (type tc:qualified-ty method-type)
+           (type tc:environment env)
+           (values node &optional))
+  (let ((dict-types (loop :for pred :in (tc:qualified-ty-predicates method-type)
+                          :collect (pred-type pred env)))
+        (type (tc:qualified-ty-type method-type)))
+    (if (and dict-types
+             (tc:function-type-p type)
+             (declared-value-method-p method))
+        (let ((vars (loop :for nil :in dict-types :collect (gensym "DICT-"))))
+          (make-node-abstraction
+           :type (tc:make-function-type* dict-types type)
+           :vars vars
+           :subexpr (bind-hidden-function-arguments
+                     field
+                     type
+                     (loop :for var :in vars
+                           :for ty :in dict-types
+                           :collect (make-node-local-variable :type ty :value var)))))
+        field)))
+
+(defun lazy-field-node (initializer context-vars cache)
+  "Return a node for a field computed when used by calling INITIALIZER on the
+dictionary and CONTEXT-VARS. Unless CACHE is false, its first value is reused.
+
+INITIALIZER is a separate function, so optimizing the dictionary constructor
+cannot move the work back into the constructor."
+  (declare (type symbol initializer)
+           (type list context-vars)
+           (type boolean cache)
+           (values node &optional))
+  (let ((function (gensym "INITIALIZER-"))
+        (self (gensym "SELF-"))
+        (context (loop :for nil :in context-vars :collect (gensym "CONTEXT-"))))
+    ;; Until a class method reads it, the field holds a lazy field rather
+    ;; than a value of the method's type.
+    (make-node-lisp
+     :type (tc:make-variable)
+     :options '(:clonable t :flushable t)
+     :vars (cons (cons function initializer) (mapcar #'cons context context-vars))
+     :form `((lazy-field:make-lazy-field
+              (lambda (,self)
+                (funcall ,function ,self ,@context))
+              ,@(unless cache '(:cache nil)))))))
+
+(defun method-forwarder (method method-type instance-name dict-type ctx-ty env)
+  "Return a function of the context dictionaries, METHOD-TYPE's dictionaries,
+and its arguments that applies METHOD through a dictionary built for that
+context.
+
+A caller compiled while METHOD was written as a function calls the method's
+function directly, so it observes a redefinition through this function."
+  (declare (type tc:ty-class-method method)
+           (type tc:qualified-ty method-type)
+           (type symbol instance-name)
+           (type tc:ty dict-type)
+           (type tc:ty-list ctx-ty)
+           (type tc:environment env)
+           (values node &optional))
+  (let* ((method-dict-types (loop :for pred :in (tc:qualified-ty-predicates method-type)
+                                  :collect (pred-type pred env)))
+         (type (tc:qualified-ty-type method-type))
+         (arg-types (when (tc:function-type-p type) (tc:function-type-arguments type)))
+         (ctx-vars (loop :for nil :in ctx-ty :collect (gensym "CONTEXT-")))
+         (dict-vars (loop :for nil :in method-dict-types :collect (gensym "DICT-")))
+         (arg-vars (loop :for nil :in arg-types :collect (gensym "ARG-"))))
+    (flet ((nodes (vars types)
+             (loop :for var :in vars
+                   :for ty :in types
+                   :collect (make-node-local-variable :type ty :value var)))
+           (method-var (type)
+             (make-node-global-variable :type type :value (tc:ty-class-method-name method))))
+      (multiple-value-bind (keyword-params keyword-rands)
+          (if (typep type 'tc:function-ty)
+              (make-keyword-forwarders type)
+              (values nil nil))
+        (let* ((dicts (cons (make-node-application
+                             :type dict-type
+                             :properties '()
+                             :rator (make-node-global-variable
+                                     :type (tc:make-function-type* ctx-ty dict-type)
+                                     :value instance-name)
+                             :rands (nodes ctx-vars ctx-ty))
+                            (nodes dict-vars method-dict-types)))
+               (dict-types (cons dict-type method-dict-types))
+               (body
+                 (cond
+                   ((not (tc:function-type-p type))
+                    (make-node-application
+                     :type type
+                     :properties '()
+                     :rator (method-var (tc:make-function-type* dict-types type))
+                     :rands dicts))
+                   ;; A method declared as a value returns the function to apply.
+                   ((declared-value-method-p method)
+                    (make-node-application
+                     :type (tc:function-return-type type)
+                     :properties (keyword-forwarding-properties keyword-rands)
+                     :rator (make-node-application
+                             :type type
+                             :properties '()
+                             :rator (method-var (tc:make-function-type* dict-types type))
+                             :rands dicts)
+                     :rands (nodes arg-vars arg-types)
+                     :keyword-rands keyword-rands))
+                   (t
+                    (make-node-application
+                     :type (tc:function-return-type type)
+                     :properties (keyword-forwarding-properties keyword-rands)
+                     :rator (method-var (prepend-codegen-hidden-input-types dict-types type))
+                     :rands (append dicts (nodes arg-vars arg-types))
+                     :keyword-rands keyword-rands)))))
+          (make-node-abstraction
+           :type (prepend-codegen-hidden-input-types (append ctx-ty method-dict-types) type)
+           :vars (append ctx-vars dict-vars arg-vars)
+           :keyword-params keyword-params
+           :subexpr body))))))
 (defun split-method-context (qual-ty context)
   (declare (type tc:qualified-ty qual-ty)
            (type pred-context context)
@@ -73,6 +217,7 @@
   (let* ((pred (tc:toplevel-define-instance-pred instance))
 
          (instance-entry (tc:lookup-class-instance-by-head env pred))
+         (instance-name (tc:ty-class-instance-codegen-sym instance-entry))
 
          (method-codegen-syms
            (tc:ty-class-instance-method-codegen-syms instance-entry))
@@ -100,25 +245,61 @@
          (tc:*given-superclass-expansions* (tc:toplevel-define-instance-given-expansions instance))
          (superclass-preds (tc:toplevel-define-instance-superclasses instance))
 
-         ;; These will be methods with the dict arguments
-         (method-definitions
-           (loop :for method :in (tc:ty-class-unqualified-methods class)
-                 :for method-name := (tc:ty-class-method-name method)
-                 :for binding := (gethash method-name (tc:toplevel-define-instance-methods instance))
-                 :for codegen-sym :in method-codegen-syms
-                 :collect (cons codegen-sym (translate-toplevel binding env method-name))))
+         (dict-type (pred-type pred env))
 
-         ;; These will be methods without the dict arguments
-         (unqualified-method-definitions
+         (recomputed-methods (tc:toplevel-define-instance-recomputed-methods instance))
+
+         (method-definitions nil)
+         (method-arg-nodes
            (loop :for method :in (tc:ty-class-unqualified-methods class)
                  :for method-name := (tc:ty-class-method-name method)
                  :for binding := (gethash method-name (tc:toplevel-define-instance-methods instance))
-                 :collect (multiple-value-bind (method-type method-context)
-                              (split-method-context (tc:binding-type binding) ctx)
+                 :for sym :in method-codegen-syms
+                 :collect
+                 (multiple-value-bind (method-type method-context)
+                     (split-method-context (tc:binding-type binding) ctx)
+                   (flet ((translate-field (context)
                             (translate-toplevel (tc:attach-explicit-binding-type binding method-type)
-                                                env method-name :extra-context method-context))))
+                                                env method-name :extra-context context))
+                          (adapt (field)
+                            (adapt-field-to-declaration field method method-type env)))
+                     (cond
+                       ((null ctx)
+                        (let ((field (translate-field method-context)))
+                          (push (cons sym field) method-definitions)
+                          (adapt (make-node-global-variable :type (node-type field) :value sym))))
 
-         (method-ty (mapcar #'node-type unqualified-method-definitions))
+                       ((tc:lookup-method-inline env method-name instance-name :no-error t)
+                        (let ((code (translate-toplevel binding env method-name))
+                              (field-type (node-type (translate-field method-context))))
+                          (push (cons sym code) method-definitions)
+                          (adapt (bind-hidden-function-arguments
+                                  (make-node-global-variable :type (node-type code) :value sym)
+                                  (physical-callable-type field-type)
+                                  ctx-nodes))))
+
+                       (t
+                        (push (cons sym (method-forwarder method method-type instance-name dict-type ctx-ty env))
+                              method-definitions)
+                        ;; The initializer reads this instance's methods from the
+                        ;; dictionary it initializes.
+                        (let* ((self (gensym "SELF-"))
+                               (field (adapt (translate-field
+                                              (append method-context (list (cons pred self)))))))
+                          (if (constant-node-p field env)
+                              field
+                              (let ((initializer (util:mksym (symbol-package sym) "INITIALIZER/" sym)))
+                                (push (cons initializer
+                                            (make-node-abstraction
+                                             :type (tc:make-function-type* (cons dict-type ctx-ty)
+                                                                           (node-type field))
+                                             :vars (cons self (mapcar #'cdr ctx))
+                                             :subexpr field))
+                                      method-definitions)
+                                (lazy-field-node initializer (mapcar #'cdr ctx)
+                                                 (not (member method-name recomputed-methods :test #'eq))))))))))))
+
+         (method-ty (mapcar #'node-type method-arg-nodes))
 
          (superclass-ty
            (loop :for pred :in superclass-preds
@@ -127,25 +308,6 @@
          (superclass-dict-nodes
            (loop :for pred :in superclass-preds
                  :collect (resolve-dict pred ctx env)))
-
-         (method-arg-nodes
-           (cond
-             ((null ctx)
-              (loop :for sym :in method-codegen-syms
-                    :for ty :in method-ty
-                    :collect (make-node-global-variable
-                              :type ty
-                              :value sym)))
-             (t
-              (loop :for qual-sym :in method-codegen-syms
-                    :for unqual-type :in method-ty
-                    :for qual-method :in (mapcar #'cdr method-definitions)
-                    :for qual-type := (node-type qual-method)
-                    :collect (translate-qualified-method-value
-                              qual-sym
-                              qual-type
-                              unqual-type
-                              ctx-nodes)))))
 
          ;; Initial node
          (var-node
@@ -159,7 +321,7 @@
 
          ;; If the instance has methods then apply them
          (app-node
-           (if (and (endp unqualified-method-definitions) (endp superclass-preds))
+           (if (and (endp method-arg-nodes) (endp superclass-preds))
                var-node
                (make-node-application
                 :type (pred-type pred env)
@@ -178,10 +340,7 @@
                app-node))
 
          (bindings
-           (acons
-            (tc:ty-class-instance-codegen-sym instance-entry)
-            dict-node
-            method-definitions)))
+           (acons instance-name dict-node (nreverse method-definitions))))
 
     (loop :for (name . node) :in bindings
           :do (handler-case

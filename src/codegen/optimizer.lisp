@@ -13,8 +13,7 @@
   (:import-from
    #:coalton-impl/codegen/resolve-instance
    #:dictionary-node-instance
-   #:pred-type
-   #:resolve-static-dict)
+   #:pred-type)
   (:import-from
    #:coalton-impl/codegen/hoister
    #:hoister
@@ -831,6 +830,22 @@ speaking, the following kinds of transformations happen:
                          :body new-body)))
                     (node-resumable-branches node))))))))
 
+(defun global-superclass-dictionary (class field env)
+  "Fold a field only to a shared global, never to a fresh dictionary construction."
+  (let* ((hook tc:*instance-selection-hook*)
+         (selections nil)
+         (instance
+           (let ((tc:*instance-selection-hook*
+                   (when hook (lambda (pred inst) (push (cons pred inst) selections)))))
+             ;; This also checks the superclasses. Do not select among overlapping
+             ;; instances when the stored field already supplies the evidence.
+             (unless (tc:class-has-overlap-p env class)
+               (tc:lookup-class-instance env field :no-error t)))))
+    (when (and instance (null (cdr (tc:instance-dictionary-signature instance))))
+      ;; Only a successful rewrite depends on these instance and closed-class choices.
+      (dolist (selection (nreverse selections)) (funcall hook (car selection) (cdr selection)))
+      (make-node-global-variable :type (pred-type field env) :value (tc:ty-class-instance-codegen-sym instance)))))
+
 (defun resolve-static-superclass (node env)
   (declare (type node node)
            (type tc:environment env)
@@ -848,13 +863,11 @@ speaking, the following kinds of transformations happen:
                       (super (car (rassoc name (tc:ty-class-superclass-dict class)))))
                  ;; A hidden witness or overlapping choice belongs to the stored field.
                  (when (and super
-                            (subsetp (tc:type-variables super) (tc:ty-predicate-types head) :test #'tc:ty=)
-                            (not (tc:class-has-overlap-p env (tc:ty-class-name class)))
-                            (not (tc:class-has-overlap-p env (tc:ty-predicate-class super))))
+                            (subsetp (tc:type-variables super) (tc:ty-predicate-types head) :test #'tc:ty=))
                    ;; The receiver already has its instantiated dictionary type.
                    ;; Its arguments need not have been built by matching instances.
                    (let ((subs (tc:match (pred-type head env) (node-type dict))))
-                     (resolve-static-dict (tc:apply-substitution subs super) nil env))))))))
+                     (global-superclass-dictionary (tc:ty-class-name class) (tc:apply-substitution subs super) env))))))))
     (traverse-with-binding-list
      node
      (list

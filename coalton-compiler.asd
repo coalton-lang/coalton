@@ -52,6 +52,7 @@
                 :components ((:file "function")
                              (:file "optional")
                              (:file "resumption")
+                             (:file "lazy-field")
                              (:file "package")))
                (:module "typechecker"
                 :serial t
