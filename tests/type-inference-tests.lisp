@@ -5799,6 +5799,29 @@
 
    '("mk" . "(:a -> :b -> Vector :b)")))
 
+(deftest stored-instance-field-value-restriction ()
+  ;; One stored value would serve every :b that callers choose.
+  (signals tc:tc-error
+    (check-coalton-types
+     "(define-class (Memo :a) (previous (:a * :b -> Optional :b)))
+      (define-instance (Memo Integer)
+        (define previous
+          (let ((cache (coalton/cell:new None)))
+            (fn (_ x) (coalton/cell:swap! cache (Some x))))))"))
+  ;; A dictionary built from a context computes such a value at each use,
+  ;; including a bare alias that applies a dictionary.
+  (check-coalton-types
+   "(define-class (Seed :a) (seed :a))
+    (define-class (Memo :a) (previous (:a * :b -> Optional :b)))
+    (define-instance (Seed :a => Memo :a)
+      (define previous
+        (let ((cache (coalton/cell:new None)))
+          (fn (_ x) (coalton/cell:swap! cache (Some x))))))
+    (declare allocate (forall (:a :b) (Seed :a => Tuple :a (coalton/cell:Cell (Optional :b)))))
+    (define allocate (Tuple seed (coalton/cell:new None)))
+    (define-class (Slots :a) (slot (Tuple :a (coalton/cell:Cell (Optional :b)))))
+    (define-instance (Seed :a => Slots :a) (define slot allocate))"))
+
 (deftest test-weak-type-variables-advanced ()
   ;; Relaxed value restriction: expansive expressions can still generalize
   ;; weak variables that occur only covariantly.

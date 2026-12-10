@@ -264,6 +264,8 @@
 
                   (loop :for ty-instance :in ty-instances
                         :for parsed-instance :in all-instances
+                        :for instance-sym := (tc:ty-class-instance-codegen-sym ty-instance)
+                        :for global-p := (null (cdr (tc:instance-dictionary-signature ty-instance)))
                         :for method-codegen-inline-p := (tc:ty-class-instance-method-codegen-inline-p ty-instance)
                         :for method-codegen-syms := (tc:ty-class-instance-method-codegen-syms ty-instance)
                         :for class := (tc:lookup-class env (tc:ty-predicate-class (tc:ty-class-instance-predicate ty-instance)))
@@ -278,8 +280,12 @@
                                                               :key (lambda (m)
                                                                      (parser:node-variable-name
                                                                       (parser:instance-method-definition-name m))))
-                                  :when (and parsed-method
-                                             (parser:instance-method-definition-calling-convention parsed-method))
+                                  ;; A contextual initializer is not a direct method entry,
+                                  ;; even if the value it produces is a function.
+                                  :do (setf env (tc:set-method-inline env method-name instance-sym
+                                                                    (when (or global-p (parser:binding-function-p parsed-method))
+                                                                      method-codegen-sym)))
+                                  :when (parser:instance-method-definition-calling-convention parsed-method)
                                     :do (setf (gethash method-codegen-sym calling-convention-table)
                                               (parser:keyword-src-name
                                                (parser:attribute-calling-convention-type

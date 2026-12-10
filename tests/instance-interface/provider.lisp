@@ -16,6 +16,12 @@
   (define-instance (Needs (Wrapper :a) => Outer :a)
     (define (outer x) (tag (proxy-of (Wrap x)))))
 
+  (define-class (Remember :f) (remember :f))
+  (define-instance (Needs :a => Remember (:a -> Optional :a))
+    (define remember
+      (let ((previous (coalton/cell:new None)))
+        (fn (x) (coalton/cell:swap! previous (Some x))))))
+
   (define-class (Badge :a)
     (badge (:a -> String)))
 

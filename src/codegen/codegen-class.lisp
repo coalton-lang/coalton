@@ -10,6 +10,7 @@
    (#:source #:coalton-impl/source)
    (#:settings #:coalton-impl/settings)
    (#:global-lexical #:coalton-impl/global-lexical)
+   (#:lazy-field #:coalton-impl/runtime/lazy-field)
    (#:tc #:coalton-impl/typechecker))
   (:export
    #:codegen-class-definitions))
@@ -51,21 +52,23 @@
            (type tc:ty visible-type)
            (type list positional-params keyword-specs)
            (values t &optional))
-  (cond
-    ((not (null keyword-specs))
-     `(apply (,method-accessor dict)
-             (append
-              (list ,@positional-params)
-              ,@(loop :for spec :in keyword-specs
-                      :collect `(if ,(getf spec :supplied-p-var)
-                                    (list ,(getf spec :keyword) ,(getf spec :var))
-                                    '())))))
-    ((not (null positional-params))
-     `(funcall (,method-accessor dict) ,@positional-params))
-    ((tc:function-type-p visible-type)
-     `(funcall (,method-accessor dict)))
-    (t
-     `(,method-accessor dict))))
+  ;; An instance with a context can store a method that is computed on first use.
+  (let ((field `(lazy-field:field-value (,method-accessor dict) dict)))
+    (cond
+      ((not (null keyword-specs))
+       `(apply (the function ,field)
+               (append
+                (list ,@positional-params)
+                ,@(loop :for spec :in keyword-specs
+                        :collect `(if ,(getf spec :supplied-p-var)
+                                      (list ,(getf spec :keyword) ,(getf spec :var))
+                                      '())))))
+      ((not (null positional-params))
+       `(funcall (the function ,field) ,@positional-params))
+      ((tc:function-type-p visible-type)
+       `(funcall (the function ,field)))
+      (t
+       field))))
 
 (defun codegen-class-definitions (classes env)
   (declare (type tc:ty-class-list classes)
@@ -84,10 +87,11 @@
                               :name field-name
                               :type (tc:ty-class-codegen-sym superclass)))
 
+              ;; A field may hold a lazy-field instead of a value of its type.
               (loop :for method :in (tc:ty-class-unqualified-methods class)
                     :collect (make-struct-or-class-field
                               :name (tc:ty-class-method-name method)
-                              :type (tc:lisp-type (tc:ty-class-method-type method) env))))
+                              :type t)))
 
         :append (struct-or-class
                  :classname codegen-name
