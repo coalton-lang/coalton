@@ -1,5 +1,7 @@
 (in-package #:coalton-native-tests)
 
+(named-readtables:in-readtable coalton:coalton)
+
 (coalton-toplevel
   (declare list->ordmap (Ord :k => List (Tuple :k :v) -> ordmap:OrdMap :k :v))
   (define (list->ordmap xs)
@@ -285,6 +287,15 @@
                       (Tuple 3 "naS")
                       (Tuple 4 "iS")))))
   )
+
+(define-test ordmap-map-then-update-test ()
+  "A mapped map stays balanced, so later updates and lookups still work."
+  (let src = (ordmap:remove (the (ordmap:OrdMap Integer Integer)
+                                 (list->ordmap [#[1 1] #[2 2] #[3 3]]))
+                            1))
+  (let updated = (ordmap:insert (map (fn (x) (* x 10)) src) 4 40))
+  (is (== (ordmap:lookup updated 4) (Some 40)))
+  (is (== (ordmap->list updated) [#[2 20] #[3 30] #[4 40]])))
 
 (define-test ordmap-show ()
   (is (== "#<OrdMap [1 => 10]>"

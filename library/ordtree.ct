@@ -403,7 +403,7 @@ guaranteed to be consistent.
 We do not name this `map` because of this restriction."
     (match tre
       ((Empty) Empty)
-      ((N1 t) (transform-elements f t))
+      ((N1 t) (N1 (transform-elements f t)))
       ((N2 l e r) (N2 (transform-elements f l) (f e) (transform-elements f r)))
       (_ (stray-node))))
 
