@@ -2,6 +2,7 @@
 title: "define-resumption"
 description: "Resumption definition form."
 hideMeta: true
+math: true
 weight: 54
 ---
 

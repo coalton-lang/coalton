@@ -2,6 +2,7 @@
 title: "define-type"
 description: "Algebraic data type definition form."
 hideMeta: true
+math: true
 weight: 50
 ---
 

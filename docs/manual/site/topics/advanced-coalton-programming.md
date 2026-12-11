@@ -2,6 +2,7 @@
 title: "Advanced Coalton programming"
 description: "Guide to advanced Coalton programming."
 hideMeta: true
+math: true
 weight: 25
 ---
 
