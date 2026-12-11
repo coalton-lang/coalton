@@ -44,10 +44,10 @@ weight: 190
 
 ```lisp
 ;; Call a single-value Common Lisp function
-(declare random-below (Integer -> Integer))
-(define (random-below n)
-  (lisp (-> Integer) (n)
-    (cl:random n)))
+(declare bit-length (Integer -> UFix))
+(define (bit-length n)
+  (lisp (-> UFix) (n)
+    (cl:integer-length n)))
 
 ;; Rename captured variables for the Lisp body
 (declare format-pair (Integer * String -> String))

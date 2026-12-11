@@ -1,7 +1,10 @@
 (cl:defpackage #:mine/widget/spinner
   (:use #:coalton #:coalton-prelude)
   (:local-nicknames
-   (#:cell #:coalton/cell))
+   (#:bits #:coalton/bits)
+   (#:cell #:coalton/cell)
+   (#:math #:coalton/math)
+   (#:rand #:coalton/random))
   (:export
    #:Spinner
    #:spinner-new
@@ -18,24 +21,24 @@
 
   (define-struct Spinner
     "A one-cell Braille spinner. Internal state is an 8-bit dot pattern."
-    (state (Cell UFix)))
+    (state (Cell UFix))
+    (source rand:DefaultGenerator))
 
   (declare spinner-new (Void -> Spinner))
   (define (spinner-new)
     "Create a new spinner with an empty pattern."
-    (Spinner (cell:new 0)))
+    (Spinner (cell:new 0) (rand:make-default-generator)))
 
   (declare spinner-tick! (Spinner -> Void))
   (define (spinner-tick! sp)
     "Advance the spinner by flipping two random dots."
-    (let c = (.state sp))
-    (lisp (-> Void) (c)
-      (cl:let* ((state (cell:read c))
-                (a (cl:random 8))
-                (b (cl:loop :for x = (cl:random 8)
-                            :when (cl:/= x a) :return x)))
-        (cell:write! c (cl:logxor state (cl:ash 1 a) (cl:ash 1 b)))
-        (cl:values))))
+    (let source = (.source sp))
+    (let a = (the UFix (rand:draw! source (rand:uniform 0 8))))
+    ;; A different dot, uniformly among the other seven.
+    (let b = (math:mod (+ a (+ 1 (rand:draw! source (rand:uniform 0 7)))) 8))
+    (let flips = (bits:or (bits:shift (into a) 1) (bits:shift (into b) 1)))
+    (cell:update! (fn (state) (bits:xor state flips)) (.state sp))
+    (values))
 
   (declare spinner-char (Spinner -> Char))
   (define (spinner-char sp)

@@ -160,24 +160,29 @@ At runtime, a `Gray` value would just be a single byte.
 
 Coalton types can be unboxed lisp types under the hood with `(REPR :NATIVE <type>)`, where `<type>` is a Common Lisp type.
 
-For example, we could wrap Common Lisp's `cl:random-state` objects like so:
+For example, we could wrap Common Lisp's string output streams like so:
 
 ```
-(repr :native cl:random-state)
-(define-type RandomState)
+(repr :native cl:string-stream)
+(define-type StringOutput)
 
-(declare make-state (Void -> RandomState))
-(define (make-state)
-  (lisp (-> RandomState) ()
-    (cl:make-random-state cl:t)))
+(declare make-string-output (Void -> StringOutput))
+(define (make-string-output)
+  (lisp (-> StringOutput) ()
+    (cl:make-string-output-stream)))
 
-(declare random (RandomState * Integer -> Integer))
-(define (random rs n)
-  (lisp (-> Integer) (rs n)
-    (cl:random n rs)))
+(declare write-string! (StringOutput * String -> Void))
+(define (write-string! out str)
+  (lisp (-> Void) (out str)
+    (cl:write-string str out)))
+
+(declare take-string! (StringOutput -> String))
+(define (take-string! out)
+  (lisp (-> String) (out)
+    (cl:get-output-stream-string out)))
 ```
 
-Here, we used `lisp` to actually construct, type, and return our `RandomState` object, since our `define-type` doesn't itself have constructors.
+Here, we used `lisp` to actually construct, type, and return our `StringOutput` object, since our `define-type` doesn't itself have constructors.
 
 See [`Vector`](https://github.com/coalton-lang/coalton/blob/main/library/vector.lisp) for a more extensive example.
 

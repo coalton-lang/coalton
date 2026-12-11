@@ -1347,12 +1347,13 @@ standard call
 Если вы хотите перехватить любое исключение, включая условия ошибок Common Lisp, вы можете использовать шаблон подстановки:
 
 ```lisp
-(declare divide-by-random (Integer -> Integer -> Integer))
-(define (divide-by-random r m)
+(declare divide-by-random! (rand:DefaultGenerator * Integer * Integer -> Integer))
+(define (divide-by-random! gen r m)
     "Divide `r` by a random integer between `0` and `m`. 
      If the divisor is `0`, then print the divide by zero error
      and then return `0.0`"
-    (catch (lisp Integer (r m) (cl:/ r (cl:random m)))
+    (catch (let ((divisor (rand:draw! gen (rand:uniform 0 m))))
+             (lisp (-> Integer) (r divisor) (cl:truncate r divisor)))
         (_ (trace "An error was received")
            0)))
 ```

@@ -110,18 +110,22 @@
 
 (define-test test-catch-all ()
   (let v = (vector:make))
+  (let gen = (the rand:Xoshiro256 (rand:seed-from-u64 1)))
+  (let divisors = (rand:uniform (the Integer 0) 2))
   (for ()
     :repeat 1000
+    (let d = (rand:draw! gen divisors))
     (let n =
-      (catch (lisp (-> integer) () (cl:/ 10 (cl:random 2)))
+      (catch (lisp (-> integer) (d) (cl:/ 10 d))
         (_ 0)))
     (vector:push! n v))
   (is (== 1000 (vector:length v)))
   
   (for ()
     :repeat 1000
+    (let d = (rand:draw! gen divisors))
     (let n =
-      (catch (lisp (-> integer) () (cl:/ 10 (cl:random 2)))
+      (catch (lisp (-> integer) (d) (cl:/ 10 d))
         (_ 0)))
     (vector:push! n v))
 
