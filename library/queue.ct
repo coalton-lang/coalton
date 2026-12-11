@@ -41,8 +41,7 @@
   (cl:format stream "#.(QUEUE~{ ~A~})" (queue-internal-elements self))
   self)
 
-#+sbcl
-(cl:declaim (sb-ext:freeze-type queue-internal))
+(coalton-impl/util:declare-stable-type queue-internal)
 
 (coalton-toplevel
 

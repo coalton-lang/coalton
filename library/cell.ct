@@ -30,8 +30,7 @@
   (cl:format stream "#.(CELL ~A)" (cell-internal-inner self))
   self)
 
-#+sbcl
-(cl:declaim (sb-ext:freeze-type cell-internal))
+(coalton-impl/util:declare-stable-type cell-internal)
 
 (coalton-toplevel
 
