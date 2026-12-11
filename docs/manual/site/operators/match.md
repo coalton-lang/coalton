@@ -69,7 +69,7 @@ weight: 150
 ### Advanced details
 
 - An integer literal pattern only tests equality and does not select a constructor: if the rest of its pattern fails, a later branch can still match the same value by constructor. When the literal's type is known only from a GADT constructor elsewhere in the same pattern, that constructor is tested first.
-- A literal pattern can match a field whose type, such as `Measure :unit`, mentions a type hidden by the constructor, if `Eq` and `Num` are defined for every `Measure :unit`. Matching does not reveal the hidden type.
-- The exhaustiveness checker does not run user-defined `fromInt` or `==`. For a datatype with a `Num` instance, it can report a missing constructor even if that constructor's values would match an earlier literal; cover the constructor or add a wildcard.
+- An integer pattern can match a field whose type, such as `Measure :unit`, mentions a type hidden by the constructor, if `Ring` and `Eq` are defined for every `Measure :unit`. Matching does not reveal the hidden type.
+- The exhaustiveness checker does not run user-defined `from-int` or `==`. It can report a missing constructor even if that constructor's values would match an earlier literal; cover the constructor or add a wildcard.
 - A constructor need not be covered if one of its fields cannot have a value: for example, an equality witness for `Integer` and `String`, a tuple containing one, or a value of a type whose constructors all have such fields. This search is bounded: if recursive or abstract types prevent a proof, the case is still required. Every written pattern must be compatible with its input type, even if that type has no values.
 
