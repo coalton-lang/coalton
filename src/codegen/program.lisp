@@ -186,12 +186,40 @@ redefinition cleans ENV."
             :do (setf (gethash name table) entry))
     table))
 
-(defun clean-environment-for-redefinition (env definitions)
+(defun clean-environment-for-redefinition (env definitions &optional poisoned-names)
   "If we're redefinining functions that can be inlinable, we should remove it from ENV to avoid the code from expanded using old definition."
   (loop :for (name . _) :in definitions
         :for fun := (tc:lookup-function env name :no-error t)
         :do (setf env (tc:unset-function env name))
-        :finally (return env)))
+        :finally
+          (dolist (name poisoned-names)
+            (when (tc:lookup-function env name :no-error t)
+              (setf env (tc:unset-function env name))))
+          (return env)))
+
+(defun poison-stub-forms (poisoned env)
+  "Return forms defining runtime-error stubs for POISONED, an alist of (NAME . MESSAGE).
+
+A poisoned definition failed to typecheck. It keeps its name bound so that the
+rest of the program still compiles, and signals MESSAGE when it is reached."
+  (declare (type list poisoned)
+           (type tc:environment env)
+           (values list &optional))
+  (loop :for (name . message) :in poisoned
+        :for scheme := (tc:lookup-value-type env name :no-error t)
+        :for function-p := (and scheme
+                                (tc:function-type-p
+                                 (tc:qualified-ty-type (tc:ty-scheme-type scheme))))
+        :collect (if function-p
+                     `(progn
+                        (global-lexical:define-global-lexical ,name t)
+                        (defun ,name (&rest args)
+                          (declare (ignore args))
+                          (cl:error ,message))
+                        (setf ,name #',name))
+                     `(progn
+                        (global-lexical:define-global-lexical ,name t)
+                        (setf ,name (cl:error ,message))))))
 
 (defun collect-block-compilation-names (definitions env)
   "Return all canonical and block-compilable worker function names defined in DEFINITIONS."
@@ -211,12 +239,13 @@ redefinition cleans ENV."
     (nreverse names)))
 
 (defun compile-translation-unit (translation-unit monomorphize-table inline-p-table env
-                                 &optional calling-convention-table)
+                                 &optional calling-convention-table poisoned)
   (declare (type tc:translation-unit translation-unit)
            (type hash-table monomorphize-table)
            (type hash-table inline-p-table)
            (type tc:environment env)
-           (type (or null hash-table) calling-convention-table))
+           (type (or null hash-table) calling-convention-table)
+           (type list poisoned))
 
   (let* ((offsets (make-hash-table))
          (definitions
@@ -224,7 +253,7 @@ redefinition cleans ENV."
             (definition-bindings (tc:translation-unit-definitions translation-unit) env offsets)
             (instance-bindings (tc:translation-unit-instances translation-unit) env offsets)))
          (previous-function-entries (snapshot-previous-functions env definitions))
-         (env (clean-environment-for-redefinition env definitions)))
+         (env (clean-environment-for-redefinition env definitions (mapcar #'car poisoned))))
 
     (multiple-value-bind (definitions env)
         (optimize-bindings definitions
@@ -267,6 +296,8 @@ redefinition cleans ENV."
             ,@(when (eq sb-ext:*block-compile-default* :specified)
                 (list
                  `(declaim (sb-ext:start-block ,@definition-names))))
+
+            ,@(poison-stub-forms poisoned env)
 
             ,@(compile-definitions sccs definitions lisp-forms offsets env previous-function-entries)
 
