@@ -7701,7 +7701,12 @@ as a recursive function rather than a recursive value."
                                        (with-fundep-errors
                                            ((source:location (parser:binding-name first-binding)) env)
                                          (infer-impls-binding-type scc subs env :generalize generalize)))
-                                 (setf subs subs_)
+                                 ;; Top-level SCCs return finalized nodes and
+                                 ;; closed schemes. Their local substitutions
+                                 ;; cannot constrain later, independent SCCs.
+                                 (setf subs (if (typep first-binding 'parser:toplevel-define)
+                                                nil
+                                                subs_))
                                  (setf reversed-preds
                                        (if (and generalize local-p (rest ordered-sccs))
                                            (append preds_ reversed-preds)
