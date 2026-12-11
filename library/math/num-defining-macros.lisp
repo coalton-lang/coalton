@@ -70,17 +70,36 @@
 
 ;;; Utilities to define Ord types.
 (cl:defmacro define-float-ord (type)
-  ;; Preserve the sorting order in polymorphic and monomorphic calls alike;
-  ;; native <, <=, min and max need not implement this order on NaN.
-  `(define-instance (Ord ,type)
-     (inline)
-     (define (<=> a b)
-       (cond
-         ((nan? a) (if (nan? b) EQ LT))
-         ((nan? b) GT)
-         (True
-          (lisp (-> Ordering) (a b)
-            (cl:cond ((cl:< a b) LT) ((cl:> a b) GT) (cl:t EQ))))))))
+  (cl:let ((less (coalton-impl/util:mksym cl:t type "-<")))
+    `(progn
+       (define-instance (Ord ,type)
+         (inline)
+         (define (<=> a b)
+           (cond
+             ((nan? a) (if (nan? b) EQ LT))
+             ((nan? b) GT)
+             (True
+              (lisp (-> Ordering) (a b)
+                (cl:cond ((cl:< a b) LT) ((cl:> a b) GT) (cl:t EQ)))))))
+
+       ;; Guard both operands before CL:<, which can trap on NaN. Derive
+       ;; the other operations from this order, choosing B on min/max ties.
+       ,@(cl:loop :for (op result body) :in
+                    `((< Boolean
+                         (coalton++:unsafe
+                           (lisp ,(coalton/math/arith::%native-real-options type) (-> Boolean) (a b)
+                             (to-boolean (cl:and (cl:not (ff:float-nan-p b))
+                                                 (cl:or (ff:float-nan-p a) (cl:< a b)))))))
+                      (> Boolean (,less b a))
+                      (<= Boolean (not (,less b a)))
+                      (>= Boolean (not (,less a b)))
+                      (min ,type (if (,less a b) a b))
+                      (max ,type (if (,less b a) a b)))
+                  :for spec := (coalton-impl/util:mksym cl:t type "-" op)
+                  :append `((specialize ,op ,spec (,type * ,type -> ,result))
+                            (inline)
+                            (declare ,spec (,type * ,type -> ,result))
+                            (define (,spec a b) ,body))))))
 
 (cl:defmacro define-ord (type)
   (cl:let ((options (coalton/math/arith::%native-real-options type))

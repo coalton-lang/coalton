@@ -170,6 +170,9 @@ and extended number systems represent infinite and indeterminate values:
 with `<=>` and its derived comparisons. Two NaNs compare `EQ` for ordering,
 but `(== nan nan)` is false. Use `nan?` to test for NaN. For `F32` and
 `F64`, positive and negative zero compare equal and have the same hash.
+With specialization enabled, direct calls to `<`, `<=`, `>`, `>=`, `min`,
+and `max` on known `F32` or `F64` operands inline this same order. On a
+tie, `min` and `max` return their second argument, including its zero sign.
 
 #### Rounding and Approximation (`coalton/math/real`)
 

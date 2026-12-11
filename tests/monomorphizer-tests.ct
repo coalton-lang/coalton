@@ -121,6 +121,19 @@
               (lambda (name)
                 (eq name integer-<))))))))
 
+(deftest concrete-float-order-inlines ()
+  (fiasco:skip-unless (not coalton-impl/settings:*coalton-disable-specialization*))
+  (dolist (type '("F32" "F64"))
+    (with-codegen-test-environment
+      (codegen-test-compile
+       (format nil "(declare compare-pair (~A * ~A -> Boolean * Boolean * Boolean * Boolean * ~A * ~A))
+                    (define (compare-pair x y)
+                      (values (< x y) (<= x y) (> x y) (>= x y) (min x y) (max x y)))"
+               type type type type))
+      (is (zerop (%count-direct-calls-if (coalton:lookup-code (intern "COMPARE-PAIR"))
+                                         (constantly t)))
+          "Concrete ~A order operations should not call out to another function." type))))
+
 (defun monomorphizer-test-calls (root prefix)
   (let ((calls nil))
     (traverse:traverse
