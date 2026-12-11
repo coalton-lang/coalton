@@ -1273,8 +1273,8 @@
      "(define-type Meter (Mark Integer))
       (define-instance (Eq Meter)
         (define (== (Mark a) (Mark b)) (observe b) (== a b)))
-      (define-instance (Num Meter)
-        (define (+ a _) a) (define (- a _) a) (define (* a _) a) (define (fromInt n) (Mark n)))
+      (define-ring Meter
+        (define (+ a _) a) (define (- a _) a) (define (* a _) a) (define (from-int n) (Mark n)))
       (define-type (Parcel :a) (ParcelOf :a))
       (repr :transparent) (define-type Measured (Measured (Parcel Meter)))
       (define-type (Route :a) (declare Wrapped (Route Measured)) (declare Plain (Route (Parcel Meter))))
@@ -2557,8 +2557,8 @@
                              (declare Items (View :e -> View (List :e))))
       (define-type Meter (Mark Integer))
       (define-instance (Eq Meter) (define (== (Mark a) (Mark b)) (observe b) (== a b)))
-      (define-instance (Num Meter)
-        (define (+ a _b) a) (define (- a _b) a) (define (* a _b) a) (define (fromInt n) (Mark n)))
+      (define-ring Meter
+        (define (+ a _b) a) (define (- a _b) a) (define (* a _b) a) (define (from-int n) (Mark n)))
       (inline)
       (declare choose (View :a * :a * Meter -> Integer))
       (define (choose tag xs m)
@@ -2737,15 +2737,15 @@ not depend on *PRINT-CASE*."
             (source:make-source-string
              "(define-type (Same :a :b) (declare Refl (Same :x :x)))
               (repr :transparent) (define-type (Wrapped :a) (Wrap :a))
-              (define-type Inner (One Integer) (Two Integer))
+              (define-type Inner (InnerOne Integer) (InnerTwo Integer))
               (define-type (Box :a) (declare Packed (Inner -> Box Integer)))
               (define-type-alias IntBox (Box Integer))
               (define-type (Tag :a) (declare BoxTag (Tag IntBox)) (declare CountTag (Tag Integer)))
               (declare classify (Tuple3 :b :a (Wrapped (Same :a (Tag :b))) -> Integer))
               (define (classify p)
                 (match p
-                  ((Tuple3 (Packed (One n)) (= _tag (BoxTag)) (Wrap (Refl))) (1+ n))
-                  ((Tuple3 (Packed (Two n)) (BoxTag) (Wrap (Refl))) (+ n 2))
+                  ((Tuple3 (Packed (InnerOne n)) (= _tag (BoxTag)) (Wrap (Refl))) (1+ n))
+                  ((Tuple3 (Packed (InnerTwo n)) (BoxTag) (Wrap (Refl))) (+ n 2))
                   ((Tuple3 n (CountTag) (Wrap (Refl))) n)))
               (declare known (IntBox -> Inner))
               (define (known p) (match p ((Packed x) x)))")))
@@ -2844,11 +2844,11 @@ not depend on *PRINT-CASE*."
     (codegen-test-compile
      "(define-type (Scale :unit) (Scale Integer))
       (define-instance (Eq (Scale :u)) (define (== (Scale x) (Scale y)) (== x y)))
-      (define-instance (Num (Scale :u))
+      (define-ring (Scale :u)
         (define (+ (Scale x) (Scale y)) (Scale (+ x y)))
         (define (- (Scale x) (Scale y)) (Scale (- x y)))
         (define (* (Scale x) (Scale y)) (Scale (* x y)))
-        (define (fromInt n) (Scale n)))
+        (define (from-int n) (Scale n)))
       (define-type Reading (declare Scan (Scale :hidden -> Reading)))
       (inline)
       (declare is-two (Reading -> Boolean))
@@ -2887,9 +2887,10 @@ not depend on *PRINT-CASE*."
           (match (Tuple x y)
             ((Tuple (Stamp a) (Stamp b)) (== a b))
             (_ False))))
-      (define-instance (Num Ticket)
+      (define-num Ticket
         (define (+ x _) x) (define (- x _) x) (define (* x _) x)
-        (define (fromInt n) (observe n) (Stamp 0)))
+        (define zero (Stamp 0)) (define one (Stamp 0))
+        (define (from-int n) (observe n) (Stamp 0)))
       (declare ordered (Tuple Ticket Boolean -> Integer))
       (define (ordered p)
         (match p
@@ -2932,7 +2933,7 @@ not depend on *PRINT-CASE*."
       (define (constructor-first p)
         (match p ((Tuple (Stamp n) (False)) (+ 20 n)) ((Tuple 1 (True)) 10) (_ 40)))")
     ;; Different literal spellings can denote the same value. Identical ones
-    ;; still call fromInt and == once for each attempted row.
+    ;; still call from-int and == once for each attempted row.
     (is (= 30 (codegen-test-eval "(ordered (Tuple (Stamp 0) False))")))
     (is (equal '(1 9 1 9 2 9) (reverse *codegen-events*)))
     (setf *codegen-events* nil)
@@ -3141,9 +3142,8 @@ not depend on *PRINT-CASE*."
           (write-to-string witness-val :readably t))))))
 
 (deftest constructor-constraints-check-literal-patterns ()
-  ;; A numeric literal pattern compares with the Num dictionary that the
-  ;; constructor captured, including one reached through a refined index or
-  ;; a hidden superclass.
+  ;; A literal pattern obtains Ring and Eq from the captured Num dictionary,
+  ;; including one reached through a refined index or a hidden superclass.
   (with-codegen-test-environment
     (codegen-test-compile
      "(define-type SomeNum
@@ -3172,11 +3172,11 @@ not depend on *PRINT-CASE*."
       (define-type MyNum (MkMyNum Integer))
       (define-instance (Eq MyNum)
         (define (== (MkMyNum a) (MkMyNum b)) (== a b)))
-      (define-instance (Num MyNum)
+      (define-num MyNum
         (define (+ (MkMyNum a) (MkMyNum b)) (MkMyNum (+ a b)))
         (define (- (MkMyNum a) (MkMyNum b)) (MkMyNum (- a b)))
         (define (* (MkMyNum a) (MkMyNum b)) (MkMyNum (* a b)))
-        (define (fromInt n) (MkMyNum n)))
+        (define (from-int n) (MkMyNum n)))
       (define-type (MaybeSame :a :b)
         (declare IsSame (MaybeSame :a :a))
         (declare NotSame (MaybeSame :a :b)))

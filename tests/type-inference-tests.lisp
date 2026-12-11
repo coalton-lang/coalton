@@ -804,21 +804,21 @@ that its first note mentions NOTE. Return the condition."
         (declare TI (Tag (Sentinel Integer))) (declare TS (Tag (Sentinel String))))
       (define-instance (Eq (Sentinel :kind))
         (define (== (Sentinel a) (Sentinel b)) (== a b)))
-      (define-instance (Num (Sentinel Integer))
+      (define-num (Sentinel Integer)
         (define (+ (Sentinel a) (Sentinel b)) (Sentinel (+ a b)))
         (define (- (Sentinel a) (Sentinel b)) (Sentinel (- a b)))
         (define (* (Sentinel a) (Sentinel b)) (Sentinel (* a b)))
-        (define (fromInt n) (Sentinel n)))
-      (define-instance (Num (Sentinel Boolean))
+        (define (from-int n) (Sentinel n)))
+      (define-num (Sentinel Boolean)
         (define (+ (Sentinel a) (Sentinel b)) (Sentinel (+ 1000 (+ a b))))
         (define (- (Sentinel a) (Sentinel b)) (Sentinel (- a b)))
         (define (* (Sentinel a) (Sentinel b)) (Sentinel (* a b)))
-        (define (fromInt n) (Sentinel (+ 100 n))))
+        (define (from-int n) (Sentinel (+ 100 n))))
       (declare sentinel-value (Sentinel :kind -> Integer))
       (define (sentinel-value (Sentinel n)) n)
       (declare numeric-result (Num :b => Tag :a * :b * :a -> :a))
       (define (numeric-result tag _b x)
-        (let r = (match tag ((TI) (let ((g (fn (_) (+ (fromInt 2) 3)))) (g Unit)))
+        (let r = (match tag ((TI) (let ((g (fn (_) (+ (from-int 2) 3)))) (g Unit)))
                            ((TS) x)))
         r)")
     ;; An unrelated supplied dictionary must not replace the concrete
@@ -2057,7 +2057,7 @@ that its first note mentions NOTE. Return the condition."
         (declare MkStep14 (Step14 :a Integer => HasStep14 :a))
         (declare NoStep14 (HasStep14 :a)))
       (define-instance (Step14 Integer Integer) (define (need-step14 _ _) Unit))
-      (define-instance (Step14 Double-Float Boolean) (define (need-step14 _ _) Unit))
+      (define-instance (Step14 F64 Boolean) (define (need-step14 _ _) Unit))
       (define-instance (Lookup14 Integer String) (define (lookup14 _) \"str\"))
       (define-instance (Lookup14 Boolean Integer) (define (lookup14 _) 99))
       (declare reflect-has-step-applied14 (HasStep14 :a * :a -> coalton/types:TypeScheme))
@@ -2131,8 +2131,8 @@ that its first note mentions NOTE. Return the condition."
              "(reflect-unsealed-alias13 (the (Same13 Integer Integer) Refl13) MkHasHiddenList13 (MkAnyBox13 True)
                                         (the Integer 1) (Cons (the Integer 1) Nil))"))
           (s-in13 (codegen-test-eval "(reflect-in13 (the (W13 (Wrap13 Integer) Integer) MkW13) (the Integer 1))"))
-          (s-app14 (codegen-test-eval "(reflect-has-step-applied14 (the (HasStep14 Double-Float) NoStep14) 1.0d0)"))
-          (s-fn14 (codegen-test-eval "(reflect-has-step-fn14 (the (HasStep14 Double-Float) NoStep14) 1.0d0)")))
+          (s-app14 (codegen-test-eval "(reflect-has-step-applied14 (the (HasStep14 F64) NoStep14) 1.0d0)"))
+          (s-fn14 (codegen-test-eval "(reflect-has-step-fn14 (the (HasStep14 F64) NoStep14) 1.0d0)")))
       (is (null (tc:type-variables alias-scheme)))
       (is (= 1 (length (tc:ty-scheme-kinds alias-scheme))))
       (is-scheme s-in13 "(reflect-out13 (the (W13 (Wrap13 Integer) Integer) MkW13) (the Integer 1))")
@@ -2160,7 +2160,7 @@ that its first note mentions NOTE. Return the condition."
      "(define-class (Step14 :x :y (:x -> :y)) (need-step14 (:x * :y -> Unit)))
       (define-class (Lookup14 :k :v (:k -> :v)) (lookup14 (:k -> :v)))
       (define-instance (Step14 Integer Integer) (define (need-step14 _ _) Unit))
-      (define-instance (Step14 Double-Float Boolean) (define (need-step14 _ _) Unit))
+      (define-instance (Step14 F64 Boolean) (define (need-step14 _ _) Unit))
       (define-instance (Lookup14 Integer String) (define (lookup14 _) \"str\"))
       (define-instance (Lookup14 Boolean Integer) (define (lookup14 _) 99))")
     (codegen-test-compile
@@ -2232,7 +2232,7 @@ that its first note mentions NOTE. Return the condition."
                "(reflect-pack-via15 (the (BoxVia15 Integer) OtherVia15) (the Integer 0))")
     (is-scheme "(Point15 -> Integer)" "reflect-catch-input16")
     (is-scheme "(Conv15 :k :v => :v -> Unit)" "(reflect-catch-in-arm18 (the (ConvW15 Integer) NoConvW15) (the Integer 0))")
-    (is-scheme "(Step14 Double-Float :a => BoxVia19 -> Unit)" "(reflect-box-via19 (the Integer 0))")))
+    (is-scheme "(Step14 F64 :a => BoxVia19 -> Unit)" "(reflect-box-via19 (the Integer 0))")))
 
 (deftest local-bindings-reflect-fields-fixed-by-givens ()
   ;; f2-forall23 reflects inside a rank-n callback that run-forall23 never
@@ -3981,19 +3981,19 @@ that its first note mentions NOTE. Return the condition."
       (define-struct MyInt35 (val35 Integer))
       (define-instance (Eq MyInt35)
         (define (== a b) (== (.val35 a) (.val35 b))))
-      (define-instance (Num MyInt35)
+      (define-num MyInt35
         (define (+ a b) (MyInt35 (+ (.val35 a) (.val35 b))))
         (define (- a b) (MyInt35 (- (.val35 a) (.val35 b))))
         (define (* a b) (MyInt35 (* (.val35 a) (.val35 b))))
-        (define (fromInt n) (MyInt35 n)))
+        (define (from-int n) (MyInt35 n)))
       (define-type (MyNum35 :a) (MyNum35 :a))
       (define-instance (Eq :a => Eq (MyNum35 :a))
         (define (== (MyNum35 x) (MyNum35 y)) (== x y)))
-      (define-instance (Num :a => Num (MyNum35 :a))
+      (define-num ((Num :a) => (MyNum35 :a))
         (define (+ (MyNum35 x) (MyNum35 y)) (MyNum35 (+ x y)))
         (define (- (MyNum35 x) (MyNum35 y)) (MyNum35 (- x y)))
         (define (* (MyNum35 x) (MyNum35 y)) (MyNum35 (* x y)))
-        (define (fromInt n) (MyNum35 (fromInt n))))
+        (define (from-int n) (MyNum35 (from-int n))))
       (define-class (Route35 :k :v (:k -> :v))
         (route-val35 (:k -> :v)))
       (define-instance (Route35 Boolean MyInt35)
@@ -4410,7 +4410,7 @@ for the types in INSTANCES (:integer and :string), and then FORMS."
       (define-instance (SecondValue String) (define second-value \"second\"))
       (declare f ((FirstValue :a) (SecondValue :b) => :a * :b -> :a * :b))
       (define (f _a _b)
-        (lisp (-> :a * :b) ((one first-value) (two second-value)) (cl:values one two)))")
+        (lisp (-> :a * :b) ((x first-value) (y second-value)) (cl:values x y)))")
     (is (equal '(42 "second") (multiple-value-list (codegen-test-eval "(f 0 \"\")")))))
   (dolist (context '("FirstValue :a" "(FirstValue :a) (FirstValue :b)"))
     (signals tc:tc-error
@@ -4458,7 +4458,7 @@ for the types in INSTANCES (:integer and :string), and then FORMS."
   (dolist (body '("(match tag ((TI) 1) ((TS) \"s\"))"
                  "(return (match tag ((TI) 1) ((TS) \"s\")))"
                  "(return (let ((r (match tag ((TI) 1) ((TS) \"s\")))) r))"
-                 "(return (the :a (match tag ((TI) (fromInt 1)) ((TS) \"s\"))))"))
+                 "(return (the :a (match tag ((TI) (from-int 1)) ((TS) \"s\"))))"))
     (check-coalton-types
      (format nil
              "(define-type (Tag :a) (declare TI (Tag Integer)) (declare TS (Tag String)))
@@ -4479,7 +4479,7 @@ for the types in INSTANCES (:integer and :string), and then FORMS."
                (define (read-unknown tag x)
                  (match tag ((Whole) (+ x 1)) ((Text) (<> x \"!\"))))"
               "(declare bad (Void -> String)) (define (bad) 1)"))
-    (is-tc-error ("Unknown instance" "Num String")
+    (is-tc-error ("Unknown instance" "Ring String")
       (check-coalton-types program)))
   (is-tc-error ("Ambiguous predicate")
     (check-coalton-types
@@ -6514,7 +6514,7 @@ for the types in INSTANCES (:integer and :string), and then FORMS."
       (define (choose _packed _hint)
         (type-of (let ((v (match _packed ((Pack x) (Cons x Nil)))))
                    (if True v (.value _hint)))))")
-    (loop :for (call type) :in '(("(numbers TInt)" "(Num :r => :r)")
+    (loop :for (call type) :in '(("(numbers TInt)" "(Ring :r => :r)")
                                  ("(conversions TStr \"x\")" "((Into Integer :r) (Into String :r) => :r)")
                                  ("(supplied TStr \"x\" (Hint \"y\"))" ":r")
                                  ("(items)" "(List Integer)")
@@ -7097,7 +7097,7 @@ for the types in INSTANCES (:integer and :string), and then FORMS."
     ;; A local scheme instantiates its possible suppliers at each use.
     (let ((fn "(fn (p x) (match (attach _base _k p) ((P) (view (Wrap (Tuple x p))))))"))
       (dolist (args '(("typed" "(the Integer 1)" "(View (Wrap (Tuple :k Integer)) :r => Tuple :v (Tuple :r String))")
-                      ("numeric" "1" "((Num :p) (Num :q) (View (Wrap (Tuple :k :p)) :r) => Tuple :v (Tuple :r String))")))
+                      ("numeric" "1" "((Ring :p) (Ring :q) (View (Wrap (Tuple :k :p)) :r) => Tuple :v (Tuple :r String))")))
         (destructuring-bind (label arg signature) args
           (dolist (case `(("inline" ,(format nil "(let ((a (~A ~A _k)) (b (~A ~A True))) (Tuple a b))" fn arg fn arg))
                           ("local" ,(format nil "(let ((f ~A)) (Tuple (f ~A _k) (f ~A True)))" fn arg arg))))
