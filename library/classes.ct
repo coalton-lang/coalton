@@ -164,7 +164,10 @@ Every type defined with `define-resumption` is an instance, and instances cannot
   #+dotcl
   (repr :native (cl:and cl:fixnum cl:unsigned-byte))
 
-  #-(or sbcl allegro ccl dotcl)
+  #+miser
+  (repr :native (cl:unsigned-byte 61))
+
+  #-(or sbcl allegro ccl dotcl miser)
   #.(cl:error "hashing is not supported on ~A" (cl:lisp-implementation-type))
 
   (define-type Hash
