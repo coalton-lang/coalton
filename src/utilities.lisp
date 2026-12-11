@@ -39,6 +39,8 @@
    #:resolve-tuple-symbol               ; FUNCTION
    #:tuple-symbol-arity                 ; FUNCTION
    #:ufixnum                            ; TYPE
+   #:declare-stable-type                ; MACRO
+   #:stable-type-p                      ; FUNCTION
    ))
 
 (in-package #:coalton-impl/util)
@@ -259,8 +261,25 @@ Examples:
             (nth (position idx list) data))
           elements))
 
+(defmacro declare-stable-type (name)
+  "Promise that the Lisp type NAME is defined before any Coalton code uses it and
+is never redefined, so the compiler may reason about NAME while generating
+code. On SBCL, a structure or class NAME is also frozen."
+  (check-type name symbol)
+  `(eval-when (:compile-toplevel :load-toplevel :execute)
+     (setf (get ',name 'stable-type) t)
+     #+sbcl
+     (when (find-class ',name nil)
+       (proclaim '(sb-ext:freeze-type ,name)))))
+
+(defun stable-type-p (name)
+  "Has NAME been declared with DECLARE-STABLE-TYPE?"
+  (and (symbolp name) (get name 'stable-type) t))
+
 (deftype ufixnum ()
   '(and fixnum unsigned-byte))
+
+(declare-stable-type ufixnum)
 
 (defconstant +min-tuple-syntax-arity+ 2)
 (defconstant +max-tuple-syntax-arity+ 8)

@@ -1266,6 +1266,48 @@
         (is (plusp (count-tree-occurrences 'coalton-impl/runtime:unwrap-cl-some
                                            (definition (intern "NESTED-NONE") program))))))))
 
+(deftest some-readers-use-coalton-representations ()
+  ;; The Lisp types of Box and Wrap are not defined while units using them are
+  ;; generated, so Some's field reader must be chosen from their Coalton types.
+  ;; Cell's native type is declared stable, so the host may classify it.
+  (with-codegen-test-environment
+    (let ((form (codegen-test-inspect
+                 "(define-type Box (Box Integer))
+                  (repr :transparent) (define-type (Wrap :a) (Wrap :a))
+                  (declare unbox (Optional (Wrap Box) -> Integer))
+                  (define (unbox o) (match o ((Some (Wrap (Box x))) x) ((None) 0)))
+                  (declare cell-or-new (Optional (coalton/cell:Cell Integer) -> coalton/cell:Cell Integer))
+                  (define (cell-or-new o) (match o ((Some c) c) ((None) (coalton/cell:new 0))))")))
+      (is (zerop (count-tree-occurrences 'coalton-impl/runtime:unwrap-cl-some form)))
+      (eval form))
+    (let ((form (codegen-test-inspect
+                 "(declare unnest (Optional (Wrap (Optional Integer)) -> Integer))
+                  (define (unnest o) (match o ((Some (Wrap (Some x))) x) (_ 0)))")))
+      (is (plusp (count-tree-occurrences 'coalton-impl/runtime:unwrap-cl-some form)))
+      (eval form))
+    (is (= 3 (codegen-test-eval "(unbox (Some (Wrap (Box 3))))")))
+    (is (= 3 (codegen-test-eval "(unnest (Some (Wrap (Some 3))))")))
+    (is (= 0 (codegen-test-eval "(unnest (Some (Wrap None)))")))))
+
+(deftest some-readers-distrust-user-native-types ()
+  ;; The unit being generated redefines PAYLOAD-REP, so its earlier definition
+  ;; in this image must not decide whether Some's field is unwrapped.
+  (with-codegen-test-environment
+    (eval `(deftype ,(intern "PAYLOAD-REP") () 'integer))
+    (let* ((*features* (cons ':coalton-lisp-toplevel *features*))
+           (form (codegen-test-inspect
+                  "(lisp-toplevel () (cl:deftype payload-rep () 'cl:t))
+                   (repr :native payload-rep) (define-type Payload)
+                   (declare hidden-none (Void -> Payload))
+                   (define (hidden-none) (lisp (-> Payload) () coalton-impl/runtime:cl-none))
+                   (declare payload-none? (Optional Payload -> Boolean))
+                   (define (payload-none? o)
+                     (match o
+                       ((Some p) (lisp (-> Boolean) (p) (cl:eq p coalton-impl/runtime:cl-none)))
+                       ((None) False)))")))
+      (eval form))
+    (is (eq t (codegen-test-eval "(payload-none? (Some (hidden-none)))")))))
+
 (deftest handler-witnesses-preserve-independent-comparisons ()
   (with-codegen-test-environment
     (codegen-test-event-recorder)

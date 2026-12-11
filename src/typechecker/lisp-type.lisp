@@ -10,7 +10,8 @@
    (#:unify #:coalton-impl/typechecker/unify)
    (#:util #:coalton-impl/util))
   (:export
-   #:lisp-type))
+   #:lisp-type
+   #:expand-transparent))
 
 (in-package #:coalton-impl/typechecker/lisp-type)
 
@@ -93,18 +94,25 @@ maps names in the SCC being defined to their known Lisp types, or * if not yet k
            (t (util:coalton-bug "Unable to produce lisp type for ~S" ty))))
 
        (transparent-representation (ty entry seen)
-         ;; Permit e.g. (Id (Id F64)), but stop direct, mutual and growing
-         ;; recursive expansions, even when the indices change at every step.
-         (let* ((name (type-entry-name entry))
-                (size (application-size ty))
-                (previous (assoc name seen)))
-           (when (and previous (>= size (cdr previous)))
-             (return-from transparent-representation t))
-           (let* ((constructor (first (type-entry-constructors entry)))
-                  (signature (qualified-ty-type (fresh-inst (lookup-value-type env constructor))))
-                  (field (function-type-from signature)))
-             (multiple-value-bind (subs possible-p)
-                 (unify:try-unify nil (function-return-type signature) ty ':all)
-               (representation (if possible-p (subs:apply-substitution subs field) field)
-                               (acons name size seen)))))))
+         (multiple-value-bind (field seen) (expand-transparent ty entry env seen)
+           (if field
+               (representation field seen)
+               t))))
     (representation ty nil)))
+
+(defun expand-transparent (ty entry env seen)
+  "Return the field type of TY, an instance of the transparent type ENTRY, and
+SEEN extended with this expansion. Return NIL when the expansion would not
+shrink: this permits e.g. (Id (Id F64)), but stops direct, mutual and growing
+recursive expansions, even when the indices change at every step."
+  (let* ((name (type-entry-name entry))
+         (size (application-size ty))
+         (previous (assoc name seen)))
+    (unless (and previous (>= size (cdr previous)))
+      (let* ((constructor (first (type-entry-constructors entry)))
+             (signature (qualified-ty-type (fresh-inst (lookup-value-type env constructor))))
+             (field (function-type-from signature)))
+        (multiple-value-bind (subs possible-p)
+            (unify:try-unify nil (function-return-type signature) ty ':all)
+          (values (if possible-p (subs:apply-substitution subs field) field)
+                  (acons name size seen)))))))

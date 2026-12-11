@@ -162,6 +162,53 @@ Returns (VALUES CORE-PATTERN NEW-BINDINGS)."
   (let ((head (tc:base-type (match-column-type column))))
     (and (tc:tycon-p head) (tc:tycon-name head))))
 
+(defun stable-type-specifier-p (spec)
+  "Is SPEC built only from COMMON-LISP symbols and types declared with
+UTIL:DECLARE-STABLE-TYPE? These are defined before any Coalton code is compiled
+and are never redefined, so SUBTYPEP can answer for them at macroexpansion time."
+  (typecase spec
+    (symbol
+     (or (eq (symbol-package spec) (find-package "COMMON-LISP"))
+         (util:stable-type-p spec)))
+    (cons
+     (and (stable-type-specifier-p (car spec))
+          (stable-type-specifier-p (cdr spec))))
+    (t t)))
+
+(defun may-be-cl-optional-p (ty env)
+  "Return NIL if no value of TY is represented by a CL-OPTIONAL, and true
+otherwise, including when this is not known.
+
+Coalton types are classified using ENV, so their Lisp definitions, which may
+still be part of the code being generated, need not exist yet."
+  (labels
+      ((maybe (ty seen)
+         (typecase ty
+           (tc:tyvar t)
+           ((or tc:tycon tc:tapp)
+            (let* ((head (tc:base-type ty))
+                   (entry (and (tc:tycon-p head)
+                               (tc:lookup-type env (tc:tycon-name head) :no-error t)))
+                   (repr (and entry (tc:type-entry-explicit-repr entry))))
+              (cond
+                ((null entry) t)
+                ((tc:type-entry-newtype entry)
+                 (multiple-value-bind (field seen) (tc:expand-transparent ty entry env seen)
+                   (or (null field) (maybe field seen))))
+                ((and (consp repr) (eq (first repr) ':native))
+                 ;; Other native types may be undefined or about to be redefined.
+                 (let ((native (second repr)))
+                   (not (and (stable-type-specifier-p native)
+                             (subtypep native '(not coalton-impl/runtime/optional::cl-optional))))))
+                ;; Enum, struct, class, exception, Arrow, LispArray and Complex.
+                (t nil))))
+           (tc:function-ty nil)
+           (tc:forall-ty
+            (and (null (tc:forall-ty-predicates ty))
+                 (maybe (tc:forall-ty-body ty) seen)))
+           (t t))))
+    (maybe ty nil)))
+
 (defun constructor-field-readers (ctor fields type-entry env)
   "Field readers for this proven constructor instance. NIL denotes identity."
   (let ((name (tc:constructor-entry-name ctor)))
@@ -172,10 +219,8 @@ Returns (VALUES CORE-PATTERN NEW-BINDINGS)."
       ((eq name 'coalton:Some)
        ;; An Optional holds its value directly unless it is itself represented
        ;; by CL-OPTIONAL. Only use the field type justified on this edge.
-       (let ((inner (tc:lisp-type (first fields) env)))
-         (list (unless (and (not (eq inner t))
-                            (subtypep inner '(not coalton-impl/runtime/optional::cl-optional)))
-                 'rt:unwrap-cl-some))))
+       (list (and (may-be-cl-optional-p (first fields) env)
+                  'rt:unwrap-cl-some)))
       (t
        (loop :with class := (tc:constructor-entry-classname ctor)
              :for i :below (length fields)

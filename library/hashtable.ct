@@ -29,6 +29,8 @@
 #+coalton-release
 (cl:declaim #.coalton-impl/settings:*coalton-optimize-library*)
 
+(coalton-impl/util:declare-stable-type shim:hash-table-type)
+
 (coalton-toplevel
   ;;
   ;; HashTable
