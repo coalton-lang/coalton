@@ -172,17 +172,23 @@ Returns (values SOURCE-PATHNAME COMPILED-PATHNAME)."
 
 (defun collect-compiler-error (program)
   (let ((source (source:make-source-string program :name "test"))
-        (saved-environment entry:*global-environment*))
+        (saved-environment entry:*global-environment*)
+        (outer-restarts (compute-restarts)))
     (unwind-protect
          (handler-case
              (handler-bind ((simple-error
+                              ;; Test-file suites reuse type names, so the
+                              ;; host Lisp may report an incompatible
+                              ;; DEFSTRUCT or DEFCLASS redefinition as a
+                              ;; continuable SIMPLE-ERROR. Accept only a
+                              ;; CONTINUE restart established during this
+                              ;; compilation, never one from the caller.
                               (lambda (c)
-                                (if (search "incompatibly with the current definition"
-                                            (princ-to-string c))
-                                    (progn
-                                      (format t "~%;; Allowing redefinition and continuing.~%")
-                                      (invoke-restart 'continue))
-                                    (signal c))))
+                                (let ((restart (find-restart 'continue c)))
+                                  (when (and restart
+                                             (not (member restart outer-restarts)))
+                                    (format t "~%;; Allowing redefinition and continuing.~%")
+                                    (invoke-restart restart)))))
                             ;; Test-file suites intentionally reuse package and
                             ;; type names across cases, which can trigger
                             ;; incidental redefinition style warnings on SBCL.
