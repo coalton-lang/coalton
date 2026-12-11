@@ -126,13 +126,15 @@
   (dolist (type '("F32" "F64"))
     (with-codegen-test-environment
       (codegen-test-compile
-       (format nil "(declare compare-pair (~A * ~A -> Boolean * Boolean * Boolean * Boolean * ~A * ~A))
-                    (define (compare-pair x y)
-                      (values (< x y) (<= x y) (> x y) (>= x y) (min x y) (max x y)))"
-               type type type type))
+       (format nil "(declare compare-pair (~A * ~A -> Boolean * Boolean * Boolean * Boolean))
+                    (define (compare-pair x y) (values (< x y) (<= x y) (> x y) (>= x y)))"
+               type type))
       (is (zerop (%count-direct-calls-if (coalton:lookup-code (intern "COMPARE-PAIR"))
                                          (constantly t)))
-          "Concrete ~A order operations should not call out to another function." type))))
+          "Concrete ~A predicates should not call out to another function." type)
+      (let ((code (codegen-test-generated-lisp "COMPARE-PAIR")))
+        (is (= 4 (loop :for op :in '(< <= > >=) :sum (count-tree-occurrences op code))))
+        (is (zerop (count-tree-occurrences 'float-features:float-nan-p code)))))))
 
 (defun monomorphizer-test-calls (root prefix)
   (let ((calls nil))

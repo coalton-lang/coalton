@@ -2180,7 +2180,7 @@ No rationality decision or coefficient-dependent precision is needed."
         ((EQ) True)
         (_ False))))
 
-  (define-instance (Ord RealAlgebraic)
+  (define-total-order RealAlgebraic
     (inline)
     (define (<=> a b)
       (compare-certified a b)))

@@ -1,5 +1,12 @@
 (in-package #:coalton-tests)
 
+(deftest bare-floats-cannot-supply-a-total-order ()
+  (dolist (type '("F32" "F64" "coalton/xmath/big-float:BigFloat"))
+    (signals tc:tc-error
+      (check-coalton-types (format nil "(define (bad) (coalton/list:sort (the (List ~A) [1 0])))" type))))
+  (signals tc:tc-error
+    (check-coalton-types "(define (bad) (coalton/ordmap:insert coalton/ordmap:empty 1.0d0 True))")))
+
 (deftest exact-algorithms-require-their-coefficient-laws ()
   (dolist (form '("(coalton/math:exact-quot (the F64 1.0d-300) 1.0d300)"
                   "(coalton/math:quotrem (the (coalton/xmath/polynomial:Polynomial F64) one) one)"

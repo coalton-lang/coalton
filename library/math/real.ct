@@ -41,7 +41,7 @@
 (cl:declaim #.coalton-impl/settings:*coalton-optimize-library*)
 
 (coalton-toplevel
-  (define-class ((Ord :a) (Ring :a) => Quantizable :a)
+  (define-class ((PartialOrd :a) (Ring :a) => Quantizable :a)
     "Integer rounding for finite real values (or the real projection specified by an instance).
 
 Interpreting the results as mathematical integers, $\\lfloor x\\rfloor\\le x<\\lfloor x\\rfloor+1$ and $\\lceil x\\rceil-1<x\\le\\lceil x\\rceil$. They coincide exactly at integers. `proper` returns the integer truncated toward zero and a remainder of the same sign as $x$ or zero, of magnitude less than one.

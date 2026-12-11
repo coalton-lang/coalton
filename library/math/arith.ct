@@ -40,6 +40,8 @@
    #:IEEEFloat
    #:nan
    #:nan?
+   #:float-total-compare
+   #:OrderedFloat
    #:neg
    #:negate
    #:abs
@@ -181,7 +183,8 @@ For types with `AdditiveGroup :a`, `negative-infinity` is `(neg infinity)`. For 
   (define-class (Transfinite :a => IEEEFloat :a)
     "Floating-point types supporting an IEEE 754 indeterminate Not-a-Number (`nan`) value.
 
-`F32`, `F64` and `BigFloat` retain IEEE equality (a NaN is unequal to everything, including itself). Their sorting order `<=>` places all NaNs before every non-NaN and returns `EQ` between two NaNs. Ordered predicates, `min` and `max` use that sorting order, not IEEE unordered comparison.
+`F32`, `F64` and `BigFloat` use IEEE partial comparison: a NaN is unordered and unequal to everything, including itself. Use `float-total-compare` explicitly to sort them or `OrderedFloat` to use them as ordered keys.
+When a type implements both `IEEEFloat` and `PartialOrd`, its non-NaN values must be totally ordered.
 
 Laws:
 - `(nan? nan) == True`
@@ -189,6 +192,25 @@ Laws:
 - `(infinite? nan) == False`"
     (nan :a)
     (nan? (:a -> Boolean)))
+
+  (declare float-total-compare ((IEEEFloat :a) (PartialOrd :a) => :a * :a -> Ordering))
+  (define (float-total-compare x y)
+    "Compare floats for sorting: all NaNs form one equivalence class before every number, and the two signed zeros tie. This is a numerical sorting policy, not an ordering of bit patterns."
+    (cond
+      ((nan? x) (if (nan? y) EQ LT))
+      ((nan? y) GT)
+      (True (expect "Non-NaN floats must be comparable." (partial-compare x y)))))
+
+  (repr :transparent)
+  (define-type (OrderedFloat :a)
+    "A float used as an ordered key. Both equality and ordering use `float-total-compare`."
+    (OrderedFloat :a))
+
+  (define-instance ((IEEEFloat :a) (PartialOrd :a) => Eq (OrderedFloat :a))
+    (define (== (OrderedFloat a) (OrderedFloat b)) (== (float-total-compare a b) EQ)))
+
+  (define-total-order ((IEEEFloat :a) (PartialOrd :a) => (OrderedFloat :a))
+    (define (<=> (OrderedFloat a) (OrderedFloat b)) (float-total-compare a b)))
 
   (declare negative-infinity ((Transfinite :a) (AdditiveGroup :a) => :a))
   (define negative-infinity
@@ -251,7 +273,7 @@ Laws:
           (cl:and (float-features:float-NaN-p x) cl:t)))))
 
   (inline)
-  (declare abs ((Ord :a) (AdditiveGroup :a) => :a -> :a))
+  (declare abs ((PartialOrd :a) (AdditiveGroup :a) => :a -> :a))
   (define (abs x)
     "Absolute value of `x`."
     (if (< x zero)
@@ -259,7 +281,7 @@ Laws:
         x))
 
   (inline)
-  (declare sign ((Ord :a) (Additive :a) (AdditiveGroup :b) (Multiplicative :b) => :a -> :b))
+  (declare sign ((PartialOrd :a) (Additive :a) (AdditiveGroup :b) (Multiplicative :b) => :a -> :b))
   (define (sign x)
     "The sign of `x`, where `(sign zero) == zero`."
     (cond
@@ -287,25 +309,25 @@ Laws:
     (- num one))
 
   (inline)
-  (declare positive? ((Additive :a) (Ord :a) => :a -> Boolean))
+  (declare positive? ((Additive :a) (PartialOrd :a) => :a -> Boolean))
   (define (positive? x)
     "Is `x` positive?"
     (> x zero))
 
   (inline)
-  (declare negative? ((Additive :a) (Ord :a) => :a -> Boolean))
+  (declare negative? ((Additive :a) (PartialOrd :a) => :a -> Boolean))
   (define (negative? x)
     "Is `x` negative?"
     (< x zero))
 
   (inline)
-  (declare nonpositive? ((Additive :a) (Ord :a) => :a -> Boolean))
+  (declare nonpositive? ((Additive :a) (PartialOrd :a) => :a -> Boolean))
   (define (nonpositive? x)
     "Is `x` not positive?"
     (<= x zero))
 
   (inline)
-  (declare nonnegative? ((Additive :a) (Ord :a) => :a -> Boolean))
+  (declare nonnegative? ((Additive :a) (PartialOrd :a) => :a -> Boolean))
   (define (nonnegative? x)
     "Is `x` not negative?"
     (>= x zero))

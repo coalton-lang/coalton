@@ -75,7 +75,7 @@
     (define (default)
       #\Space))
 
-  (define-instance (Ord Char)
+  (define-total-order Char
     (inline)
     (define (<=> x y)
       (if (== x y)

@@ -13,14 +13,14 @@
     (things (vector:Vector (DerivingThing :a)))))
 
 (coalton-toplevel
-  (derive Eq Ord)
+  (derive Eq PartialOrd Ord)
   (define-type (DeriveTree :t)
     DeriveLeaf
     (DeriveNode :t (DeriveTree :t) (DeriveTree :t))
     (DeriveBud :t)))
 
 (coalton-toplevel
-  (derive Eq Ord)
+  (derive Eq PartialOrd Ord)
   (define-struct (DeriveOrdPair :a)
     (major Integer)
     (minor :a))
@@ -28,9 +28,14 @@
   (derive Eq)
   (define-type Uncompared Uncompared)
 
-  (define-instance (Ord Uncompared)
+  (define-total-order Uncompared
     (define (<=> _ _)
-      (error "Derived Ord compared a field after the ordering was decided."))))
+      (error "Derived Ord compared a field after the ordering was decided.")))
+
+  (derive Eq)
+  (define-type DiscretePoint LeftPoint RightPoint)
+  (define-instance (PartialOrd DiscretePoint)
+    (define (partial-compare a b) (if (== a b) (Some EQ) None))))
 
 (coalton-toplevel
   (derive Eq Hash)
@@ -90,6 +95,21 @@
   (is (== GT (<=> (DeriveOrdPair 2 Uncompared) (DeriveOrdPair 1 Uncompared))))
   (is (== LT (<=> (DeriveOrdPair 1 "a") (DeriveOrdPair 1 "b"))))
   (is (== EQ (<=> (DeriveOrdPair 1 "a") (DeriveOrdPair 1 "a")))))
+
+(define-test derived-partial-order-short-circuits ()
+  (let n = (the F64 math:nan))
+  (is (== (partial-compare (DeriveOrdPair 1 n) (DeriveOrdPair 2 n)) (Some LT)))
+  (is (== (partial-compare (DeriveOrdPair 1 n) (DeriveOrdPair 1 n)) None))
+  (is (== (partial-compare #[n 0] #[n 1]) None))
+  (let xs = (the (seq:Seq F64) [n]))
+  (is (not (== xs xs)))
+  (is (== (partial-compare xs xs) None)))
+
+(define-test incomparable-points-have-no-extremum ()
+  (is (not (or (<= LeftPoint RightPoint) (>= LeftPoint RightPoint))))
+  (is (== (min LeftPoint LeftPoint) LeftPoint))
+  (is (catch (progn (min LeftPoint RightPoint) False) ((the Panic _) True)))
+  (is (catch (progn (max RightPoint LeftPoint) False) ((the Panic _) True))))
 
 (define-test derive-recursive-test ()
   "Ensure deriving works for single recursive types."
@@ -155,7 +175,7 @@
     (check-coalton-types
      "(derive Eq)
       (define-type EqOnly EqOnly)
-      (derive Eq Ord)
+      (derive Eq PartialOrd Ord)
       (define-type (OrdBox :a) (OrdBox :a))
       (define (compare-eq-only)
         (<=> (OrdBox EqOnly) (OrdBox EqOnly)))")))

@@ -251,7 +251,7 @@ instance. Use `AD` when a comparison should inspect only $a$."
       (match a
         ((complex::%Complex _ b) b))))
 
-  (define-instance ((Polar :t) (Elementary :t) (Ord :t) => Polar (Dual :t))
+  (define-instance ((Polar :t) (Elementary :t) (PartialOrd :t) => Polar (Dual :t))
     (inline)
     (define (phase z)
       ;; Choosing a quadrant is a comparison of primals, not an order on Dual.
@@ -297,8 +297,9 @@ instance. Use `AD` when a comparison should inspect only $a$."
   (repr :transparent)
   (define-type (AD :a)
     "A forward-mode differentiation view of a `Dual`. It has the same runtime
-representation and arithmetic, but `Eq`, `Ord` and `Hash` observe only the
-primal value. This follows the branch taken by an unseeded scalar; it does
+representation and arithmetic, but equality, comparison and hashing observe
+only the primal value. Its order is partial or total according to the primal
+type. This follows the branch taken by an unseeded scalar; it does
 not make a piecewise function differentiable at a branch boundary. Unwrap
 with the `AD` pattern to compare both coefficients as algebraic data."
     (AD (Dual :a)))
@@ -324,6 +325,10 @@ with the `AD` pattern to compare both coefficients as algebraic data."
   (define-instance (Eq :a => Eq (AD :a))
     (inline)
     (define (== x y) (== (primal x) (primal y))))
+
+  (define-instance (PartialOrd :a => PartialOrd (AD :a))
+    (inline)
+    (define (partial-compare x y) (partial-compare (primal x) (primal y))))
 
   (define-instance (Ord :a => Ord (AD :a))
     (inline)
@@ -427,7 +432,7 @@ with the `AD` pattern to compare both coefficients as algebraic data."
     (inline)
     (define (imag-part (complex::%Complex _ b)) b))
 
-  (define-instance ((Polar :a) (Elementary :a) (Ord :a) => Polar (AD :a))
+  (define-instance ((Polar :a) (Elementary :a) (PartialOrd :a) => Polar (AD :a))
     (define (phase z) (atan2 (imag-part z) (real-part z)))
     (define (polar z) (values (magnitude z) (phase z))))
 

@@ -8,9 +8,8 @@
   (== (:a * :a -> Boolean)))
 
 ;; Defining a class with a context
-(define-class (Eq :a => Ord :a)
-  (< (:a * :a -> Boolean))
-  ...)
+(define-class (PartialOrd :a => Ord :a)
+  (<=> (:a * :a -> Ordering)))
 
 ;; Defining an instance of a class
 (define-instance (Eq Boolean)

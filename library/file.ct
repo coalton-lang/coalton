@@ -141,7 +141,7 @@ trailing slash.")
       (lisp (:clonable t :flushable t) (-> Boolean) (a b)
         (cl:equalp a b))))
 
-  (define-instance (Ord Pathname)
+  (define-total-order Pathname
     (define (<=> p q)
       (<=> (the String (into p))
            (the String (into q))))))

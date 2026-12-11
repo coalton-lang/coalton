@@ -81,7 +81,7 @@ signature you will write:
 | Add, subtract, multiply, use integer literals, test `==` | `+`, `-`, `neg`, `*`, `zero`, `one`, `from-int`, `==` | `Num :a` |
 | Divide or take reciprocals | `/`, `recip`, `^^` | `Reciprocable :a` |
 | Integer quotients, remainders, parity, bit shifts | `quot`, `rem`, `quotrem`, `div`, `mod`, `divmod`, `to-integer`, `even?`, `odd?`, `lsh`, `rsh` | `Integral :a` |
-| Compare values, take absolute values or extrema | `<`, `<=`, `>`, `>=`, `abs`, `min`, `max` | `Ord :a` |
+| Compare values or take extrema | `<`, `<=`, `>`, `>=`, `min`, `max` | `PartialOrd :a` (`abs` also needs `AdditiveGroup :a`) |
 
 ### Negation and Subtraction
 
@@ -146,8 +146,9 @@ exponent you have:
 
 ```mermaid
 graph TD
+    PartialOrd --> Ord
     Ord --> Bounded
-    Ord --> Quantizable
+    PartialOrd --> Quantizable
     Ring --> Quantizable
     Transfinite --> IEEEFloat
     Reciprocable --> Elementary
@@ -166,13 +167,43 @@ and extended number systems represent infinite and indeterminate values:
 - **`Transfinite :a`**: types with an infinity representation (`infinity`, `negative-infinity`, `infinite?`, `finite?`).
 - **`IEEEFloat :a`**: floating-point types supporting IEEE 754 Not-a-Number (`nan`, `nan?`).
 
-`F32`, `F64` and `BigFloat` place NaNs before all other values for sorting
-with `<=>` and its derived comparisons. Two NaNs compare `EQ` for ordering,
-but `(== nan nan)` is false. Use `nan?` to test for NaN. For `F32` and
-`F64`, positive and negative zero compare equal and have the same hash.
-With specialization enabled, direct calls to `<`, `<=`, `>`, `>=`, `min`,
-and `max` on known `F32` or `F64` operands inline this same order. On a
-tie, `min` and `max` return their second argument, including its zero sign.
+`F32`, `F64`, and `BigFloat` have `PartialOrd`, **not** `Ord`. When either
+operand is NaN, `<`, `<=`, `>`, `>=`, and `==` all return `False`, and
+`partial-compare` returns `None`. In particular `>=` is not the negation
+of `<`. Use `nan?` to recognize NaN. Under Coalton's normal floating-point
+environment, direct comparisons on known `F32` or `F64` operands specialize
+to the native predicates without testing for NaN first. If host Lisp code
+enables invalid-operation traps, a native comparison involving NaN may signal.
+
+`min` and `max` ignore a single NaN; two NaNs give NaN. On a tie they
+return the second operand. Positive and negative zero compare equal and
+have the same hash.
+
+Sorting needs a **total** order. Choose one explicitly with `sortBy`, or
+wrap floats in `math:OrderedFloat` to use them as `OrdMap` or `OrdTree`
+keys. Coalton's `math:float-total-compare` groups all NaNs before all
+numbers and treats the two signed zeros as equal. This preserves the
+numerical sorting convention; it does not sort by IEEE bit patterns.
+An `IEEEFloat` type that provides `PartialOrd` must make every pair of
+non-NaN values comparable for this policy to yield a total order.
+
+```lisp
+(coalton
+  (map math:nan?
+       (coalton/list:sortBy math:float-total-compare [2.0d0 math:nan -1.0d0])))
+;; => (True False False)
+
+(coalton
+  (let ((key (math:OrderedFloat (the F64 math:nan))))
+    (coalton/ordmap:lookup (coalton/ordmap:insert coalton/ordmap:empty key 7) key)))
+;; => (Some 7)
+```
+
+In generic code, use `PartialOrd` for numerical predicates and `Ord` for
+`<=>` or default sorting. To migrate a hand-written total order, change
+`(define-instance (Ord T) ...)` to `(define-total-order T ...)` and keep
+the existing `<=>` definition. The macro supplies both instances from
+that one comparison. For a structural order, use `(derive Eq PartialOrd Ord)`.
 
 #### Rounding and Approximation (`coalton/math/real`)
 
@@ -184,10 +215,11 @@ number of binary digits in another numeric representation:
 - **`Rationalizable :a`**: `(simplest-fraction bits x)` returns a fraction of least positive denominator in the **closed** tolerance interval, breaking ties by least absolute numerator. `simplest-fraction-between` takes two exact rational endpoints. `CReal` supplies an approximation oracle, not decidable endpoint comparisons: use `rational-approx` or `cr:rationalize` for a guaranteed approximation without global minimality.
 
 Computable reals (`cr` below is `coalton/xmath/computable-reals`) have `Ring`
-but not `Eq`, `Ord`, `Num`, or `Hash`. Instead of setting a comparison
+but not `Eq`, `PartialOrd`, `Ord`, `Num`, or `Hash`. Instead of setting a comparison
 threshold, pass a bit budget to `(cr:compare-at bits x y)`. It returns
 `Some LT` or `Some GT` only for strictly separated enclosures, `Some EQ` for
 equal stored rationals, and `None` if the budget does not settle the order.
+Here `None` means *unknown at this precision*, not unordered as with NaN.
 For example, `(cr:compare-at 0 (into 1/3) (/ 2 6))` certifies equality;
 comparing an opaque value such as `(sqrt 2)` with itself does not.
 `cr:floor-at`, `cr:ceiling-at`, `cr:truncate-at`, and `cr:round-at` likewise
@@ -209,7 +241,7 @@ implement the subset they support:
 `magnitude` uses the scalar `hypot` method, so it avoids unnecessary overflow
 even in polymorphic code. The hyperbolic functions likewise dispatch through
 `Exponentiable`, and `atan2` through `Elementary`. Only the `atan2` method
-requires `Ord`, not the entire class. To retain the algebraic formulas in
+requires `PartialOrd`, not the entire class. To retain the algebraic formulas in
 custom instances, forward these methods to their `canonical-` counterparts
 (for example, `canonical-hypot`, `canonical-sinh`, or `canonical-atan2`).
 These helpers compose ordinary operations; they do not promise single rounding.

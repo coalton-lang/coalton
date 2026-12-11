@@ -311,7 +311,7 @@
                            (search xs (+ n 1))))))))
       (search xs 0)))
 
-  (declare range ((Num :int) (Ord :int) => :int * :int -> List :int))
+  (declare range ((Num :int) (PartialOrd :int) => :int * :int -> List :int))
   (define (range start end)
     "Returns a list containing the numbers from START to END inclusive, counting by 1.
 
@@ -322,9 +322,11 @@
     (5 4 3 2)
 "
     (let ((inner (fn (x end a)
-                   (if (> x end)
-                       a
-                       (inner (+ 1 x) end (Cons x a))))))
+                   (cond
+                     ((< x end) (inner (+ 1 x) end (Cons x a)))
+                     ((== x end) (Cons x a))
+                     ((> x end) a)
+                     (True (error "range: incomparable bounds."))))))
       (if (<= start end)
           (%reverse! (inner start end Nil))
           (inner end start Nil))))
@@ -630,27 +632,25 @@
                       -> (Optional :a)))
   (define (optimumBy f xs)
     "Returns an optimum according to a total order."
+    (%reduce1 (fn (best item) (if (f item best) item best)) xs))
+
+  (declare %reduce1 ((:a * :a -> :a) * List :a -> Optional :a))
+  (define (%reduce1 f xs)
     (match xs
       ((Nil) None)
-      ((Cons x xs)
-       (Some
-        (fold (fn (opt x)
-                (if (f x opt)
-                    x
-                    opt))
-              x xs)))))
+      ((Cons x more) (Some (fold f x more)))))
 
   (inline)
-  (declare maximum (Ord :a => ((List :a) -> (Optional :a))))
+  (declare maximum (PartialOrd :a => ((List :a) -> (Optional :a))))
   (define (maximum l)
-    "Returns a greatest element of a list, or `None`."
-    (optimumBy > l))
+    "Reduce a nonempty list with `max`, keeping the first on ties. Return `None` for an empty list."
+    (%reduce1 (fn (best item) (max item best)) l))
 
   (inline)
-  (declare minimum (Ord :a => ((List :a) -> (Optional :a))))
+  (declare minimum (PartialOrd :a => ((List :a) -> (Optional :a))))
   (define (minimum l)
-    "Returns a least element of a list, or `None`."
-    (optimumBy < l))
+    "Reduce a nonempty list with `min`, keeping the first on ties. Return `None` for an empty list."
+    (%reduce1 (fn (best item) (min item best)) l))
 
   (inline)
   (declare sum (Additive :a => ((List :a) -> :a)))
@@ -737,6 +737,17 @@ This function is equivalent to all size-`n` elements of `(combs l)`."
          (match b
            ((Nil) True)
            (_ False))))))
+
+  (define-instance (PartialOrd :a => PartialOrd (List :a))
+    (define (partial-compare xs ys)
+      (match (Tuple xs ys)
+        ((Tuple (Nil) (Nil)) (Some EQ))
+        ((Tuple (Nil) _) (Some LT))
+        ((Tuple _ (Nil)) (Some GT))
+        ((Tuple (Cons x more-xs) (Cons y more-ys))
+         (match (partial-compare x y)
+           ((Some (EQ)) (partial-compare more-xs more-ys))
+           (order order))))))
 
   ;; <=> on lists uses lexicographic order, like strings.
   ;; Nil is the smallest list, and is LT any non-nil list.

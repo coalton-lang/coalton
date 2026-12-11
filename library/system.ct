@@ -49,7 +49,7 @@
         (trivial-garbage:gc :full cl:t)
         (cl:values))))
 
-  (declare sleep ((Ord :a) (Additive :a) (math:Approximable :a Fraction) => :a -> Void))
+  (declare sleep ((PartialOrd :a) (Additive :a) (math:Approximable :a Fraction) => :a -> Void))
   (define (sleep n)
     "Sleep for `n` seconds, where `n` can be of any type that can be approximated as a `Fraction`."
     (if (math:negative? n)

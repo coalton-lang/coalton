@@ -48,7 +48,7 @@ that its first note mentions NOTE. Return the condition."
       (declare (ignore type accessors))
       (is (equal (mapcar #'tc:ty-predicate-class preds)
                  '(coalton/classes:HasAdd coalton/classes:Eq coalton/classes:Ring
-                   coalton/classes:Ring coalton/classes:Ord)))
+                   coalton/classes:Ring coalton/classes:PartialOrd)))
       (destructuring-bind (add comparison less-than)
           (coalton-impl/typechecker/expression:node-values-nodes node)
         (flet ((classes (node)
@@ -58,7 +58,7 @@ that its first note mentions NOTE. Return the condition."
           (is (equal (classes add) '(coalton/classes:HasAdd)))
           (is (equal (classes (coalton-impl/typechecker/expression:node-application-rator comparison))
                      '(coalton/classes:Eq)))
-          (is (equal (classes less-than) '(coalton/classes:Ord))))))))
+          (is (equal (classes less-than) '(coalton/classes:PartialOrd))))))))
 
 (deftest test-toplevel-binding-substitutions-stay-local ()
   (with-codegen-test-environment
@@ -6082,10 +6082,10 @@ for the types in INSTANCES (:integer and :string), and then FORMS."
    '("mk-assoc-default" . "(Void -> coalton/seq:Seq (Tuple Boolean Boolean))")
    '("mk-seq-comprehension-default" . "(Void -> coalton/seq:Seq Boolean)")
    '("mk-seq-comprehension-underscore" . "(Void -> coalton/seq:Seq Boolean)")
-   '("mk-seq-below-default" . "((Ring :num) (Ord :num) => (Void -> coalton/seq:Seq :num))")
+   '("mk-seq-below-default" . "((Ring :num) (PartialOrd :num) => (Void -> coalton/seq:Seq :num))")
    '("mk-assoc-comprehension-default" . "(Void -> coalton/seq:Seq (Tuple Boolean Boolean))")
    '("mk-assoc-comprehension-underscore" . "(Void -> coalton/seq:Seq (Tuple Boolean Boolean))")
-   '("mk-assoc-below-default" . "((Ring :num) (Ord :num) => (Void -> coalton/seq:Seq (Tuple :num :num)))")))
+   '("mk-assoc-below-default" . "((Ring :num) (PartialOrd :num) => (Void -> coalton/seq:Seq (Tuple :num :num)))")))
 
 (deftest test-function-implicit-progn ()
   (check-coalton-types

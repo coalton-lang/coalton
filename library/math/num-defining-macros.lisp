@@ -29,7 +29,6 @@
    #:%wrap-signed
    #:define-eq
    #:define-ord
-   #:define-float-ord
    #:define-num-checked
    #:%handle-8bit-overflow
    #:%handle-16bit-overflow
@@ -69,63 +68,36 @@
 
 
 ;;; Utilities to define Ord types.
-(cl:defmacro define-float-ord (type)
-  (cl:let ((less (coalton-impl/util:mksym cl:t type "-<")))
-    `(progn
-       (define-instance (Ord ,type)
-         (inline)
-         (define (<=> a b)
-           (cond
-             ((nan? a) (if (nan? b) EQ LT))
-             ((nan? b) GT)
-             (True
-              (lisp (-> Ordering) (a b)
-                (cl:cond ((cl:< a b) LT) ((cl:> a b) GT) (cl:t EQ)))))))
-
-       ;; Guard both operands before CL:<, which can trap on NaN. Derive
-       ;; the other operations from this order, choosing B on min/max ties.
-       ,@(cl:loop :for (op result body) :in
-                    `((< Boolean
-                         (coalton++:unsafe
-                           (lisp ,(coalton/math/arith::%native-real-options type) (-> Boolean) (a b)
-                             (to-boolean (cl:and (cl:not (ff:float-nan-p b))
-                                                 (cl:or (ff:float-nan-p a) (cl:< a b)))))))
-                      (> Boolean (,less b a))
-                      (<= Boolean (not (,less b a)))
-                      (>= Boolean (not (,less a b)))
-                      (min ,type (if (,less a b) a b))
-                      (max ,type (if (,less b a) a b)))
-                  :for spec := (coalton-impl/util:mksym cl:t type "-" op)
-                  :append `((specialize ,op ,spec (,type * ,type -> ,result))
-                            (inline)
-                            (declare ,spec (,type * ,type -> ,result))
-                            (define (,spec a b) ,body))))))
-
-(cl:defmacro define-ord (type)
-  (cl:let ((options (coalton/math/arith::%native-real-options type))
-           (>-spec (coalton-impl/util:mksym cl:t type "->"))
-           (>=-spec (coalton-impl/util:mksym cl:t type "->="))
-           (<-spec (coalton-impl/util:mksym cl:t type "-<"))
-           (<=-spec (coalton-impl/util:mksym cl:t type "-<="))
-           (min-spec (coalton-impl/util:mksym cl:t type "-MIN"))
-           (max-spec (coalton-impl/util:mksym cl:t type "-MAX")))
+(cl:defmacro define-ord (type cl:&key floatp)
+  (cl:let* ((options (coalton/math/arith::%native-real-options type))
+            ;; On CCL/x86, < and <= include unordered operands; > and >= do not.
+            (reverse-less-p #+ccl floatp #-ccl cl:nil)
+            (compare `(coalton++:unsafe
+                        (lisp ,options (-> Ordering) (a b)
+                          (cl:cond ((cl:< a b) LT) ((cl:> a b) GT) (cl:t EQ)))))
+            (>-spec (coalton-impl/util:mksym cl:t type "->"))
+            (>=-spec (coalton-impl/util:mksym cl:t type "->="))
+            (<-spec (coalton-impl/util:mksym cl:t type "-<"))
+            (<=-spec (coalton-impl/util:mksym cl:t type "-<="))
+            (min-spec (coalton-impl/util:mksym cl:t type "-MIN"))
+            (max-spec (coalton-impl/util:mksym cl:t type "-MAX")))
 
     ;; Generates the instance and specializations to use more direct
     ;; comparison functions when possible.
 
     `(progn
-       (define-instance (Ord ,type)
-         (inline)
-         (define (<=> a b)
-           (coalton++:unsafe
-             (lisp ,options (-> Ordering) (a b)
-               (cl:cond
-                 ((cl:< a b)
-                  LT)
-                 ((cl:> a b)
-                  GT)
-                 (cl:t
-                  EQ))))))
+       ,(cl:if floatp
+               `(define-instance (PartialOrd ,type)
+                  (inline)
+                  (define (partial-compare a b)
+                    (cond
+                      ((,>-spec b a) (Some LT))
+                      ((,>-spec a b) (Some GT))
+                      ((== a b) (Some EQ))
+                      (True None))))
+               `(define-total-order ,type
+                  (inline)
+                  (define (<=> a b) ,compare)))
 
        (specialize > ,>-spec (,type * ,type -> Boolean))
        (inline)
@@ -149,7 +121,7 @@
        (define (,<-spec a b)
          (coalton++:unsafe
            (lisp ,options (-> Boolean) (a b)
-             (to-boolean (cl:< a b)))))
+             (to-boolean ,(cl:if reverse-less-p '(cl:> b a) '(cl:< a b))))))
 
        (specialize <= ,<=-spec (,type * ,type -> Boolean))
        (inline)
@@ -157,7 +129,7 @@
        (define (,<=-spec a b)
          (coalton++:unsafe
            (lisp ,options (-> Boolean) (a b)
-             (to-boolean (cl:<= a b)))))
+             (to-boolean ,(cl:if reverse-less-p '(cl:>= b a) '(cl:<= a b))))))
 
        (specialize min ,min-spec (,type * ,type -> ,type))
        (inline)
@@ -165,7 +137,11 @@
        (define (,min-spec a b)
          (coalton++:unsafe
            (lisp ,options (-> ,type) (a b)
-             (cl:min a b))))
+             ,(cl:if floatp
+                     '(cl:if (cl:or (cl:> b a)
+                                    (cl:and (ff:float-nan-p b) (cl:not (ff:float-nan-p a))))
+                             a b)
+                     '(cl:min a b)))))
 
        (specialize max ,max-spec (,type * ,type -> ,type))
        (inline)
@@ -173,7 +149,11 @@
        (define (,max-spec a b)
          (coalton++:unsafe
            (lisp ,options (-> ,type) (a b)
-             (cl:max a b)))))))
+             ,(cl:if floatp
+                     '(cl:if (cl:or (cl:> a b)
+                                    (cl:and (ff:float-nan-p b) (cl:not (ff:float-nan-p a))))
+                             a b)
+                     '(cl:max a b))))))))
 
 
 ;;; Utilities to define integer overflow and wrapping Num instances.

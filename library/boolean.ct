@@ -22,7 +22,7 @@
       (lisp (:clonable t :flushable t) (-> Boolean) (x y)
         (cl:eq x y))))
 
-  (define-instance (Ord Boolean)
+  (define-total-order Boolean
     (inline)
     (define (<=> x y)
       (match x

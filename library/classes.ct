@@ -14,7 +14,7 @@
    #:Result #:Ok #:Err
    #:Eq #:==
    #:Hash
-   #:Ord #:Ordering #:LT #:EQ #:GT
+   #:PartialOrd #:partial-compare #:Ord #:define-total-order #:Ordering #:LT #:EQ #:GT
    #:<=> #:> #:< #:>= #:<=
    #:max
    #:min
@@ -263,6 +263,10 @@ The hash function must satisfy the invariant that `(== left right)` implies `(==
         ((Tuple (GT) (GT)) True)
         (_                 False))))
 
+  (define-instance (PartialOrd Ordering)
+    (inline)
+    (define (partial-compare a b) (Some (<=> a b))))
+
   (define-instance (Ord Ordering)
     (define (<=> a b)
       (match (Tuple a b)
@@ -276,51 +280,72 @@ The hash function must satisfy the invariant that `(== left right)` implies `(==
         ((Tuple (GT) (EQ)) GT)
         ((Tuple (GT) (GT)) EQ))))
 
-  (define-class (Eq :a => Ord :a)
-    "Types whose values can be ordered. For an exact total order, comparison is transitive and returns `EQ` exactly when `==` is true. Floating-point sorting treats all NaNs as a single first equivalence class even though IEEE equality is false on NaN. An explicitly approximate instance, such as threshold comparison of computable reals, does not certify mathematical order or equality."
+  (define-class (Eq :a => PartialOrd :a)
+    "Comparison of possibly unordered values. `partial-compare` returns `Some EQ` exactly when `==` holds. Its strict order is transitive. All four relational predicates are false for an unordered pair."
+    (partial-compare
+     "Return `Some LT`, `Some EQ`, or `Some GT` for comparable values, and `None` otherwise."
+     (:a * :a -> Optional Ordering)))
+
+  (define-class (PartialOrd :a => Ord :a)
+    "A total order, suitable for sorting and ordered keys. `(partial-compare x y)` must agree with `(Some (<=> x y))` for every pair."
     (<=>
      "Given two objects, return their comparison (as an `Ordering` object)."
      (:a * :a -> Ordering)))
 
-  (declare > (Ord :a => :a * :a -> Boolean))
+  (declare > (PartialOrd :a => :a * :a -> Boolean))
   (define (> x y)
     "Is `x` greater than `y`?"
-    (== (<=> x y) GT))
+    (match (partial-compare x y)
+      ((Some (GT)) True)
+      (_ False)))
 
-  (declare < (Ord :a => :a * :a -> Boolean))
+  (declare < (PartialOrd :a => :a * :a -> Boolean))
   (define (< x y)
     "Is `x` less than `y`?"
-    (== (<=> x y) LT))
+    (match (partial-compare x y)
+      ((Some (LT)) True)
+      (_ False)))
 
-  (declare >= (Ord :a => :a * :a -> Boolean))
+  (declare >= (PartialOrd :a => :a * :a -> Boolean))
   (define (>= x y)
     "Is `x` greater than or equal to `y`?"
-    (let ((cmp (<=> x y)))
-      (if (== cmp LT)
-          False
-          True)))
+    (match (partial-compare x y)
+      ((Some (GT)) True)
+      ((Some (EQ)) True)
+      (_ False)))
 
-  (declare <= (Ord :a => :a * :a -> Boolean))
+  (declare <= (PartialOrd :a => :a * :a -> Boolean))
   (define (<= x y)
     "Is `x` less than or equal to `y`?"
-    (let ((cmp (<=> x y)))
-      (if (== cmp GT)
-          False
-          True)))
+    (match (partial-compare x y)
+      ((Some (LT)) True)
+      ((Some (EQ)) True)
+      (_ False)))
 
-  (declare max (Ord :a => :a * :a -> :a))
+  (declare unordered-extremum (PartialOrd :a => :a * :a -> :a))
+  (define (unordered-extremum x y)
+    (match (partial-compare x x)
+      ((None) y)
+      ((Some _)
+       (match (partial-compare y y)
+         ((None) x)
+         ((Some _) (error "Incomparable operands have no minimum or maximum."))))))
+
+  (declare max (PartialOrd :a => :a * :a -> :a))
   (define (max x y)
-    "Returns the greater element of `x` and `y`."
-    (if (> x y)
-        x
-        y))
+    "Return the greater operand, or the second on a tie. Ignore a lone NaN. Signal an error if both operands compare with themselves but not each other."
+    (match (partial-compare x y)
+      ((Some (GT)) x)
+      ((Some _) y)
+      ((None) (unordered-extremum x y))))
 
-  (declare min (Ord :a => :a * :a -> :a))
+  (declare min (PartialOrd :a => :a * :a -> :a))
   (define (min x y)
-    "Returns the lesser element of `x` and `y`."
-    (if (< x y)
-        x
-        y))
+    "Return the lesser operand, or the second on a tie. Ignore a lone NaN. Signal an error if both operands compare with themselves but not each other."
+    (match (partial-compare x y)
+      ((Some (LT)) x)
+      ((Some _) y)
+      ((None) (unordered-extremum x y))))
 
   ;;
   ;; Haskell
@@ -769,7 +794,7 @@ Typical `on-failure` continuations are:
   self)
 
 (cl:eval-when (:compile-toplevel :load-toplevel :execute)
-  (cl:defun %ring-instance-head (spec class-sym)
+  (cl:defun %instance-head (spec class-sym)
     (cl:if (cl:and (cl:consp spec)
                    (cl:member "=>" spec
                               :key (cl:lambda (x) (cl:and (cl:symbolp x) (cl:symbol-name x)))
@@ -811,6 +836,15 @@ Typical `on-failure` continuations are:
       (cl:if (cl:consp head)
              `(,(cl:first def-form) (neg ,@(cl:rest head)) ,@(cl:cddr def-form))
              `(,(cl:first def-form) neg ,@(cl:cddr def-form)))))
+
+  (define-toplevel-macro define-total-order (spec cl:&body body)
+    "Define `Ord` and its `PartialOrd` superclass from one `<=>` method. An `Eq` instance must already be available."
+    (cl:let ((x (cl:gensym "X")) (y (cl:gensym "Y")))
+      `(coalton:progn
+         (coalton:define-instance ,(%instance-head spec 'Ord) ,@body)
+         (coalton:define-instance ,(%instance-head spec 'PartialOrd)
+           (coalton:inline)
+           (coalton:define (partial-compare ,x ,y) (Some (<=> ,x ,y)))))))
 
   (define-toplevel-macro define-ring (spec cl:&body body)
     "Define `Ring` and its superclasses from `+`, `-`, `*`, and `from-int` (with optional `zero`, `neg`, and `one`)."
@@ -859,30 +893,30 @@ Typical `on-failure` continuations are:
         (cl:error "DEFINE-RING for ~S requires definitions for +, -, *, and from-int" spec))
       (cl:let ((x-sym (cl:gensym "X")))
         `(coalton:progn
-           (coalton:define-instance ,(%ring-instance-head spec 'HasAdd)
+           (coalton:define-instance ,(%instance-head spec 'HasAdd)
              ,@plus-forms)
-           (coalton:define-instance ,(%ring-instance-head spec 'Additive)
+           (coalton:define-instance ,(%instance-head spec 'Additive)
              ,@(cl:or zero-forms
                       (cl:list (%synthesize-constant-from-from-int from-int-def 'zero 0))))
-           (coalton:define-instance ,(%ring-instance-head spec 'AdditiveGroup)
+           (coalton:define-instance ,(%instance-head spec 'AdditiveGroup)
              ,@minus-forms
              ,@(cl:or neg-forms
                       `((coalton:inline)
                         (coalton:define (neg ,x-sym) (- zero ,x-sym)))))
-           (coalton:define-instance ,(%ring-instance-head spec 'HasMul)
+           (coalton:define-instance ,(%instance-head spec 'HasMul)
              ,@times-forms)
-           (coalton:define-instance ,(%ring-instance-head spec 'Multiplicative)
+           (coalton:define-instance ,(%instance-head spec 'Multiplicative)
              ,@(cl:or one-forms
                       (cl:list (%synthesize-constant-from-from-int from-int-def 'one 1))))
-           (coalton:define-instance ,(%ring-instance-head spec 'Semiring))
-           (coalton:define-instance ,(%ring-instance-head spec 'Ring)
+           (coalton:define-instance ,(%instance-head spec 'Semiring))
+           (coalton:define-instance ,(%instance-head spec 'Ring)
              ,@from-int-forms)))))
 
   (define-toplevel-macro define-num (spec cl:&body body)
     "Define `Num` and its `Ring` hierarchy using the same methods as `define-ring`. An `Eq` instance must also be available."
     `(coalton:progn
        (define-ring ,spec ,@body)
-       (coalton:define-instance ,(%ring-instance-head spec 'Num)))))
+       (coalton:define-instance ,(%instance-head spec 'Num)))))
 
 
 #+sb-package-locks

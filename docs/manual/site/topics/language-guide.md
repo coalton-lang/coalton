@@ -1211,7 +1211,8 @@ The most common standard library type classes fall into three groups:
 
 **Comparison, arithmetic, and combining values:**
 * `Eq` (`==`) — types that can be compared for equality.
-* `Ord` (`<=>`, `<`, `<=`, `>`, `>=`) — types with a total ordering.
+* `PartialOrd` (`partial-compare`, `<`, `<=`, `>`, `>=`) — types whose values can be compared, possibly with an unordered result (such as NaN).
+* `Ord` (`<=>`) — types whose ordering is total, as required for default sorting and ordered keys.
 * `Hash` (`hash`) — types that can be hashed (for example, as `HashMap` keys).
 * `HasAdd` (`+`) and `HasMul` (`*`) — types with the respective binary operation, without assuming an identity.
 * `Num` and its algebraic superclasses — numeric types that also support `zero`, `one`, subtraction, negation, and integer literals.
@@ -1233,7 +1234,7 @@ The most common standard library type classes fall into three groups:
 
 ### Automatically deriving type class instances (`derive`)
 
-Instances of `Eq`, `Ord`, `Hash`, `Default`, and `Show` can be derived automatically on `define-type` and `define-struct` definitions using [`derive`](/manual/operators/derive/):
+Instances of `Eq`, `PartialOrd`, `Ord`, `Hash`, `Default`, and `Show` can be derived automatically on `define-type` and `define-struct` definitions using [`derive`](/manual/operators/derive/):
 
 ```lisp
 (coalton-toplevel

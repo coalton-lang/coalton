@@ -212,7 +212,7 @@ Note: `(break)` and `(continue)` do not work inside these loop macros. `(return)
          (break)))))
 
   (inline)
-  (declare %dorange ((Ord :t1) (Num :t1) => :t1 * :t1 * :t1 * (:t1 -> Void) -> Void))
+  (declare %dorange ((PartialOrd :t1) (Num :t1) => :t1 * :t1 * :t1 * (:t1 -> Void) -> Void))
   (define (%dorange from to step func)
     "Apply `func` to every number in `[from, to)` in increments/decrements of `step`.
 
@@ -242,7 +242,7 @@ COALTON::UNIT/UNIT
        (values))))
 
   (inline)
-  (declare %dorange-increasing. ((Ord :t1) (Num :t1) => :t1 * :t1 * :t1 * (:t1 -> Void) -> Void))
+  (declare %dorange-increasing. ((PartialOrd :t1) (Num :t1) => :t1 * :t1 * :t1 * (:t1 -> Void) -> Void))
   (define (%dorange-increasing. from to step func)
     "Unsafe. Apply `func` to every number in `[from, to)` in increments of `step`."
     (for ((i from (+ step i)))
@@ -250,7 +250,7 @@ COALTON::UNIT/UNIT
       (func i)))
 
   (inline)
-  (declare %dorange-increasing ((Ord :t1) (Num :t1) => :t1 * :t1 * :t1 * (:t1 -> Void) -> Void))
+  (declare %dorange-increasing ((PartialOrd :t1) (Num :t1) => :t1 * :t1 * :t1 * (:t1 -> Void) -> Void))
   (define (%dorange-increasing from to step func)
     "Apply `func` to every number in `[from, to)` in increments of `step`."
     (cond
@@ -260,7 +260,7 @@ COALTON::UNIT/UNIT
        (values))))
 
   (inline)
-  (declare %dorange-decreasing. ((Ord :t1) (Num :t1) => :t1 * :t1 * :t1 * (:t1 -> Void) -> Void))
+  (declare %dorange-decreasing. ((PartialOrd :t1) (Num :t1) => :t1 * :t1 * :t1 * (:t1 -> Void) -> Void))
   (define (%dorange-decreasing. from to step func)
     "Apply `func` to every number in `(to, from]`, starting with `from`, in decrements of `step`."
     (for ((i from (+ step i)))
@@ -268,7 +268,7 @@ COALTON::UNIT/UNIT
       (func i)))
 
   (inline)
-  (declare %dorange-decreasing ((Ord :t1) (Num :t1) => :t1 * :t1 * :t1 * (:t1 -> Void) -> Void))
+  (declare %dorange-decreasing ((PartialOrd :t1) (Num :t1) => :t1 * :t1 * :t1 * (:t1 -> Void) -> Void))
   (define (%dorange-decreasing from to step func)
     "Apply `func` to every number in `(to, from]`, starting with `from`, in decrements of `step`."
     (cond

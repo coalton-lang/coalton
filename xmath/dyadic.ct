@@ -92,7 +92,7 @@ Dyadic rationals form the smallest subring of $\\mathbb{Q}$ containing $\\mathbb
     (define (== a b)
       (dyadic-compare == a b)))
 
-  (define-instance (Ord Dyadic)
+  (define-total-order Dyadic
     (define (<=> a b)
       (dyadic-compare <=> a b)))
 

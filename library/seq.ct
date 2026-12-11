@@ -582,17 +582,18 @@ mapped by the call on the chunk containing its first index."
 
   (define-instance (Eq :a => Eq (Seq :a))
     (define (== a b)
-      ;; because they're immutable, if they happen to be identical then == is true
-      (or (lisp (:clonable t :flushable t) (-> Boolean) (a b) (cl:eq a b))
-          ;; otherwise, compare their elements, leaf by leaf
-          (and (== (size a) (size b))
-               (%leaves-equal? (%leaves a) (%leaves b))))))
+      (and (== (size a) (size b))
+           (%leaves-equal? (%leaves a) (%leaves b)))))
+
+  (define-instance (PartialOrd :a => PartialOrd (Seq :a))
+    (define (partial-compare a b)
+      (%leaves-compare (%leaves a) (%leaves b))))
 
   (define-instance (Ord :a => Ord (Seq :a))
     (define (<=> a b)
       (if (lisp (:clonable t :flushable t) (-> Boolean) (a b) (cl:eq a b))
           EQ
-          (%leaves-compare (%leaves a) (%leaves b)))))
+          (expect "Ord elements must be comparable." (%leaves-compare (%leaves a) (%leaves b))))))
 
   (define-instance (show:Show :a => show:Show (Seq :a))
     (define (show:show-to f seq)
@@ -1089,8 +1090,8 @@ elements?"
          (% va (+ ia 1) vb (+ ib 1)))
         (True False))))
 
-  (declare %leaves-compare (Ord :a => iter:Iterator (vector:Vector :a) * iter:Iterator (vector:Vector :a)
-                                       -> Ordering))
+  (declare %leaves-compare (PartialOrd :a => iter:Iterator (vector:Vector :a) * iter:Iterator (vector:Vector :a)
+                                              -> Optional Ordering))
   (define (%leaves-compare as bs)
     "Compare the elements of `as` and `bs`, the non-empty leaves of two
 `Seq`s, lexicographically."
@@ -1101,17 +1102,17 @@ elements?"
            ((Some v) (% v 0 vb ib))
            ((None)
             (if (< ib (vector:length vb))
-                LT
+                (Some LT)
                 (match (iter:next! bs)
-                  ((Some _) LT)
-                  ((None) EQ))))))
+                  ((Some _) (Some LT))
+                  ((None) (Some EQ)))))))
         ((>= ib (vector:length vb))
          (match (iter:next! bs)
            ((Some v) (% va ia v 0))
-           ((None) GT)))
+           ((None) (Some GT))))
         (True
-         (match (<=> (vector:index-unsafe ia va) (vector:index-unsafe ib vb))
-           ((EQ) (% va (+ ia 1) vb (+ ib 1)))
+         (match (partial-compare (vector:index-unsafe ia va) (vector:index-unsafe ib vb))
+           ((Some (EQ)) (% va (+ ia 1) vb (+ ib 1)))
            (order order))))))
 
   (declare %prefix (Seq :a * UFix -> List :a))

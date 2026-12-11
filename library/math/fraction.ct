@@ -60,7 +60,7 @@
         (lisp (:clonable t :flushable t) (-> Boolean) (a b)
           (cl:= a b)))))
 
-  (define-instance (Ord Fraction)
+  (define-total-order Fraction
     (inline)
     (define (<=> a b)
       (coalton++:unsafe

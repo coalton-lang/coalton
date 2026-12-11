@@ -118,18 +118,24 @@ For a nonzero finite complex number `z = (complex x y)`, the following are mathe
     (pi :a)
     (ee :a)
     (atan2 "Two-argument arctangent of $y,x$, accounting for the quadrant."
-           (Ord :a => :a * :a -> :a)))
+           (PartialOrd :a => :a * :a -> :a)))
 
-  (declare canonical-atan2 ((Ord :f) (Elementary :f) => :f * :f -> :f))
+  (declare canonical-atan2 ((PartialOrd :f) (Elementary :f) => :f * :f -> :f))
   (define (canonical-atan2 y x)
     "Quadrant formula for `atan2`; the division and angle correction are separate operations."
-    (match (Tuple (<=> x zero) (<=> y zero))
-      ((Tuple (GT) _)    (atan (/ y x)))
-      ((Tuple (LT) (LT)) (- (atan (/ y x)) pi))
-      ((Tuple (LT) _)    (+ (atan (/ y x)) pi))
-      ((Tuple (EQ) (GT)) (/ pi (from-int 2)))
-      ((Tuple (EQ) (LT)) (/ pi (from-int -2)))
-      ((Tuple (EQ) (EQ)) zero)))
+    (match (Tuple (partial-compare x zero) (partial-compare y zero))
+      ((Tuple (None) _)
+       (when (== x x) (error "atan2: x is incomparable with zero."))
+       x)
+      ((Tuple _ (None))
+       (when (== y y) (error "atan2: y is incomparable with zero."))
+       y)
+      ((Tuple (Some (GT)) _)           (atan (/ y x)))
+      ((Tuple (Some (LT)) (Some (LT))) (- (atan (/ y x)) pi))
+      ((Tuple (Some (LT)) _)           (+ (atan (/ y x)) pi))
+      ((Tuple (Some (EQ)) (Some (GT))) (/ pi (from-int 2)))
+      ((Tuple (Some (EQ)) (Some (LT))) (/ pi (from-int -2)))
+      ((Tuple (Some (EQ)) (Some (EQ))) zero)))
 
   ;; See http://clhs.lisp.se/Body/f_sinh_.htm
 
