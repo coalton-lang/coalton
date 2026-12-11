@@ -409,7 +409,7 @@ arity. TABLE will be mutated with additional entries."
            (return node)))
 
 (defun simplify-default-call (call fn env)
-  "A generic default such as (fromInt dict 10) can become a literal with the
+  "A generic default such as (from-int dict 10) can become a literal with the
 caller's dictionary. Try only small positional expressions, inline only leaf
 bodies, and commit only a small result with no remaining Coalton calls."
   (let ((body (node-abstraction-subexpr fn)))

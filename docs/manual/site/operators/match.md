@@ -32,7 +32,7 @@ weight: 150
   - **Variable patterns**: A bare identifier `⟨var⟩` (not `_` and not `*...*`) matches any value and binds `⟨var⟩` across the branch body. All variables bound within a single pattern must be distinct.
   - **Wildcard pattern**: [`_`](/manual/operators/wildcard/) matches any value without binding a variable.
   - **Alias (`=`) patterns**: `(= ⟨var⟩ ⟨pattern⟩)` matches `⟨pattern⟩` and also binds `⟨var⟩` to the entire subvalue matched by `⟨pattern⟩` (see [`=`](/manual/operators/pattern-bind/)).
-  - **Literal patterns**: Numeric, character, and string literals match equal values. Integer literals in patterns are overloaded via `(Num :a) (Eq :a) => ==` and `fromInt`, so they work on any numeric type implementing `Num` and `Eq`.
+  - **Literal patterns**: Numeric, character, and string literals match equal values. An integer pattern uses `from-int` to construct the value and `==` to compare it. It requires both `Ring` and `Eq`; a `Num` instance is sufficient but not necessary.
 - Each branch body is an implicit [`progn`](/manual/operators/progn/) (supporting multiple expressions and shorthand `let`).
 - All branch bodies must unify to the same result type, which may be a single value, `Void`, or multiple values.
 - The final expression of each branch body is in tail position when the `match` expression is in tail position (including for [`rec`](/manual/operators/rec/) tail calls).
@@ -69,7 +69,7 @@ weight: 150
 ### Advanced details
 
 - An integer literal pattern only tests equality and does not select a constructor: if the rest of its pattern fails, a later branch can still match the same value by constructor. When the literal's type is known only from a GADT constructor elsewhere in the same pattern, that constructor is tested first.
-- A literal pattern can match a field whose type, such as `Measure :unit`, mentions a type hidden by the constructor, if `Eq` and `Num` are defined for every `Measure :unit`. Matching does not reveal the hidden type.
-- The exhaustiveness checker does not run user-defined `fromInt` or `==`. For a datatype with a `Num` instance, it can report a missing constructor even if that constructor's values would match an earlier literal; cover the constructor or add a wildcard.
+- An integer pattern can match a field whose type, such as `Measure :unit`, mentions a type hidden by the constructor, if `Ring` and `Eq` are defined for every `Measure :unit`. Matching does not reveal the hidden type.
+- The exhaustiveness checker does not run user-defined `from-int` or `==`. It can report a missing constructor even if that constructor's values would match an earlier literal; cover the constructor or add a wildcard.
 - A constructor need not be covered if one of its fields cannot have a value: for example, an equality witness for `Integer` and `String`, a tuple containing one, or a value of a type whose constructors all have such fields. This search is bounded: if recursive or abstract types prevent a proof, the case is still required. Every written pattern must be compatible with its input type, even if that type has no values.
 

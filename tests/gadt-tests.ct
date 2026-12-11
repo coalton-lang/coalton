@@ -949,11 +949,11 @@
       (cell:push! tally-log a)
       (== a b)))
 
-  (define-instance (Num Tally)
+  (define-ring Tally
     (define (+ (Tally a) (Tally b)) (Tally (+ a b)))
     (define (- (Tally a) (Tally b)) (Tally (- a b)))
     (define (* (Tally a) (Tally b)) (Tally (* a b)))
-    (define (fromInt n) (Tally n)))
+    (define (from-int n) (Tally n)))
 
   (define-type TallySide TallyLeft TallyRight)
 

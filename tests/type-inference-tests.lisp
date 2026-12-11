@@ -47,15 +47,15 @@ that its first note mentions NOTE. Return the condition."
          expression (tc:make-variable :allow-result-p t) nil env)
       (declare (ignore type accessors))
       (is (equal (mapcar #'tc:ty-predicate-class preds)
-                 '(coalton/classes:Num coalton/classes:Eq coalton/classes:Num
-                   coalton/classes:Num coalton/classes:Ord)))
+                 '(coalton/classes:HasAdd coalton/classes:Eq coalton/classes:Ring
+                   coalton/classes:Ring coalton/classes:Ord)))
       (destructuring-bind (add comparison less-than)
           (coalton-impl/typechecker/expression:node-values-nodes node)
         (flet ((classes (node)
                  (mapcar #'tc:ty-predicate-class
                          (tc:qualified-ty-predicates
                           (coalton-impl/typechecker/expression:node-type node)))))
-          (is (equal (classes add) '(coalton/classes:Num)))
+          (is (equal (classes add) '(coalton/classes:HasAdd)))
           (is (equal (classes (coalton-impl/typechecker/expression:node-application-rator comparison))
                      '(coalton/classes:Eq)))
           (is (equal (classes less-than) '(coalton/classes:Ord))))))))
@@ -257,12 +257,33 @@ that its first note mentions NOTE. Return the condition."
   (check-coalton-types
    "(define (one? x) (match x (1 True) (_ False)))
     (define (nested-one? x) (match x ((Some 1) True) (_ False)))"
-   '("one?" . "(Num :a => :a -> Boolean)")
-   '("nested-one?" . "(Num :a => Optional :a -> Boolean)"))
+   '("one?" . "((Ring :a) (Eq :a) => :a -> Boolean)")
+   '("nested-one?" . "((Ring :a) (Eq :a) => Optional :a -> Boolean)"))
+  (signals tc:tc-error
+    (check-coalton-types
+     "(declare one? (Ring :a => :a -> Boolean))
+      (define (one? x) (match x (1 True) (_ False)))"))
   (signals tc:tc-error
     (check-coalton-types
      "(declare one? (String -> Boolean))
       (define (one? x) (match x (1 True) (_ False)))")))
+
+(deftest computable-real-comparison-constraints ()
+  (let ((setup "(declare needs-num (Num :a => :a -> :a))
+                (define (needs-num n) n)
+                (define x (the coalton/computable-reals:CReal (+ 2 (into 1/3))))"))
+    (check-coalton-types
+     (concatenate 'string setup
+                  "(define decision (coalton/computable-reals:compare-at 8 x (* x x)))
+                   (define z (* (complex x x) (complex x x)))")
+     '("decision" . "(Optional Ordering)")
+     '("z" . "(Complex coalton/computable-reals:CReal)"))
+    (dolist (expression '("(== x x)" "(<=> x x)" "(match x (1 True) (_ False))"
+                          "(needs-num x)" "(hash x)" "(floor x)"
+                          "(== (complex x x) (complex x x))"
+                          "(coalton/math:phase (complex x x))"))
+      (signals tc:tc-error
+        (check-coalton-types (format nil "~A (define invalid ~A)" setup expression))))))
 
 (deftest test-numeric-defaulting-preserves-predicate-structure ()
   (check-coalton-types
@@ -783,21 +804,21 @@ that its first note mentions NOTE. Return the condition."
         (declare TI (Tag (Sentinel Integer))) (declare TS (Tag (Sentinel String))))
       (define-instance (Eq (Sentinel :kind))
         (define (== (Sentinel a) (Sentinel b)) (== a b)))
-      (define-instance (Num (Sentinel Integer))
+      (define-num (Sentinel Integer)
         (define (+ (Sentinel a) (Sentinel b)) (Sentinel (+ a b)))
         (define (- (Sentinel a) (Sentinel b)) (Sentinel (- a b)))
         (define (* (Sentinel a) (Sentinel b)) (Sentinel (* a b)))
-        (define (fromInt n) (Sentinel n)))
-      (define-instance (Num (Sentinel Boolean))
+        (define (from-int n) (Sentinel n)))
+      (define-num (Sentinel Boolean)
         (define (+ (Sentinel a) (Sentinel b)) (Sentinel (+ 1000 (+ a b))))
         (define (- (Sentinel a) (Sentinel b)) (Sentinel (- a b)))
         (define (* (Sentinel a) (Sentinel b)) (Sentinel (* a b)))
-        (define (fromInt n) (Sentinel (+ 100 n))))
+        (define (from-int n) (Sentinel (+ 100 n))))
       (declare sentinel-value (Sentinel :kind -> Integer))
       (define (sentinel-value (Sentinel n)) n)
       (declare numeric-result (Num :b => Tag :a * :b * :a -> :a))
       (define (numeric-result tag _b x)
-        (let r = (match tag ((TI) (let ((g (fn (_) (+ (fromInt 2) 3)))) (g Unit)))
+        (let r = (match tag ((TI) (let ((g (fn (_) (+ (from-int 2) 3)))) (g Unit)))
                            ((TS) x)))
         r)")
     ;; An unrelated supplied dictionary must not replace the concrete
@@ -2036,7 +2057,7 @@ that its first note mentions NOTE. Return the condition."
         (declare MkStep14 (Step14 :a Integer => HasStep14 :a))
         (declare NoStep14 (HasStep14 :a)))
       (define-instance (Step14 Integer Integer) (define (need-step14 _ _) Unit))
-      (define-instance (Step14 Double-Float Boolean) (define (need-step14 _ _) Unit))
+      (define-instance (Step14 F64 Boolean) (define (need-step14 _ _) Unit))
       (define-instance (Lookup14 Integer String) (define (lookup14 _) \"str\"))
       (define-instance (Lookup14 Boolean Integer) (define (lookup14 _) 99))
       (declare reflect-has-step-applied14 (HasStep14 :a * :a -> coalton/types:TypeScheme))
@@ -2110,8 +2131,8 @@ that its first note mentions NOTE. Return the condition."
              "(reflect-unsealed-alias13 (the (Same13 Integer Integer) Refl13) MkHasHiddenList13 (MkAnyBox13 True)
                                         (the Integer 1) (Cons (the Integer 1) Nil))"))
           (s-in13 (codegen-test-eval "(reflect-in13 (the (W13 (Wrap13 Integer) Integer) MkW13) (the Integer 1))"))
-          (s-app14 (codegen-test-eval "(reflect-has-step-applied14 (the (HasStep14 Double-Float) NoStep14) 1.0d0)"))
-          (s-fn14 (codegen-test-eval "(reflect-has-step-fn14 (the (HasStep14 Double-Float) NoStep14) 1.0d0)")))
+          (s-app14 (codegen-test-eval "(reflect-has-step-applied14 (the (HasStep14 F64) NoStep14) 1.0d0)"))
+          (s-fn14 (codegen-test-eval "(reflect-has-step-fn14 (the (HasStep14 F64) NoStep14) 1.0d0)")))
       (is (null (tc:type-variables alias-scheme)))
       (is (= 1 (length (tc:ty-scheme-kinds alias-scheme))))
       (is-scheme s-in13 "(reflect-out13 (the (W13 (Wrap13 Integer) Integer) MkW13) (the Integer 1))")
@@ -2139,7 +2160,7 @@ that its first note mentions NOTE. Return the condition."
      "(define-class (Step14 :x :y (:x -> :y)) (need-step14 (:x * :y -> Unit)))
       (define-class (Lookup14 :k :v (:k -> :v)) (lookup14 (:k -> :v)))
       (define-instance (Step14 Integer Integer) (define (need-step14 _ _) Unit))
-      (define-instance (Step14 Double-Float Boolean) (define (need-step14 _ _) Unit))
+      (define-instance (Step14 F64 Boolean) (define (need-step14 _ _) Unit))
       (define-instance (Lookup14 Integer String) (define (lookup14 _) \"str\"))
       (define-instance (Lookup14 Boolean Integer) (define (lookup14 _) 99))")
     (codegen-test-compile
@@ -2211,7 +2232,7 @@ that its first note mentions NOTE. Return the condition."
                "(reflect-pack-via15 (the (BoxVia15 Integer) OtherVia15) (the Integer 0))")
     (is-scheme "(Point15 -> Integer)" "reflect-catch-input16")
     (is-scheme "(Conv15 :k :v => :v -> Unit)" "(reflect-catch-in-arm18 (the (ConvW15 Integer) NoConvW15) (the Integer 0))")
-    (is-scheme "(Step14 Double-Float :a => BoxVia19 -> Unit)" "(reflect-box-via19 (the Integer 0))")))
+    (is-scheme "(Step14 F64 :a => BoxVia19 -> Unit)" "(reflect-box-via19 (the Integer 0))")))
 
 (deftest local-bindings-reflect-fields-fixed-by-givens ()
   ;; f2-forall23 reflects inside a rank-n callback that run-forall23 never
@@ -3960,19 +3981,19 @@ that its first note mentions NOTE. Return the condition."
       (define-struct MyInt35 (val35 Integer))
       (define-instance (Eq MyInt35)
         (define (== a b) (== (.val35 a) (.val35 b))))
-      (define-instance (Num MyInt35)
+      (define-num MyInt35
         (define (+ a b) (MyInt35 (+ (.val35 a) (.val35 b))))
         (define (- a b) (MyInt35 (- (.val35 a) (.val35 b))))
         (define (* a b) (MyInt35 (* (.val35 a) (.val35 b))))
-        (define (fromInt n) (MyInt35 n)))
+        (define (from-int n) (MyInt35 n)))
       (define-type (MyNum35 :a) (MyNum35 :a))
       (define-instance (Eq :a => Eq (MyNum35 :a))
         (define (== (MyNum35 x) (MyNum35 y)) (== x y)))
-      (define-instance (Num :a => Num (MyNum35 :a))
+      (define-num ((Num :a) => (MyNum35 :a))
         (define (+ (MyNum35 x) (MyNum35 y)) (MyNum35 (+ x y)))
         (define (- (MyNum35 x) (MyNum35 y)) (MyNum35 (- x y)))
         (define (* (MyNum35 x) (MyNum35 y)) (MyNum35 (* x y)))
-        (define (fromInt n) (MyNum35 (fromInt n))))
+        (define (from-int n) (MyNum35 (from-int n))))
       (define-class (Route35 :k :v (:k -> :v))
         (route-val35 (:k -> :v)))
       (define-instance (Route35 Boolean MyInt35)
@@ -4389,7 +4410,7 @@ for the types in INSTANCES (:integer and :string), and then FORMS."
       (define-instance (SecondValue String) (define second-value \"second\"))
       (declare f ((FirstValue :a) (SecondValue :b) => :a * :b -> :a * :b))
       (define (f _a _b)
-        (lisp (-> :a * :b) ((one first-value) (two second-value)) (cl:values one two)))")
+        (lisp (-> :a * :b) ((x first-value) (y second-value)) (cl:values x y)))")
     (is (equal '(42 "second") (multiple-value-list (codegen-test-eval "(f 0 \"\")")))))
   (dolist (context '("FirstValue :a" "(FirstValue :a) (FirstValue :b)"))
     (signals tc:tc-error
@@ -4437,7 +4458,7 @@ for the types in INSTANCES (:integer and :string), and then FORMS."
   (dolist (body '("(match tag ((TI) 1) ((TS) \"s\"))"
                  "(return (match tag ((TI) 1) ((TS) \"s\")))"
                  "(return (let ((r (match tag ((TI) 1) ((TS) \"s\")))) r))"
-                 "(return (the :a (match tag ((TI) (fromInt 1)) ((TS) \"s\"))))"))
+                 "(return (the :a (match tag ((TI) (from-int 1)) ((TS) \"s\"))))"))
     (check-coalton-types
      (format nil
              "(define-type (Tag :a) (declare TI (Tag Integer)) (declare TS (Tag String)))
@@ -4458,7 +4479,7 @@ for the types in INSTANCES (:integer and :string), and then FORMS."
                (define (read-unknown tag x)
                  (match tag ((Whole) (+ x 1)) ((Text) (<> x \"!\"))))"
               "(declare bad (Void -> String)) (define (bad) 1)"))
-    (is-tc-error ("Unknown instance" "Num String")
+    (is-tc-error ("Unknown instance" "Ring String")
       (check-coalton-types program)))
   (is-tc-error ("Ambiguous predicate")
     (check-coalton-types
@@ -4675,7 +4696,7 @@ for the types in INSTANCES (:integer and :string), and then FORMS."
       (let (values a b) = (f))
       (+ a b))"
 
-   '("example2" . "(Num :a => (Void -> :a * :a) -> :a)"))
+   '("example2" . "(HasAdd :a => (Void -> :a * :a) -> :a)"))
 
   (check-coalton-types
    "(declare unit-identity (Unit -> Integer))
@@ -4832,7 +4853,7 @@ for the types in INSTANCES (:integer and :string), and then FORMS."
         (unless (== i 0)
           (loop (- i 1)))))"
 
-   '("count-down" . "(Num :a => :a -> Void)"))
+   '("count-down" . "((Ring :a) (Eq :a) => :a -> Void)"))
 
   (check-coalton-types
    "(define (count-to n)
@@ -4894,8 +4915,8 @@ for the types in INSTANCES (:integer and :string), and then FORMS."
 
    '("declared-keyword-only" . "(&key (:x Integer) -> Integer)")
    '("declared-empty-keyword" . "(Void -> Integer)")
-   '("keyword-add" . "(Num :a => :a &key (:y :a) -> :a)")
-   '("keyword-only" . "(Num :a => &key (:x :a) -> :a)")
+   '("keyword-add" . "(Ring :a => :a &key (:y :a) -> :a)")
+   '("keyword-only" . "(Ring :a => &key (:x :a) -> :a)")
    '("empty-keyword" . "(:a -> :a)")
    '("optional-default" . "(&key (:tag (Optional :a)) -> Optional :a)")))
 
@@ -4969,7 +4990,7 @@ for the types in INSTANCES (:integer and :string), and then FORMS."
     (define d (run0 keywordy0))"
 
    '("plain" . "(:a -> :a)")
-   '("keywordy" . "(Num :a => :a &key (:extra :a) (:timeout :a) -> :a)")
+   '("keywordy" . "(Ring :a => :a &key (:extra :a) (:timeout :a) -> :a)")
    '("a" . "Integer")
    '("b" . "Integer")
    '("c" . "Integer")
@@ -5073,7 +5094,7 @@ for the types in INSTANCES (:integer and :string), and then FORMS."
    "(define f
        (fn (_a) (f 5)))"
 
-   '("f" . "(forall (:a (:b Values)) (Num :a => :a -> :b))")))
+   '("f" . "(forall (:a (:b Values)) (Ring :a => :a -> :b))")))
 
 (deftest test-explicit-type-declarations ()
   ;; Check that explicit declarations can reduce the type of a definition
@@ -5563,7 +5584,7 @@ for the types in INSTANCES (:integer and :string), and then FORMS."
       (let ((g (fn (x) (Tuple x a))))
         (g 5)))"
 
-   '("f" . "(Num :b => :a -> Tuple :b :a)")))
+   '("f" . "(Ring :b => :a -> Tuple :b :a)")))
 
 (deftest test-weak-type-variables ()
   ;; See gh #84
@@ -5799,19 +5820,21 @@ for the types in INSTANCES (:integer and :string), and then FORMS."
 (deftest test-function-definition-shorthand ()
   (check-coalton-types
    "(define f (fn () 5))"
-   '("f" . "(Num :a => (Void -> :a))")))
+   '("f" . "(Ring :a => (Void -> :a))")))
 
 (deftest test-short-lambda-shorthand ()
   (check-coalton-types
    "(define short-id ƒx.x)
     (define short-zero ƒ.True)
     (define short-add ƒxy.(+ x y))
+    (define short-mul ƒxy.(* x y))
     (define short-nested-add ƒx.ƒy.(+ x y))
     (define short-ignore ƒ_x_.x)"
    '("short-id" . "(:a -> :a)")
    '("short-zero" . "(Void -> Boolean)")
-   '("short-add" . "(Num :a => :a * :a -> :a)")
-   '("short-nested-add" . "(Num :a => :a -> :a -> :a)")
+   '("short-add" . "(HasAdd :a => :a * :a -> :a)")
+   '("short-mul" . "(HasMul :a => :a * :a -> :a)")
+   '("short-nested-add" . "(HasAdd :a => :a -> :a -> :a)")
    '("short-ignore" . "(:a * :b * :c -> :b)"))
 
   (signals coalton-impl/parser:parse-error
@@ -5864,7 +5887,7 @@ for the types in INSTANCES (:integer and :string), and then FORMS."
     (define (float-sum)
       (let ((sum (fold + 0 [1 2]))) (+ sum 0.5)))"
    '("count-items" . "(:a -> Integer)")
-   '("sum-items" . "(Num :a => Void -> :a)")
+   '("sum-items" . "(Ring :a => Void -> :a)")
    '("numeric-count" . "Integer")
    '("float-sum" . "(Void -> F32)")))
 
@@ -6020,10 +6043,10 @@ for the types in INSTANCES (:integer and :string), and then FORMS."
    '("mk-assoc-default" . "(Void -> coalton/seq:Seq (Tuple Boolean Boolean))")
    '("mk-seq-comprehension-default" . "(Void -> coalton/seq:Seq Boolean)")
    '("mk-seq-comprehension-underscore" . "(Void -> coalton/seq:Seq Boolean)")
-   '("mk-seq-below-default" . "((Num :num) (Ord :num) => (Void -> coalton/seq:Seq :num))")
+   '("mk-seq-below-default" . "((Ring :num) (Ord :num) => (Void -> coalton/seq:Seq :num))")
    '("mk-assoc-comprehension-default" . "(Void -> coalton/seq:Seq (Tuple Boolean Boolean))")
    '("mk-assoc-comprehension-underscore" . "(Void -> coalton/seq:Seq (Tuple Boolean Boolean))")
-   '("mk-assoc-below-default" . "((Num :num) (Ord :num) => (Void -> coalton/seq:Seq (Tuple :num :num)))")))
+   '("mk-assoc-below-default" . "((Ring :num) (Ord :num) => (Void -> coalton/seq:Seq (Tuple :num :num)))")))
 
 (deftest test-function-implicit-progn ()
   (check-coalton-types
@@ -6031,7 +6054,7 @@ for the types in INSTANCES (:integer and :string), and then FORMS."
       (let _a = (+ a 1))
       a)"
 
-   '("f" . "(Num :a => :a -> :a)")))
+   '("f" . "(Ring :a => :a -> :a)")))
 
 (deftest test-returns ()
   (check-coalton-types
@@ -6079,43 +6102,40 @@ for the types in INSTANCES (:integer and :string), and then FORMS."
   (check-coalton-types
    "(define f (fn (x) (fn (y) (+ x y))))"
 
-   '("f" . "(Num :a => :a -> :a -> :a)")))
+   '("f" . "(HasAdd :a => :a -> :a -> :a)")))
 
 (deftest test-rank-n-types ()
   ;; Rank-2 polymorphic function arguments with and without constraints
   (check-coalton-types
-   "(derive Eq)
-    (define-type (Dual :a) (Dual :a :a))
-    (define (primal-part (Dual x _)) x)
-    (define (dual-part (Dual _ dx)) dx)
-    (define-instance (Num :a => Num (Dual :a))
-      (define (+ (Dual a da) (Dual b db)) (Dual (+ a b) (+ da db)))
-      (define (- (Dual a da) (Dual b db)) (Dual (- a b) (- da db)))
-      (define (* (Dual a da) (Dual b db)) (Dual (* a b) (+ (* a db) (* da b))))
-      (define (fromInt n) (Dual (fromInt n) (fromInt 0))))
-
-    (declare differentiate ((forall (:a) (Num :a => (:a -> :a))) -> (F32 -> F32)))
+   "(declare differentiate ((forall (:a) (Num :a => (:a -> :a))) -> (F32 -> F32)))
     (define (differentiate f)
       (fn (x)
-        (dual-part (f (Dual x 1)))))
+        (coalton/xmath/dual:d-x f x)))
 
     (declare val-and-deriv ((forall (:a) (Num :a => (:a -> :a))) -> (F32 -> Tuple F32 F32)))
     (define (val-and-deriv f)
       (fn (x)
-        (Tuple (f x) (dual-part (f (Dual x 1))))))
+        (Tuple (f x) (coalton/xmath/dual:d-x f x))))
+
+    (declare differentiate-in
+      (forall ((:f (Type -> Type)))
+        (Functor :f => (forall (:a) (Num :a => :a -> :f :a)) * F32 -> :f F32)))
+    (define (differentiate-in f x) (coalton/xmath/dual:d-x-map f x))
 
     (declare square (Num :a => (:a -> :a)))
     (define (square x) (* x x))
 
     (define d-square-var (differentiate square))
     (define d-square-fn (differentiate (fn (x) (+ (* x x) (* 2 x)))))
-    (define vd-square (val-and-deriv square))"
+    (define vd-square (val-and-deriv square))
+    (define d-some-square (differentiate-in (fn (x) (Some (* x x))) 3.0f0))"
 
    '("differentiate" . "((forall (:a) (Num :a => (:a -> :a))) -> (F32 -> F32))")
    '("val-and-deriv" . "((forall (:a) (Num :a => (:a -> :a))) -> (F32 -> Tuple F32 F32))")
    '("d-square-var" . "(F32 -> F32)")
    '("d-square-fn" . "(F32 -> F32)")
-   '("vd-square" . "(F32 -> Tuple F32 F32)"))
+   '("vd-square" . "(F32 -> Tuple F32 F32)")
+   '("d-some-square" . "(Optional F32)"))
 
   ;; Rank-2 and Rank-3 types, ADT/struct fields, natural transformations, and type aliases
   (check-coalton-types
@@ -6146,7 +6166,7 @@ for the types in INSTANCES (:integer and :string), and then FORMS."
 
     (declare make-scaler (Integer -> PolyNumFn))
     (define (make-scaler k)
-      (fn (x) (* (fromInt k) x)))
+      (fn (x) (* (from-int k) x)))
 
     (declare apply-nat
       (forall (:f :g)
@@ -6403,8 +6423,8 @@ for the types in INSTANCES (:integer and :string), and then FORMS."
   (check-coalton-types
    "(define (early &key (x (return 1))) x)
     (define (early-or-body &key (x (return 1))) (return 2) x)"
-   '("early" . "(Num :a => &key (:x :a) -> :a)")
-   '("early-or-body" . "(Num :a => &key (:x :a) -> :a)"))
+   '("early" . "(Ring :a => &key (:x :a) -> :a)")
+   '("early-or-body" . "(Ring :a => &key (:x :a) -> :a)"))
   (dolist (program '("(define (bad &key (x (return \"bad\"))) 1)"
                      "(define (bad &key (x (return \"bad\"))) True)"))
     (signals tc:tc-error (check-coalton-types program))))
@@ -6417,7 +6437,7 @@ for the types in INSTANCES (:integer and :string), and then FORMS."
            (y <- (fn (r) (* r 2)))
            (pure (+ x y)))
        r0))"
-   '("reader-sum" . "(Num :a => :a -> :a)"))
+   '("reader-sum" . "(Ring :a => :a -> :a)"))
   (let ((*package* (find-package "COALTON-USER"))
         (entry:*global-environment* entry:*global-environment*)
         (source (source:make-source-string
@@ -6494,7 +6514,7 @@ for the types in INSTANCES (:integer and :string), and then FORMS."
       (define (choose _packed _hint)
         (type-of (let ((v (match _packed ((Pack x) (Cons x Nil)))))
                    (if True v (.value _hint)))))")
-    (loop :for (call type) :in '(("(numbers TInt)" "(Num :r => :r)")
+    (loop :for (call type) :in '(("(numbers TInt)" "(Ring :r => :r)")
                                  ("(conversions TStr \"x\")" "((Into Integer :r) (Into String :r) => :r)")
                                  ("(supplied TStr \"x\" (Hint \"y\"))" ":r")
                                  ("(items)" "(List Integer)")
@@ -7077,7 +7097,7 @@ for the types in INSTANCES (:integer and :string), and then FORMS."
     ;; A local scheme instantiates its possible suppliers at each use.
     (let ((fn "(fn (p x) (match (attach _base _k p) ((P) (view (Wrap (Tuple x p))))))"))
       (dolist (args '(("typed" "(the Integer 1)" "(View (Wrap (Tuple :k Integer)) :r => Tuple :v (Tuple :r String))")
-                      ("numeric" "1" "((Num :p) (Num :q) (View (Wrap (Tuple :k :p)) :r) => Tuple :v (Tuple :r String))")))
+                      ("numeric" "1" "((Ring :p) (Ring :q) (View (Wrap (Tuple :k :p)) :r) => Tuple :v (Tuple :r String))")))
         (destructuring-bind (label arg signature) args
           (dolist (case `(("inline" ,(format nil "(let ((a (~A ~A _k)) (b (~A ~A True))) (Tuple a b))" fn arg fn arg))
                           ("local" ,(format nil "(let ((f ~A)) (Tuple (f ~A _k) (f ~A True)))" fn arg arg))))
