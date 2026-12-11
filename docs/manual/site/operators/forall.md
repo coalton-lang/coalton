@@ -2,6 +2,7 @@
 title: "forall"
 description: "Explicit type-variable quantification and kind annotations."
 hideMeta: true
+math: true
 weight: 30
 ---
 
