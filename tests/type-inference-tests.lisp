@@ -60,6 +60,45 @@ that its first note mentions NOTE. Return the condition."
                      '(coalton/classes:Eq)))
           (is (equal (classes less-than) '(coalton/classes:Ord))))))))
 
+(deftest test-toplevel-binding-substitutions-stay-local ()
+  (with-codegen-test-environment
+    (let ((source
+            (source:make-source-string
+             "(define (left x) (right x))
+              (define (right x) (if True x (left x)))
+              (define answer (left (the Integer 42)))
+              (declare label String)
+              (define label (right \"ready\"))")))
+      (with-open-stream (stream (source:source-stream source))
+        (let* ((program (parser:rename-variables
+                         (parser:with-reader-context stream
+                           (parser:read-program stream source))))
+               (declares (make-hash-table :test #'eq))
+               (env (coalton-impl/typechecker/tc-env:make-tc-env
+                     :env entry:*global-environment*)))
+          (dolist (declaration (parser:program-declares program))
+            (setf (gethash (parser:identifier-src-name
+                           (parser:toplevel-declare-name declaration))
+                          declares)
+                  (parser:toplevel-declare-type declaration)))
+          (multiple-value-bind (preds accessors bindings subs)
+              (coalton-impl/typechecker/define::infer-bindings-type
+               (tc:resolve-control-flow (parser:program-defines program))
+               declares nil env)
+            (is (null preds))
+            (is (null accessors))
+            (is (null subs) "Completed top-level SCCs must not retain local substitutions")
+            (dolist (expected (list (cons "ANSWER" tc:*integer-type*)
+                                    (cons "LABEL" tc:*string-type*)))
+              (let ((binding
+                      (find (intern (car expected)) bindings
+                            :key (lambda (binding)
+                                   (tc:node-variable-name (tc:toplevel-define-name binding))))))
+                (is (tc:ty= (cdr expected) (tc:qualified-ty-type (tc:binding-type binding))))
+                (is (tc:ty= (cdr expected)
+                            (tc:qualified-ty-type
+                             (tc:node-type (tc:binding-last-node binding)))))))))))))
+
 (deftest test-quantification-preserves-binders ()
   (let* ((a (tc:make-variable :source-name :a))
          (f (tc:make-variable :source-name :f

@@ -121,6 +121,12 @@ Type checking relies mainly on:
 
 There are other modules to handle more specific things, but the bulk of the "type calculus" is defined above.
 
+`infer-bindings-type` checks bindings in dependency groups (strongly connected
+components). Each completed top-level group returns fully substituted typed
+nodes and closed type schemes. Its substitutions are local to that group and
+are discarded before checking the next one. Local bindings still propagate
+substitutions, since they can constrain types captured from an enclosing scope.
+
 ### GADT result proofs
 
 `src/typechecker/define.lisp` owns the lifetime of pattern evidence. It passes
