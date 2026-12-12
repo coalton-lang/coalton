@@ -8,25 +8,46 @@
    #:coalton-impl/typechecker/scheme
    #:coalton-impl/typechecker/environment)
   (:local-nicknames
-   (#:preader #:coalton-impl/parser/reader)
+   (#:util #:coalton-impl/util)
    (#:settings #:coalton-impl/settings))
   (:export
    #:render-type-object
-   #:type-to-string))
+   #:type-to-string
+   #:set-preserved-source-names))
 
 (in-package #:coalton-impl/typechecker/type-string)
 
+(defvar *preserved-type-source-names* nil
+  "Hash table mapping type symbols to source-cased names after compiler metadata is stripped.")
+
+(defvar *preserved-class-source-names* nil
+  "Hash table mapping class symbols to source-cased names after compiler metadata is stripped.")
+
+(defun set-preserved-source-names (type-names class-names)
+  "Install compact fallback source-name maps for runtime type printing."
+  (setf *preserved-type-source-names* type-names
+        *preserved-class-source-names* class-names)
+  (values))
+
 (defun %type-name (env symbol)
-  (let ((entry (and env (lookup-type env symbol :no-error t))))
-    (or (and entry
-             (type-entry-source-name entry))
-        (symbol-name symbol))))
+  (or (and env
+           (fboundp 'lookup-type)
+           (let ((entry (lookup-type env symbol :no-error t)))
+             (and entry
+                  (type-entry-source-name entry))))
+      (and *preserved-type-source-names*
+           (gethash symbol *preserved-type-source-names*))
+      (symbol-name symbol)))
 
 (defun %class-name (env symbol)
-  (let ((entry (and env (lookup-class env symbol :no-error t))))
-    (or (and entry
-             (ty-class-source-name entry))
-        (symbol-name symbol))))
+  (or (and env
+           (fboundp 'lookup-class)
+           (let ((entry (lookup-class env symbol :no-error t)))
+             (and entry
+                  (ty-class-source-name entry))))
+      (and *preserved-class-source-names*
+           (gethash symbol *preserved-class-source-names*))
+      (symbol-name symbol)))
 
 (defun %arrow-string ()
   (if settings:*coalton-print-unicode*
@@ -208,7 +229,7 @@
                                      :collect (tapp-to tcon)
                                      :do (setf tcon (tapp-from tcon))))
                     (tuple-arity (and (typep tcon 'tycon)
-                                      (preader:tuple-symbol-arity (tycon-name tcon)))))
+                                      (util:tuple-symbol-arity (tycon-name tcon)))))
                (cond
                  ((and tuple-arity
                        (= tuple-arity (length tcon-args)))
@@ -382,10 +403,10 @@
                 (write-qualified-ty object))
                (ty-predicate
                 (write-predicate object))
-               (ty-class-instance
-                (write-class-instance object))
                (ty
                 (write-ty object ':top))
+               (ty-class-instance
+                (write-class-instance object))
                (t
                 (write object :stream stream)))))
     (write-type-object object)))
