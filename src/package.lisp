@@ -150,7 +150,10 @@
    #:describe-type-of
    #:describe-type-alias
    #:set-type-printing-mode
-   #:kind-of)
+   #:kind-of
+   #:strip-compiler-metadata
+   #:compiler-metadata-stripped-error
+   #:compiler-metadata-stripped-error-operation)
 
   (:intern
    #:seq

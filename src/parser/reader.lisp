@@ -1,5 +1,12 @@
 (defpackage #:coalton-impl/parser/reader
   (:use #:cl)
+  (:import-from
+   #:coalton-impl/util
+   #:+min-tuple-syntax-arity+
+   #:+max-tuple-syntax-arity+
+   #:tuple-constructor-spec
+   #:resolve-tuple-symbol
+   #:tuple-symbol-arity)
   (:local-nicknames
    (#:cst #:concrete-syntax-tree)
    (#:source #:coalton-impl/source))
@@ -76,38 +83,8 @@
 (defun builder-when-marker ()
   (builder-marker-symbol "%BUILDER-WHEN"))
 
-(defconstant +min-tuple-syntax-arity+ 2)
-(defconstant +max-tuple-syntax-arity+ 8)
-
 (defun tuple-syntax-marker ()
   (builder-marker-symbol "%TUPLE-SYNTAX"))
-
-(defun tuple-constructor-spec (arity)
-  "Return (VALUES PACKAGE-NAME SYMBOL-NAME) for tuple syntax of ARITY, or NIL."
-  (cond
-    ((= arity 2)
-     (values "COALTON/CLASSES" "TUPLE"))
-    ((<= 3 arity +max-tuple-syntax-arity+)
-     (values "COALTON/TUPLE" (format nil "TUPLE~D" arity)))
-    (t
-     nil)))
-
-(defun resolve-tuple-symbol (arity)
-  "Return the canonical Coalton tuple symbol for ARITY, or NIL if unavailable."
-  (multiple-value-bind (package-name symbol-name)
-      (tuple-constructor-spec arity)
-    (when package-name
-      (let ((package (find-package package-name)))
-        (and package
-             (find-symbol symbol-name package))))))
-
-(defun tuple-symbol-arity (symbol)
-  "Return the tuple arity (2 through 8) when SYMBOL is a canonical Coalton tuple
-type/constructor symbol, or NIL otherwise."
-  (when (and symbol (symbolp symbol))
-    (loop :for arity :from +min-tuple-syntax-arity+ :to +max-tuple-syntax-arity+
-          :when (eq symbol (resolve-tuple-symbol arity))
-            :return arity)))
 
 (defun tuple-syntax-arity-error-message (arity)
   "Return a human-readable error message for an unsupported tuple syntax ARITY."
