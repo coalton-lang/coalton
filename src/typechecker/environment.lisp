@@ -287,6 +287,7 @@
    #:possible-suppliers                     ; FUNCTION
    #:solve-fundeps                          ; FUNCTION
    #:synchronize-type-variable-counter      ; FUNCTION
+   #:extract-delivery-metadata              ; FUNCTION
    ))
 
 ;;;;
@@ -1911,6 +1912,120 @@ only once."
       (scan env)
       (ensure-next-variable-id-at-least max-id))
     nil))
+
+(defun extract-delivery-metadata (env)
+  "Extract compact runtime source-name maps and Coalton symbol sets from ENV
+before compiler metadata is stripped.
+
+Returns four EQ hash tables:
+  1. TYPE-SOURCE-NAMES: type symbol -> source-cased name (only when differing from SYMBOL-NAME)
+  2. CLASS-SOURCE-NAMES: class symbol -> source-cased name (only when differing from SYMBOL-NAME)
+  3. COALTON-SYMBOLS: set of Coalton-defined symbols across all packages
+  4. COALTON-TYPE-NAMES: set of Coalton-defined Lisp type/struct/class names"
+  (declare (type environment env)
+           (values hash-table hash-table hash-table hash-table &optional))
+  (let ((type-source-names (make-hash-table :test #'eq))
+        (class-source-names (make-hash-table :test #'eq))
+        (coalton-symbols (make-hash-table :test #'eq))
+        (coalton-type-names (make-hash-table :test #'eq)))
+    (flet ((record-symbol (sym)
+             (when (symbolp sym)
+               (setf (gethash sym coalton-symbols) t)))
+           (record-type-name (sym)
+             (when (symbolp sym)
+               (setf (gethash sym coalton-symbols) t
+                     (gethash sym coalton-type-names) t))))
+      (do-immutable-map (sym entry (environment-name-environment env))
+        (declare (ignore entry))
+        (record-symbol sym))
+
+      (do-immutable-map (sym entry (environment-value-environment env))
+        (declare (ignore entry))
+        (record-symbol sym))
+
+      (do-immutable-map (sym entry (environment-function-environment env))
+        (record-symbol sym)
+        (dolist (spec (function-env-entry-entrypoints entry))
+          (record-symbol (entrypoint-spec-symbol spec))))
+
+      (do-immutable-map (sym entry (environment-type-environment env))
+        (record-type-name sym)
+        (let ((source-name (type-entry-source-name entry)))
+          (when (and source-name
+                     (not (string= source-name (symbol-name sym))))
+            (setf (gethash sym type-source-names) source-name)))
+        (dolist (ctor (type-entry-constructors entry))
+          (record-symbol ctor)))
+
+      (do-immutable-map (sym entry (environment-constructor-environment env))
+        (record-symbol sym)
+        (let ((classname (constructor-entry-classname entry)))
+          (when classname
+            (record-type-name classname)
+            (let ((pkg (symbol-package classname)))
+              (when pkg
+                (loop :for i :from 0
+                      :for reader := (find-symbol (format nil "~A-_~D" (symbol-name classname) i) pkg)
+                      :while reader
+                      :do (record-symbol reader)))))))
+
+      (do-immutable-map (sym entry (environment-struct-environment env))
+        (record-type-name sym)
+        (let ((pkg (symbol-package sym)))
+          (when pkg
+            (dolist (field (struct-entry-fields entry))
+              (let ((accessor (find-symbol (format nil "~A/~A-_~D"
+                                                   (symbol-name sym)
+                                                   (symbol-name sym)
+                                                   (struct-field-index field))
+                                           pkg)))
+                (when accessor
+                  (record-symbol accessor)))))))
+
+      (do-immutable-map (sym entry (environment-class-environment env))
+        (record-symbol sym)
+        (let ((source-name (ty-class-source-name entry)))
+          (when (and source-name
+                     (not (string= source-name (symbol-name sym))))
+            (setf (gethash sym class-source-names) source-name)))
+        (let* ((codegen-sym (ty-class-codegen-sym entry))
+               (pkg (and codegen-sym (symbol-package codegen-sym))))
+          (when codegen-sym
+            (record-type-name codegen-sym))
+          (when pkg
+            (dolist (pair (ty-class-superclass-dict entry))
+              (let ((reader (find-symbol (format nil "~A-~A"
+                                                 (symbol-name codegen-sym)
+                                                 (symbol-name (cdr pair)))
+                                         pkg)))
+                (when reader
+                  (record-symbol reader)))))
+          (dolist (method (ty-class-unqualified-methods entry))
+            (let ((method-name (ty-class-method-name method)))
+              (record-symbol method-name)
+              (when pkg
+                (let ((reader (find-symbol (format nil "~A-~A"
+                                                   (symbol-name codegen-sym)
+                                                   (symbol-name method-name))
+                                           pkg)))
+                  (when reader
+                    (record-symbol reader))))))))
+
+      (let ((ienv (environment-instance-environment env)))
+        (avl:do-avl (_ instances (immutable-listmap-data (instance-environment-instances ienv)))
+          (declare (ignore _))
+          (dolist (inst instances)
+            (record-symbol (ty-class-instance-codegen-sym inst))
+            (dolist (msym (ty-class-instance-method-codegen-syms inst))
+              (record-symbol msym))))
+        (do-immutable-map (sym entry (instance-environment-codegen-syms ienv))
+          (declare (ignore entry))
+          (record-symbol sym)))
+
+      (do-immutable-map (sym entry (environment-type-alias-environment env))
+        (declare (ignore entry))
+        (record-symbol sym)))
+    (values type-source-names class-source-names coalton-symbols coalton-type-names)))
 
 ;;;
 ;;; Functions

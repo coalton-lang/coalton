@@ -154,4 +154,5 @@
                (:file "intrinsic-applications")
                (:file "define-coalton-macro")
                (:file "language-macros")
+               (:file "strip")
                (:file "lock-package" :if-feature :sb-package-locks)))
