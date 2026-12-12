@@ -33,6 +33,11 @@
    #:project-indices                    ; FUNCTION
    #:project-elements                   ; FUNCTION
    #:maybe-read-form                    ; FUNCTION
+   #:+min-tuple-syntax-arity+           ; CONSTANT
+   #:+max-tuple-syntax-arity+           ; CONSTANT
+   #:tuple-constructor-spec             ; FUNCTION
+   #:resolve-tuple-symbol               ; FUNCTION
+   #:tuple-symbol-arity                 ; FUNCTION
    #:ufixnum                            ; TYPE
    ))
 
@@ -256,3 +261,33 @@ Examples:
 
 (deftype ufixnum ()
   '(and fixnum unsigned-byte))
+
+(defconstant +min-tuple-syntax-arity+ 2)
+(defconstant +max-tuple-syntax-arity+ 8)
+
+(defun tuple-constructor-spec (arity)
+  "Return (VALUES PACKAGE-NAME SYMBOL-NAME) for tuple syntax of ARITY, or NIL."
+  (cond
+    ((= arity 2)
+     (values "COALTON/CLASSES" "TUPLE"))
+    ((<= 3 arity +max-tuple-syntax-arity+)
+     (values "COALTON/TUPLE" (format nil "TUPLE~D" arity)))
+    (t
+     nil)))
+
+(defun resolve-tuple-symbol (arity)
+  "Return the canonical Coalton tuple symbol for ARITY, or NIL if unavailable."
+  (multiple-value-bind (package-name symbol-name)
+      (tuple-constructor-spec arity)
+    (when package-name
+      (let ((package (cl:find-package package-name)))
+        (and package
+             (cl:find-symbol symbol-name package))))))
+
+(defun tuple-symbol-arity (symbol)
+  "Return the tuple arity (2 through 8) when SYMBOL is a canonical Coalton tuple
+type/constructor symbol, or NIL otherwise."
+  (when (and symbol (symbolp symbol))
+    (loop :for arity :from +min-tuple-syntax-arity+ :to +max-tuple-syntax-arity+
+          :when (eq symbol (resolve-tuple-symbol arity))
+            :return arity)))

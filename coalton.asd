@@ -357,6 +357,7 @@
                              (:file "dictionary-resolution-tests")))
                (:ct-file "gadt-tests")
                (:file "environment-persist-tests")
+               (:file "strip-tests")
                (:file "overlap-tests")
                (:file "coalton-tests")
                (:file "shortcut-tailcall-tests")

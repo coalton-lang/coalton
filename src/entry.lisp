@@ -14,6 +14,9 @@
    (#:codegen #:coalton-impl/codegen))
   (:export
    #:*global-environment*
+   #:*compiler-metadata-stripped*
+   #:signal-compiler-metadata-stripped  ; FUNCTION
+   #:check-compiler-metadata-available  ; FUNCTION
    #:entry-point                        ; FUNCTION
    #:expression-entry-point             ; FUNCTION
    #:codegen                            ; FUNCTION
@@ -25,6 +28,35 @@
 (in-package #:coalton-impl/entry)
 
 (defvar *global-environment* (tc:make-default-environment))
+
+(defvar *compiler-metadata-stripped* nil
+  "True after COALTON:STRIP-COMPILER-METADATA has stripped Coalton's compiler metadata.")
+
+(define-condition coalton:compiler-metadata-stripped-error (error)
+  ((operation :initarg :operation
+              :initform nil
+              :reader coalton:compiler-metadata-stripped-error-operation))
+  (:documentation "Signaled when a Coalton compiler or environment-inspection operation is attempted after COALTON:STRIP-COMPILER-METADATA has run.")
+  (:report (lambda (condition stream)
+             (let ((operation (coalton:compiler-metadata-stripped-error-operation condition)))
+               (cond
+                 (operation
+                  (format stream
+                          "Cannot perform ~S because Coalton compiler metadata has been stripped via COALTON:STRIP-COMPILER-METADATA."
+                          operation))
+                 (t
+                  (format stream
+                          "Coalton compiler metadata has been stripped via COALTON:STRIP-COMPILER-METADATA.")))))))
+
+(defun signal-compiler-metadata-stripped (&optional operation)
+  "Signal COALTON:COMPILER-METADATA-STRIPPED-ERROR for OPERATION."
+  (error 'coalton:compiler-metadata-stripped-error :operation operation))
+
+(defun check-compiler-metadata-available (&optional operation)
+  "Signal COALTON:COMPILER-METADATA-STRIPPED-ERROR if compiler metadata has been stripped."
+  (when *compiler-metadata-stripped*
+    (signal-compiler-metadata-stripped operation))
+  (values))
 
 (defun warn-ineffective-inline-attributes (program env)
   (declare (type parser:program program)
@@ -46,6 +78,7 @@
                                         "inline has no effect on the value ~A" name))))))
 
 (defun entry-point (program)
+  (check-compiler-metadata-available 'entry-point)
   (let* ((selections nil)
          (tc:*defer-instance-validation* t)
          (tc:*changed-instance-classes* nil)
@@ -277,6 +310,7 @@
 
 
 (defun expression-entry-point (node)
+  (check-compiler-metadata-available 'expression-entry-point)
   (let* ((selections nil)
          (tc:*instance-selection-hook*
            (lambda (pred instance)
@@ -288,6 +322,7 @@
     `(progn
        (load-time-value
         (progn
+          (check-compiler-metadata-available ':load)
           (setf *global-environment*
                 (tc:register-instance-selections *global-environment* ,(util:runtime-quote selections)))
           nil)
@@ -366,19 +401,22 @@ contexts mention variables determined only by functional dependencies."
          (type-names (unless (settings:coalton-release-p)
                        (loop :for (fn name) :in updates
                              :when (eq fn 'tc:set-type) :collect name))))
-    `(let ((env *global-environment*)
-           (tc:*defer-instance-validation* t)
-           (tc:*changed-instance-classes* nil))
-       ,@(loop :for (fn . args) :in updates
-               :collect `(setf env (,fn env ,@(mapcar #'util:runtime-quote args))))
-       (dolist (class tc:*changed-instance-classes*) (tc:validate-instance-selections env class))
-       ,@(when type-names
-           `((tc:validate-gadt-redefinitions *global-environment* env ',type-names)))
-       (setf *global-environment* env)
-       (tc:synchronize-type-variable-counter env))))
+    `(progn
+       (check-compiler-metadata-available ':load)
+       (let ((env *global-environment*)
+             (tc:*defer-instance-validation* t)
+             (tc:*changed-instance-classes* nil))
+         ,@(loop :for (fn . args) :in updates
+                 :collect `(setf env (,fn env ,@(mapcar #'util:runtime-quote args))))
+         (dolist (class tc:*changed-instance-classes*) (tc:validate-instance-selections env class))
+         ,@(when type-names
+             `((tc:validate-gadt-redefinitions *global-environment* env ',type-names)))
+         (setf *global-environment* env)
+         (tc:synchronize-type-variable-counter env)))))
 
 (defun compile-coalton-toplevel (program)
   "Compile PROGRAM and return a single form suitable for direct inclusion by Lisp compiler. For implementing coalton-toplevel macro."
+  (check-compiler-metadata-available 'compile-coalton-toplevel)
   (with-environment-updates updates
     (multiple-value-bind (program env)
         (entry-point program)
@@ -396,8 +434,10 @@ contexts mention variables determined only by functional dependencies."
             (second b))))
 
 (defun make-prologue ()
-  "Return source form of an assertion that prevents mixing development and release modes."
+  "Return source form of an assertion that prevents mixing development and release modes
+or loading compiled Coalton code after compiler metadata has been stripped."
   `(eval-when (:load-toplevel)
+     (check-compiler-metadata-available ':load)
      (unless (eq (settings:coalton-release-p) ,(settings:coalton-release-p))
        ,(if (settings:coalton-release-p)
             `(error "~A was compiled in release mode but loaded in development."
@@ -422,6 +462,7 @@ contexts mention variables determined only by functional dependencies."
 (defun compile-to-lisp (source output)
   "Read Coalton source from SOURCE and write Lisp source to OUTPUT. NAME may be the filename related to the input stream."
   (declare (optimize (debug 3)))
+  (check-compiler-metadata-available 'compile-to-lisp)
   (source:with-source-text-cache
     (with-open-stream (stream (source:source-stream source))
       (parser:with-reader-context stream
@@ -443,11 +484,13 @@ contexts mention variables determined only by functional dependencies."
 
 (defun codegen (source)
   "Compile Coalton source from SOURCE and return Lisp program text. NAME may be the filename related to the input stream."
+  (check-compiler-metadata-available 'codegen)
   (with-output-to-string (output)
     (compile-to-lisp source output)))
 
 (defun compile (source &key (load t) (output-file nil))
    "Compile Coalton code in SOURCE, returning the pathname of the generated .fasl file. If OUTPUT-FILE is nil, the built-in compiler default output location will be used."
+   (check-compiler-metadata-available 'compile)
    (uiop:with-temporary-file (:stream lisp-stream
                               :pathname lisp-file
                               :type "lisp"

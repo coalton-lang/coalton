@@ -178,6 +178,10 @@ Allowed options:
 - `t`: Signal Coalton deprecations as errors.
 - `nil`: Signal Coalton deprecations as warnings (default).
 
+## Delivering compiled executables
+
+When saving a standalone executable image after all Coalton code has been compiled and loaded, you can call [`coalton:strip-compiler-metadata`](/manual/operators/strip-compiler-metadata/) to discard Coalton's compiler environment, docstrings, compiler hints, and (optionally) compiler-only packages before dumping the image.
+
 ## Further reading
 
 More details about configuration can be found in the Coalton source code for [settings](https://github.com/coalton-lang/coalton/blob/main/src/settings.lisp).
