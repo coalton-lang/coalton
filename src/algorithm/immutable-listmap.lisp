@@ -22,6 +22,7 @@
 ;;; Replaces FSet's map-of-seqs pattern with plain CL lists.
 
 (defstruct immutable-listmap
+  "A persistent map to lists with the same key equality and order as IMMUTABLE-MAP."
   (data (avl:empty-avl-tree) :type avl:avl-tree :read-only t))
 
 (defmethod make-load-form ((self immutable-listmap) &optional env)

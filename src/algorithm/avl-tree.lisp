@@ -6,11 +6,12 @@
 ;;;; Invariants at every node:
 ;;;;   1. BST: all keys in left < key < all keys in right
 ;;;;   2. AVL: |height(left) - height(right)| <= 1
-;;;;   3. Size: count = 1 + count(left) + count(right)
+;;;;   3. Size: count = length(entries) + count(left) + count(right)
 ;;;;
-;;;; Keys may be symbols or fixnums.  Symbols are ordered first by
-;;;; package name, then by symbol name; uninterned symbols (nil package)
-;;;; sort before all interned ones.  Fixnums sort before all symbols.
+;;;; Each node holds the entries tied under KEY<, in insertion order.
+;;;; EQUAL distinguishes their keys, including EQ identity for symbols.
+;;;; Only a matching node needs a linear search. Path copies share the
+;;;; other nodes' entry vectors and can count them in constant time.
 
 (defpackage #:coalton-impl/algorithm/avl-tree
   (:use #:cl)
@@ -42,23 +43,6 @@
 
 ;;;; Key ordering
 
-(defun symbol< (a b)
-  "Total order on symbols by package name then symbol name."
-  (if (eq a b)
-      nil
-      (let ((pa (symbol-package a))
-            (pb (symbol-package b)))
-        (cond ((and (null pa) (null pb))
-               (string< (symbol-name a) (symbol-name b)))
-              ((null pa) t)
-              ((null pb) nil)
-              (t (let ((pna (package-name pa))
-                       (pnb (package-name pb)))
-                   (cond ((string< pna pnb) t)
-                         ((string= pna pnb)
-                          (string< (symbol-name a) (symbol-name b)))
-                         (t nil))))))))
-
 (defun type-rank (x)
   "Integer ranking for the type of X, used to order values of different types."
   (etypecase x
@@ -68,15 +52,15 @@
     (string  3)))
 
 (defun key< (a b)
-  "Total order on map keys.
-Supported types: fixnum, cons, symbol, string.  Values of different
-types are ordered by type rank.  Within a type: fixnums by <, symbols
-by package then name, conses lexicographically, strings by string<."
+  "Order keys by type, then by number, lexicographic cons order, symbol
+name or string contents. Unlike a symbol's home package, its name is
+immutable. Distinct symbols with the same name tie, even inside conses."
   (let ((ra (type-rank a))
         (rb (type-rank b)))
     (cond ((/= ra rb) (< ra rb))
+          ((eq a b) nil)
           ((typep a 'fixnum) (< a b))
-          ((typep a 'symbol) (symbol< a b))
+          ((typep a 'symbol) (string< (symbol-name a) (symbol-name b)))
           ((typep a 'cons)
            (or (key< (car a) (car b))
                (and (not (key< (car b) (car a)))
@@ -100,20 +84,28 @@ by package then name, conses lexicographically, strings by string<."
 ;;;; Node structure
 
 (defstruct (avl-node
-            (:constructor %make-node (key value left right height count))
+            (:constructor %make-node (entries left right height count))
             (:copier nil))
-  "A node in a persistent AVL tree."
-  (key    nil                            :read-only t)
-  (value  nil                            :read-only t)
-  (left   'empty-avl-tree :type avl-tree :read-only t)
-  (right  'empty-avl-tree :type avl-tree :read-only t)
-  (height 1                :type fixnum  :read-only t)
-  (count  1                :type fixnum  :read-only t))
+  "A persistent AVL node with a nonempty vector of (KEY . VALUE) pairs."
+  (entries #()             :type simple-vector :read-only t)
+  (left    'empty-avl-tree :type avl-tree      :read-only t)
+  (right   'empty-avl-tree :type avl-tree      :read-only t)
+  (height  1               :type fixnum        :read-only t)
+  (count   1               :type fixnum        :read-only t))
 
 #+sbcl (declaim (sb-ext:freeze-type avl-node))
 
 (defmethod make-load-form ((self avl-node) &optional env)
+  ;; KEY< uses neither package state nor image-specific hashes or IDs.
   (make-load-form-saving-slots self :environment env))
+
+(declaim (inline avl-node-key find-entry))
+
+(defun avl-node-key (node)
+  (car (svref (avl-node-entries node) 0)))
+
+(defun find-entry (node key)
+  (find key (avl-node-entries node) :key #'car :test #'equal))
 
 
 ;;;; Height and count accessors for nullable nodes
@@ -130,10 +122,11 @@ by package then name, conses lexicographically, strings by string<."
 ;;;; Node constructor (computes height and count)
 
 (declaim (inline make-node))
-(defun make-node (key value left right)
-  (%make-node key value left right
+(defun make-node (entries left right)
+  (declare (type simple-vector entries))
+  (%make-node entries left right
               (1+ (max (node-height left) (node-height right)))
-              (+ 1 (node-count left) (node-count right))))
+              (+ (length entries) (node-count left) (node-count right))))
 
 
 ;;;; Rotations
@@ -141,17 +134,17 @@ by package then name, conses lexicographically, strings by string<."
 (defun rotate-right (node)
   "Single right rotation.  Assumes (avl-node-left node) is non-nil."
   (let ((l (avl-node-left node)))
-    (make-node (avl-node-key l) (avl-node-value l)
+    (make-node (avl-node-entries l)
                (avl-node-left l)
-               (make-node (avl-node-key node) (avl-node-value node)
+               (make-node (avl-node-entries node)
                           (avl-node-right l)
                           (avl-node-right node)))))
 
 (defun rotate-left (node)
   "Single left rotation.  Assumes (avl-node-right node) is non-nil."
   (let ((r (avl-node-right node)))
-    (make-node (avl-node-key r) (avl-node-value r)
-               (make-node (avl-node-key node) (avl-node-value node)
+    (make-node (avl-node-entries r)
+               (make-node (avl-node-entries node)
                           (avl-node-left node)
                           (avl-node-left r))
                (avl-node-right r))))
@@ -159,7 +152,7 @@ by package then name, conses lexicographically, strings by string<."
 
 ;;;; Rebalancing
 
-(defun balance (key value left right)
+(defun balance (entries left right)
   "Construct a node and rebalance if needed.
 Assumes LEFT and RIGHT individually satisfy AVL, and their heights
 differ by at most 2 (the situation after a single insert or remove)."
@@ -171,9 +164,9 @@ differ by at most 2 (the situation after a single insert or remove)."
        (if (>= (node-height (avl-node-left left))
                (node-height (avl-node-right left)))
            ;; Left-left: single right rotation
-           (rotate-right (make-node key value left right))
+           (rotate-right (make-node entries left right))
            ;; Left-right: double rotation
-           (rotate-right (make-node key value
+           (rotate-right (make-node entries
                                     (rotate-left left)
                                     right))))
       ;; Right-heavy
@@ -181,13 +174,13 @@ differ by at most 2 (the situation after a single insert or remove)."
        (if (>= (node-height (avl-node-right right))
                (node-height (avl-node-left right)))
            ;; Right-right: single left rotation
-           (rotate-left (make-node key value left right))
+           (rotate-left (make-node entries left right))
            ;; Right-left: double rotation
-           (rotate-left (make-node key value
+           (rotate-left (make-node entries
                                    left
                                    (rotate-right right)))))
       ;; Balanced
-      (t (make-node key value left right)))))
+      (t (make-node entries left right)))))
 
 
 ;;;; Lookup
@@ -202,7 +195,8 @@ differ by at most 2 (the situation after a single insert or remove)."
             ((key< (avl-node-key tree) key)
              (avl-lookup (avl-node-right tree) key))
             (t
-             (values (avl-node-value tree) t)))))
+             (let ((entry (find-entry tree key)))
+               (values (cdr entry) (not (null entry))))))))
 
 
 ;;;; Insert / update
@@ -212,42 +206,39 @@ differ by at most 2 (the situation after a single insert or remove)."
 If KEY is already present, its value is replaced."
   (declare (type avl-tree tree))
   (if (not (avl-node-p tree))
-      (make-node key value (empty-avl-tree) (empty-avl-tree))
+      (make-node (vector (cons key value)) (empty-avl-tree) (empty-avl-tree))
       (cond ((key< key (avl-node-key tree))
-             (balance (avl-node-key tree) (avl-node-value tree)
+             (balance (avl-node-entries tree)
                       (avl-set (avl-node-left tree) key value)
                       (avl-node-right tree)))
             ((key< (avl-node-key tree) key)
-             (balance (avl-node-key tree) (avl-node-value tree)
+             (balance (avl-node-entries tree)
                       (avl-node-left tree)
                       (avl-set (avl-node-right tree) key value)))
             (t
-             ;; Key matches — replace value (no structural change).
-             (if (eq value (avl-node-value tree))
-                 tree
-                 (make-node key value
-                            (avl-node-left tree)
-                            (avl-node-right tree)))))))
+             (let ((old (find-entry tree key))
+                   (entries (avl-node-entries tree)))
+               (when (and old (eq value (cdr old)))
+                 (return-from avl-set tree))
+               (make-node (if old
+                              (substitute (cons key value) old entries)
+                              (concatenate 'simple-vector entries (vector (cons key value))))
+                          (avl-node-left tree)
+                          (avl-node-right tree)))))))
 
 
 ;;;; Remove
 
-(defun node-min-key (tree)
-  "Return the minimum key in a non-empty tree."
+(defun node-min-entries (tree)
+  "Return all entries at the minimum node in a non-empty tree."
   (if (avl-node-p (avl-node-left tree))
-      (node-min-key (avl-node-left tree))
-      (avl-node-key tree)))
-
-(defun node-min-value (tree)
-  "Return the value associated with the minimum key."
-  (if (avl-node-p (avl-node-left tree))
-      (node-min-value (avl-node-left tree))
-      (avl-node-value tree)))
+      (node-min-entries (avl-node-left tree))
+      (avl-node-entries tree)))
 
 (defun remove-min (tree)
-  "Remove the minimum element.  Assumes TREE is a non-empty avl-node."
+  "Remove the minimum node and all its entries from non-empty TREE."
   (if (avl-node-p (avl-node-left tree))
-      (balance (avl-node-key tree) (avl-node-value tree)
+      (balance (avl-node-entries tree)
                (remove-min (avl-node-left tree))
                (avl-node-right tree))
       (avl-node-right tree)))
@@ -258,21 +249,24 @@ If KEY is already present, its value is replaced."
   (if (not (avl-node-p tree))
       (empty-avl-tree)
       (cond ((key< key (avl-node-key tree))
-             (balance (avl-node-key tree) (avl-node-value tree)
+             (balance (avl-node-entries tree)
                       (avl-remove (avl-node-left tree) key)
                       (avl-node-right tree)))
             ((key< (avl-node-key tree) key)
-             (balance (avl-node-key tree) (avl-node-value tree)
+             (balance (avl-node-entries tree)
                       (avl-node-left tree)
                       (avl-remove (avl-node-right tree) key)))
             (t
-             ;; Found: merge left and right subtrees.
-             (let ((left (avl-node-left tree))
+             (let ((old (find-entry tree key))
+                   (entries (avl-node-entries tree))
+                   (left (avl-node-left tree))
                    (right (avl-node-right tree)))
-               (cond ((not (avl-node-p left))  right)
+               (cond ((not old) tree)
+                     ((> (length entries) 1)
+                      (make-node (remove old entries) left right))
+                     ((not (avl-node-p left))  right)
                      ((not (avl-node-p right)) left)
-                     (t (balance (node-min-key right)
-                                 (node-min-value right)
+                     (t (balance (node-min-entries right)
                                  left
                                  (remove-min right)))))))))
 
@@ -294,25 +288,17 @@ If KEY is already present, its value is replaced."
            (type avl-tree tree))
   (when (avl-node-p tree)
     (avl-foreach fn (avl-node-left tree))
-    (funcall fn (avl-node-key tree) (avl-node-value tree))
+    (loop :for (key . value) :across (avl-node-entries tree)
+          :do (funcall fn key value))
     (avl-foreach fn (avl-node-right tree)))
   (values))
 
 (defmacro do-avl ((key value tree &optional result) &body body)
   "Iterate over TREE in ascending key order, binding KEY and VALUE.
 Supports RETURN-FROM in the body."
-  (let ((walk (gensym "WALK"))
-        (node (gensym "NODE")))
-    `(block nil
-       (labels ((,walk (,node)
-                  (when (avl-node-p ,node)
-                    (,walk (avl-node-left ,node))
-                    (let ((,key (avl-node-key ,node))
-                          (,value (avl-node-value ,node)))
-                      ,@body)
-                    (,walk (avl-node-right ,node)))))
-         (,walk ,tree)
-         ,result))))
+  `(block nil
+     (avl-foreach (lambda (,key ,value) ,@body) ,tree)
+     ,result))
 
 
 ;;;; Collecting
@@ -348,8 +334,9 @@ Preserves tree structure (keys and balance unchanged)."
            (type avl-tree tree))
   (if (not (avl-node-p tree))
       (empty-avl-tree)
-      (%make-node (avl-node-key tree)
-                  (funcall fn (avl-node-value tree))
+      (%make-node (map 'simple-vector
+                       (lambda (entry) (cons (car entry) (funcall fn (cdr entry))))
+                       (avl-node-entries tree))
                   (avl-image fn (avl-node-left tree))
                   (avl-image fn (avl-node-right tree))
                   (avl-node-height tree)

@@ -1,26 +1,26 @@
 (in-package #:coalton-tests)
 
+(defun environment-slots ()
+  (loop :with package := (find-package '#:coalton-impl/typechecker/environment)
+        :for slot :in '(:value-environment :type-environment :constructor-environment
+                        :type-alias-environment :struct-environment :class-environment
+                        :fundep-environment :instance-environment :function-environment
+                        :name-environment :method-inline-environment :code-environment
+                        :specialization-environment :source-name-environment)
+        :collect (cons slot (util:mksym package "ENVIRONMENT-" slot))))
+
 (deftest test-environment-copy-with ()
   (let* ((env (tc:make-default-environment))
          (replacement (tc:make-default-environment))
-         (package (find-package '#:coalton-impl/typechecker/environment))
-         (slots '(value-environment type-environment constructor-environment
-                  type-alias-environment struct-environment class-environment
-                  fundep-environment instance-environment function-environment
-                  name-environment method-inline-environment code-environment
-                  specialization-environment source-name-environment))
-         (accessors (mapcar (lambda (slot)
-                              (util:mksym package "ENVIRONMENT-" slot))
-                            slots))
+         (slots (environment-slots))
+         (accessors (mapcar #'cdr slots))
          (copy (env::update-environment env)))
     (is (not (eq copy env)))
     (dolist (accessor accessors)
       (is (eq (funcall accessor copy) (funcall accessor env))))
-    (loop :for slot :in slots
-          :for accessor :in accessors
+    (loop :for (slot . accessor) :in slots
           :for value := (funcall accessor replacement)
-          :for updated := (apply #'env::update-environment env
-                                 (list (alexandria:make-keyword slot) value))
+          :for updated := (env::update-environment env slot value)
           :do (dolist (other accessors)
                 (is (eq (funcall other updated)
                         (if (eq accessor other)
@@ -32,6 +32,66 @@
       ;; Exercise the missing-slot error at run time, not during compilation.
       (locally (declare (notinline env::make-environment))
         (env::make-environment)))))
+
+(defun check-environment-maps (env)
+  (labels ((check (map)
+             (etypecase map
+               (algo:immutable-map
+                (check-invariants (algo:immutable-map-data map)))
+               (algo:immutable-listmap
+                (check-invariants (algo:immutable-listmap-data map)))
+               (tc:instance-environment
+                (check (tc:instance-environment-instances map))
+                (check (env::instance-environment-selections map))
+                (check (env::instance-environment-codegen-syms map))))))
+    (loop :for (nil . accessor) :in (environment-slots)
+          :do (check (funcall accessor env)))
+    (mapc #'check (algo:immutable-map-values (tc:environment-fundep-environment env)))))
+
+(deftest test-environment-delete-package ()
+  (let ((entry:*global-environment* entry:*global-environment*)
+        (coalton-impl/global-lexical::*top-level-environment*
+          (coalton-impl/global-lexical::make-global-environment))
+        (lisptype (tc:lookup-type entry:*global-environment* 'coalton/types:LispType))
+        (name (gensym "ZZZ-FIXTURE-"))
+        (colours nil))
+    (uiop:with-temporary-file (:stream out :pathname source :type "lisp")
+      (write-string "(named-readtables:in-readtable coalton:coalton)
+                     (coalton-toplevel
+                       (define-type Colour Red Green)
+                       (declare paint (Colour -> Integer))
+                       (define (paint c) (match c ((Red) 1) (_ 2))))" out)
+      :close-stream
+      (loop :repeat 30
+            :for package := (make-package name :use '("COALTON" "COALTON-PRELUDE"))
+            :do (unwind-protect
+                     (let ((*package* package))
+                       (load source :verbose nil)
+                       (push (find-symbol "COLOUR" package) colours))
+                  (delete-package package))
+                (is (eq lisptype (tc:lookup-type entry:*global-environment* 'coalton/types:LispType)))))
+    (dolist (colour colours)
+      (is (eq colour (tc:type-entry-name (tc:lookup-type entry:*global-environment* colour)))))
+    (check-environment-maps entry:*global-environment*)
+    (with-open-stream (*standard-output* (make-broadcast-stream))
+      (finishes (coalton:print-type-db))
+      (finishes (coalton:print-value-db)))))
+
+(deftest test-environment-rename-and-unintern ()
+  (with-codegen-test-environment
+    (codegen-test-inspect "(define-type Palette OldColour)")
+    (let* ((name (find-symbol "PALETTE"))
+           (original (tc:lookup-type entry:*global-environment* name)))
+      (rename-package *package* (gensym "AAA-RENAMED-"))
+      (check-environment-maps entry:*global-environment*)
+      (is (eq original (tc:lookup-type entry:*global-environment* name)))
+      (is (unintern name))
+      (let ((fresh (intern "PALETTE")))
+        (is (null (tc:lookup-type entry:*global-environment* fresh :no-error t)))
+        (codegen-test-inspect "(define-type Palette NewColour)")
+        (is (eq original (tc:lookup-type entry:*global-environment* name)))
+        (is (eq fresh (tc:type-entry-name (tc:lookup-type entry:*global-environment* fresh)))))
+      (check-environment-maps entry:*global-environment*))))
 
 (deftest test-environment-update-log ()
   (let ((env (tc:make-default-environment))
