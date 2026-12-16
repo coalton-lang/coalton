@@ -13,7 +13,8 @@
 
 (defmacro with-unlocked-packages (&body body)
   #+sb-package-locks `(sb-ext:without-package-locks ,@body)
-  #-sb-package-locks `(progn ,@body))
+  #+(and (not sb-package-locks) miser) `(miser-ext:without-package-locks ,@body)
+  #-(or sb-package-locks miser) `(progn ,@body))
 
 (defparameter *kept-coalton-impl-packages*
   '("COALTON-IMPL/RUNTIME"
@@ -97,6 +98,10 @@
 ;;; Defensive runtime symbol resolution
 ;;;
 
+(defun safe-macro-function (sym)
+  "Return (MACRO-FUNCTION SYM), or NIL if macro introspection has been stripped."
+  (ignore-errors (macro-function sym)))
+
 (defun resolve-symbol (package-name symbol-name)
   (let ((pkg (find-package package-name)))
     (when pkg
@@ -106,7 +111,7 @@
   (let ((sym (find-symbol symbol-name pkg)))
     (when (and sym
                (fboundp sym)
-               (not (macro-function sym))
+               (not (safe-macro-function sym))
                (not (special-operator-p sym)))
       (fdefinition sym))))
 
@@ -181,7 +186,7 @@
 
 (defun resolve-pln-functions ()
   "Defensively resolve PACKAGE-LOCAL-NICKNAMES and REMOVE-PACKAGE-LOCAL-NICKNAME."
-  (dolist (pkg-name '("SB-EXT" "TRIVIAL-PACKAGE-LOCAL-NICKNAMES" "CCL" "EXT" "EXCL" "HCL"))
+  (dolist (pkg-name '("SB-EXT" "MISER-EXT" "TRIVIAL-PACKAGE-LOCAL-NICKNAMES" "CCL" "EXT" "EXCL" "HCL"))
     (let ((pkg (find-package pkg-name)))
       (when pkg
         (let ((get-fn (resolve-function-in-package pkg "PACKAGE-LOCAL-NICKNAMES"))
@@ -192,7 +197,7 @@
 
 (defun resolve-mop-functions ()
   "Defensively resolve MOP generic-function and specializer inspection functions."
-  (dolist (pkg-name '("SB-MOP" "CLOSER-MOP" "MOP" "CLOS" "CCL"))
+  (dolist (pkg-name '("SB-MOP" "MISER-MOP" "CLOSER-MOP" "MOP" "CLOS" "CCL"))
     (let ((pkg (find-package pkg-name)))
       (when pkg
         (let ((gfm-fn (resolve-function-in-package pkg "GENERIC-FUNCTION-METHODS"))
@@ -231,7 +236,7 @@
         (when pkg
           (do-symbols (sym pkg)
             (when (and (eq (symbol-package sym) pkg)
-                       (macro-function sym)
+                       (safe-macro-function sym)
                        (member (get sym ':coalton-repl-context) '(:toplevel :expression) :test #'eq)
                        (not (get sym ':coalton-macro)))
               (push sym result))))))
@@ -293,10 +298,11 @@ functions with guardrail stubs that signal COALTON:COMPILER-METADATA-STRIPPED-ER
   (with-unlocked-packages
     (dolist (sym *guarded-coalton-macros*)
       (let ((op sym))
-        (setf (macro-function sym)
-              (lambda (form env)
-                (declare (ignore form env))
-                (entry:signal-compiler-metadata-stripped op)))))
+        (ignore-errors
+         (setf (macro-function sym)
+               (lambda (form env)
+                 (declare (ignore form env))
+                 (entry:signal-compiler-metadata-stripped op))))))
     (dolist (sym *guarded-coalton-functions*)
       (let ((op sym))
         (setf (fdefinition sym)
@@ -393,12 +399,12 @@ functions with guardrail stubs that signal COALTON:COMPILER-METADATA-STRIPPED-ER
         (do-symbols (sym pkg)
           (when (eq (symbol-package sym) pkg)
             (when (and (fboundp sym)
-                       (not (macro-function sym))
+                       (not (safe-macro-function sym))
                        (not (special-operator-p sym)))
-              (prune-gf (fdefinition sym) t))
+              (prune-gf (ignore-errors (fdefinition sym)) t))
             (let ((setf-name (list 'setf sym)))
               (when (fboundp setf-name)
-                (prune-gf (fdefinition setf-name) t))))))
+                (prune-gf (ignore-errors (fdefinition setf-name)) t))))))
       ;; Remove methods on kept generic functions specialized on classes or
       ;; symbols from unloaded packages.
       (dolist (pkg (list-all-packages))
@@ -406,12 +412,12 @@ functions with guardrail stubs that signal COALTON:COMPILER-METADATA-STRIPPED-ER
           (do-symbols (sym pkg)
             (when (eq (symbol-package sym) pkg)
               (when (and (fboundp sym)
-                         (not (macro-function sym))
+                         (not (safe-macro-function sym))
                          (not (special-operator-p sym)))
-                (prune-gf (fdefinition sym)))
+                (prune-gf (ignore-errors (fdefinition sym))))
               (let ((setf-name (list 'setf sym)))
                 (when (fboundp setf-name)
-                  (prune-gf (fdefinition setf-name)))))))))))
+                  (prune-gf (ignore-errors (fdefinition setf-name))))))))))))
 
 (defun unload-compiler-packages (faux-macros info-fn clear-info-fn sbcl-info-types
                                  gfm-fn ms-fn eql-spec-class eql-obj-fn)
@@ -437,7 +443,7 @@ functions with guardrail stubs that signal COALTON:COMPILER-METADATA-STRIPPED-ER
 
       ;; Unbind editor-only faux macros whose expansions call into COALTON-IMPL/FAUX-MACROS.
       (dolist (sym faux-macros)
-        (when (macro-function sym)
+        (when (safe-macro-function sym)
           (fmakunbound sym)))
 
       (when pkgs
@@ -464,6 +470,9 @@ functions with guardrail stubs that signal COALTON:COMPILER-METADATA-STRIPPED-ER
             (when (eq (symbol-package sym) pkg)
               (when (fboundp sym)
                 (fmakunbound sym))
+              (let ((setf-name (list 'setf sym)))
+                (when (fboundp setf-name)
+                  (fmakunbound setf-name)))
               (when (and (boundp sym)
                          (not (constantp sym))
                          (not (symbol-always-bound-p sym info-fn)))
@@ -551,3 +560,29 @@ Keyword arguments:
                                       info-fn clear-info-fn sbcl-info-types
                                       gfm-fn ms-fn eql-spec-class eql-obj-fn))))))
   (values))
+
+;;;
+;;; Miser executable-feature registration
+;;;
+
+#+miser
+(defun register-miser-executable-feature ()
+  "Register Coalton compiler stripping as a Miser executable feature.
+
+At stripping level 2 and above (unless :KEEP-COALTON-COMPILER T is passed to
+MISER-EXE:SAVE-EXECUTABLE or MISER-EXE:SAVE-THE-WORLD), Miser invokes
+COALTON:STRIP-COMPILER-METADATA automatically. Docstrings are left to Miser's
+own :DOCUMENTATION feature so :KEEP-DOCUMENTATION T is respected."
+  (let ((define-feature (resolve-function "MISER-EXE" "DEFINE-EXECUTABLE-FEATURE")))
+    (when define-feature
+      (funcall define-feature
+               ':coalton-compiler
+               :level 2
+               :hook (lambda ()
+                       (coalton:strip-compiler-metadata :docstrings nil
+                                                        :compiler-hints t
+                                                        :make-load-forms t
+                                                        :unload-packages t))))))
+
+#+miser
+(register-miser-executable-feature)

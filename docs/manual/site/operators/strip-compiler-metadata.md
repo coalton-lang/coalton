@@ -50,3 +50,4 @@ weight: 330
 
 - Unrelated Common Lisp definitions, docstrings, `make-load-form` methods, and third-party packages are not modified.
 - If the `coalton:coalton` readtable is active when `strip-compiler-metadata` runs, it is reset to standard Common Lisp syntax so subsequent Lisp forms in the same delivery script continue to read cleanly.
+- On Miser, Coalton automatically registers the `:coalton-compiler` feature with `miser-exe:define-executable-feature` at stripping level 2. Saving a world or executable with `miser-exe:save-executable` or `miser-exe:save-the-world` at level 2 or above strips Coalton's compiler metadata and unloads its compiler-only packages automatically unless `:keep-coalton-compiler t` is passed; docstring removal continues to follow Miser's `:documentation` / `:keep-documentation` setting.
