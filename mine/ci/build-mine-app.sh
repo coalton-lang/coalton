@@ -25,15 +25,107 @@ MINE_SIDECAR_SOURCE=$(resolve_path "$MINE_SIDECAR_SOURCE")
 TMPDIR_ROOT=$(mktemp -d)
 trap 'rm -rf "$TMPDIR_ROOT"' EXIT
 
+extract_zip_files() {
+  node - "$@" <<'JS'
+const fs = require("fs");
+const path = require("path");
+const zlib = require("zlib");
+
+const [zipPath, destDir, ...wanted] = process.argv.slice(2);
+const remaining = new Set(wanted);
+const fd = fs.openSync(zipPath, "r");
+
+try {
+  const readExact = (length, position) => {
+    const buf = Buffer.allocUnsafe(length);
+    let offset = 0;
+    while (offset < length) {
+      const n = fs.readSync(fd, buf, offset, length - offset, position + offset);
+      if (n <= 0) {
+        throw new Error(`Unexpected EOF reading ${zipPath}`);
+      }
+      offset += n;
+    }
+    return buf;
+  };
+
+  const fileSize = fs.fstatSync(fd).size;
+  const tailLen = Math.min(fileSize, 65557);
+  const tail = readExact(tailLen, fileSize - tailLen);
+
+  let eocdOffset = -1;
+  for (let i = tailLen - 22; i >= 0; i--) {
+    if (tail.readUInt32LE(i) === 0x06054b50 && tail.readUInt16LE(i + 20) === tailLen - i - 22) {
+      eocdOffset = i;
+      break;
+    }
+  }
+  if (eocdOffset < 0) {
+    throw new Error(`Invalid zip archive (missing EOCD): ${zipPath}`);
+  }
+
+  const cdSize = tail.readUInt32LE(eocdOffset + 12);
+  const cdOffset = tail.readUInt32LE(eocdOffset + 16);
+  const cd = readExact(cdSize, cdOffset);
+
+  for (let pos = 0; pos < cdSize && remaining.size > 0; ) {
+    if (cd.readUInt32LE(pos) !== 0x02014b50) {
+      throw new Error(`Invalid central directory header at offset ${pos}`);
+    }
+    const method = cd.readUInt16LE(pos + 10);
+    const compSize = cd.readUInt32LE(pos + 20);
+    const uncompSize = cd.readUInt32LE(pos + 24);
+    const nameLen = cd.readUInt16LE(pos + 28);
+    const extraLen = cd.readUInt16LE(pos + 30);
+    const commentLen = cd.readUInt16LE(pos + 32);
+    const localOffset = cd.readUInt32LE(pos + 42);
+    const name = cd.toString("utf8", pos + 46, pos + 46 + nameLen);
+    pos += 46 + nameLen + extraLen + commentLen;
+
+    if (!remaining.has(name)) {
+      continue;
+    }
+
+    const lfh = readExact(30, localOffset);
+    if (lfh.readUInt32LE(0) !== 0x04034b50) {
+      throw new Error(`Invalid local file header for ${name}`);
+    }
+    const dataOffset = localOffset + 30 + lfh.readUInt16LE(26) + lfh.readUInt16LE(28);
+    const raw = readExact(compSize, dataOffset);
+
+    let data;
+    if (method === 0) {
+      data = raw;
+    } else if (method === 8) {
+      data = zlib.inflateRawSync(raw);
+    } else {
+      throw new Error(`Unsupported zip compression method ${method} for ${name}`);
+    }
+    if (data.length !== uncompSize) {
+      throw new Error(`Size mismatch extracting ${name}: got ${data.length}, expected ${uncompSize}`);
+    }
+
+    fs.writeFileSync(path.join(destDir, path.basename(name)), data);
+    remaining.delete(name);
+  }
+
+  if (remaining.size > 0) {
+    throw new Error(`Missing zip entries: ${Array.from(remaining).join(", ")}`);
+  }
+} finally {
+  fs.closeSync(fd);
+}
+JS
+}
+
 mkdir -p "$APP_ROOT/dist/fonts"
 curl -L -o "$TMPDIR_ROOT/iosevka.zip" \
   "https://github.com/be5invis/Iosevka/releases/download/v${IOSEVKA_VERSION}/PkgWebFont-IosevkaFixedSlab-${IOSEVKA_VERSION}.zip"
-unzip -o -j "$TMPDIR_ROOT/iosevka.zip" \
+extract_zip_files "$TMPDIR_ROOT/iosevka.zip" "$APP_ROOT/dist/fonts" \
   "WOFF2/IosevkaFixedSlab-Extended.woff2" \
   "WOFF2/IosevkaFixedSlab-ExtendedBold.woff2" \
   "WOFF2/IosevkaFixedSlab-ExtendedItalic.woff2" \
-  "WOFF2/IosevkaFixedSlab-ExtendedBoldItalic.woff2" \
-  -d "$APP_ROOT/dist/fonts"
+  "WOFF2/IosevkaFixedSlab-ExtendedBoldItalic.woff2"
 
 mkdir -p "$APP_ROOT/src-tauri/binaries"
 cp "$MINE_SIDECAR_SOURCE" "$APP_ROOT/src-tauri/binaries/$MINE_SIDECAR_NAME"
