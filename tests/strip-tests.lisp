@@ -377,3 +377,19 @@
             (assert (and caught
                          (eq 'coalton:describe-type-of
                              (coalton:compiler-metadata-stripped-error-operation caught))))))"))))
+
+#+miser
+(deftest test-miser-executable-feature-registered ()
+  (let* ((pkg (find-package "MISER-INTERNAL/EXT/STRIPPING"))
+         (plan-fn (and pkg (find-symbol "PLAN-STRIPPING" pkg)))
+         (keeps-fn (and pkg (find-symbol "PLAN-KEEPS-P" pkg))))
+    (is (and plan-fn (fboundp plan-fn)))
+    (is (and keeps-fn (fboundp keeps-fn)))
+    (let ((plan-l1 (funcall plan-fn 1 nil nil))
+          (plan-l2 (funcall plan-fn 2 nil nil))
+          (plan-l2-keep (funcall plan-fn 2 '(:keep-coalton-compiler t) nil))
+          (plan-l3 (funcall plan-fn 3 nil nil)))
+      (is (funcall keeps-fn plan-l1 ':coalton-compiler))
+      (is (not (funcall keeps-fn plan-l2 ':coalton-compiler)))
+      (is (funcall keeps-fn plan-l2-keep ':coalton-compiler))
+      (is (not (funcall keeps-fn plan-l3 ':coalton-compiler))))))
