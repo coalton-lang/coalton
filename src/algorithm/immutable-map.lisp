@@ -24,6 +24,8 @@
 ;;; Immutable Map — backed by a persistent AVL tree.
 
 (defstruct immutable-map
+  "A persistent map with EQUAL keys. Iteration orders symbols by name,
+breaking ties by insertion order, including for symbols inside cons keys."
   (data (avl:empty-avl-tree) :type avl:avl-tree :read-only t))
 
 (defmethod make-load-form ((self immutable-map) &optional env)

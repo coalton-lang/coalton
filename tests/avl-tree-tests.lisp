@@ -39,16 +39,24 @@ LO and HI are exclusive bounds (nil means unbounded)."
              (avl-bst-p (coalton-impl/algorithm/avl-tree::avl-node-right tree) k hi)))))
 
 (defun avl-count-correct-p (tree)
-  "Return T if every node's count field equals 1 + count(left) + count(right)."
+  "Return T if each subtree count includes all entries tied at its root."
   (or (avl-empty-p tree)
-      (let ((l (coalton-impl/algorithm/avl-tree::avl-node-left tree))
-            (r (coalton-impl/algorithm/avl-tree::avl-node-right tree)))
-        (and (= (coalton-impl/algorithm/avl-tree::avl-node-count tree)
-                (+ 1
-                   (coalton-impl/algorithm/avl-tree::node-count l)
-                   (coalton-impl/algorithm/avl-tree::node-count r)))
+      (let ((l (avl::avl-node-left tree))
+            (r (avl::avl-node-right tree)))
+        (and (= (avl:avl-count tree)
+                (+ (length (avl::avl-node-entries tree))
+                   (avl:avl-count l)
+                   (avl:avl-count r)))
              (avl-count-correct-p l)
              (avl-count-correct-p r)))))
+
+(defun avl-entries-reachable-p (tree)
+  (let ((count 0))
+    (avl:do-avl (key value tree (= count (avl:avl-count tree)))
+      (multiple-value-bind (result found) (avl:avl-lookup tree key)
+        (unless (and found (eql result value))
+          (return nil)))
+      (incf count))))
 
 (defun avl-height-correct-p (tree)
   "Return T if every node's height field equals 1 + max(height(left), height(right))."
@@ -65,7 +73,8 @@ LO and HI are exclusive bounds (nil means unbounded)."
   (is (avl-balanced-p tree))
   (is (avl-bst-p tree))
   (is (avl-count-correct-p tree))
-  (is (avl-height-correct-p tree)))
+  (is (avl-height-correct-p tree))
+  (is (avl-entries-reachable-p tree)))
 
 (defun build-tree (pairs)
   "Build an AVL tree from a list of (key . value) pairs."
@@ -376,33 +385,43 @@ LO and HI are exclusive bounds (nil means unbounded)."
 
 
 (deftest test-avl-symbol-ordering ()
-  ;; Symbols ordered by package then name
-  (let ((tree (avl-empty)))
-    ;; Use keywords and CL symbols to test cross-package ordering
-    (setf tree (coalton-impl/algorithm/avl-tree:avl-set tree :z 1))
-    (setf tree (coalton-impl/algorithm/avl-tree:avl-set tree :a 2))
-    (setf tree (coalton-impl/algorithm/avl-tree:avl-set tree 'cl:list 3))
-    (setf tree (coalton-impl/algorithm/avl-tree:avl-set tree 'cl:car 4))
+  (let* ((uninterned (make-symbol "FOO"))
+         (tree (avl:make-avl-map (':z 1) (':a 2) ('cl:list 3) ('cl:car 4) (uninterned 5))))
     (check-invariants tree)
-    (let ((keys (coalton-impl/algorithm/avl-tree:avl-keys tree)))
-      ;; All CL symbols before KEYWORD symbols (alphabetically by package name)
-      (is (eq 'cl:car (first keys)))
-      (is (eq 'cl:list (second keys)))
-      (is (eq :a (third keys)))
-      (is (eq :z (fourth keys))))))
+    (is (equal (list ':a 'cl:car uninterned 'cl:list ':z) (avl:avl-keys tree)))))
 
 
 (deftest test-avl-uninterned-symbol-keys ()
-  ;; Uninterned symbols (nil package) sort before interned ones
-  (let* ((u1 (make-symbol "ZZZ"))
-         (u2 (make-symbol "AAA"))
-         (tree (build-tree (list (cons u1 1) (cons 'cl:car 2) (cons u2 3)))))
-    (check-invariants tree)
-    (let ((keys (coalton-impl/algorithm/avl-tree:avl-keys tree)))
-      ;; Uninterned first (sorted by name), then interned
-      (is (eq u2 (first keys)))
-      (is (eq u1 (second keys)))
-      (is (eq 'cl:car (third keys))))))
+  (let* ((x (make-symbol "C"))
+         (y (make-symbol "C"))
+         (missing (make-symbol "C"))
+         (tree (avl:make-avl-map ('b 2) ('a 1) ('d 5) (x 3) (y nil)))
+         (updated (avl:avl-set tree y 4))
+         ;; Removing B moves both C entries from the right subtree.
+         (pruned (avl:avl-remove updated 'b))
+         (without-x (avl:avl-remove pruned x)))
+    (mapc #'check-invariants (list tree updated pruned without-x))
+    (is (= 5 (avl:avl-count tree)))
+    (is (= 3 (avl:avl-lookup tree x)))
+    (is (equal '(nil t) (multiple-value-list (avl:avl-lookup tree y))))
+    (is (equal '(nil nil) (multiple-value-list (avl:avl-lookup tree missing))))
+    (is (equal (avl:avl-to-alist tree) (avl:avl-to-alist (avl:avl-remove tree missing))))
+    (is (equal (list 'a x y 'd) (avl:avl-keys pruned)))
+    (is (equal '(2 4 5 6) (avl:avl-values (avl:avl-image #'1+ pruned))))
+    (is (= 4 (avl:avl-lookup without-x y)))
+    (is (equal (list (cons x 3)) (avl:avl-to-alist (avl:avl-difference pruned without-x))))))
+
+(deftest test-avl-symbol-identity-in-cons-keys ()
+  (let* ((x (make-symbol "K"))
+         (y (make-symbol "K"))
+         (tree (avl:make-avl-map ((cons x x) 1) ((cons x y) 2) ((cons y x) 3)))
+         (updated (avl:avl-set tree (cons x y) 4)))
+    (check-invariants updated)
+    (is (= 3 (avl:avl-count updated)))
+    (is (= 1 (avl:avl-lookup updated (cons x x))))
+    (is (= 4 (avl:avl-lookup updated (cons x y))))
+    (is (= 3 (avl:avl-lookup updated (cons y x))))
+    (is (not (nth-value 1 (avl:avl-lookup updated (cons y y)))))))
 
 
 ;;; Persistence tests
@@ -475,10 +494,30 @@ LO and HI are exclusive bounds (nil means unbounded)."
 
 ;;; make-load-form test (FASL serialization)
 
+(defvar *avl-fasl-data*)
+
 (deftest test-avl-make-load-form ()
-  ;; avl-node supports make-load-form (required for FASL)
-  (let ((tree (build-tree '((a . 1) (b . 2)))))
-    (multiple-value-bind (creation init)
-        (make-load-form tree)
-      (declare (ignore init))
-      (is (not (null creation))))))
+  ;; Embed the maps themselves, not calls that build them at load time.
+  (let* ((x (make-symbol "K"))
+         (y (make-symbol "K"))
+         (tree (avl:make-avl-map ('a 1) (x 2) (y 3) (':k 4) ('z 5) ((cons x y) 6)))
+         (*avl-fasl-data* (list x y
+                                (algo:make-immutable-map :data tree)
+                                (algo:make-immutable-listmap :data (avl:avl-image #'list tree)))))
+    (uiop:with-temporary-file (:stream out :pathname source :type "lisp")
+      (write-line "(in-package #:coalton-tests)" out)
+      (write-line "(setf *avl-fasl-data* '#.*avl-fasl-data*)" out)
+      :close-stream
+      (uiop:with-temporary-file (:pathname fasl :type (pathname-type (compile-file-pathname source)))
+        (is (not (nth-value 2 (compile-file source :output-file fasl :verbose nil :print nil))))
+        (setf *avl-fasl-data* nil)
+        (load fasl :verbose nil)))
+    (destructuring-bind (fresh-x fresh-y map listmap) *avl-fasl-data*
+      (check-invariants (algo:immutable-map-data map))
+      (check-invariants (algo:immutable-listmap-data listmap))
+      (is (not (eq x fresh-x)))
+      (is (not (eq fresh-x fresh-y)))
+      (is (= 2 (algo:immutable-map-lookup map fresh-x)))
+      (is (= 3 (algo:immutable-map-lookup map fresh-y)))
+      (is (= 4 (algo:immutable-map-lookup map ':k)))
+      (is (equal '(6) (algo:immutable-listmap-lookup listmap (cons fresh-x fresh-y)))))))

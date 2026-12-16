@@ -1692,5 +1692,10 @@ The following Common Lisp functions all take an optional package designator and 
 * `print-instance-db` — print the instances of every type class
 * `print-specializations` — print active function specializations
 
+Without a package argument, these functions group entries by home package in
+package-name order. Symbols without a home package appear first under
+`[uninterned]`. Uninterning a symbol or deleting its package does not remove
+its Coalton definitions. A new symbol with the same name is a distinct binding.
+
 See [Debugging Operators](/manual/topics/debugging/) for code-generation inspection tools such as `pprint-coalton-codegen`.
 

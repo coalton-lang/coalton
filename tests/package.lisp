@@ -6,6 +6,8 @@
    #:cl)
   (:local-nicknames
    (#:util #:coalton-impl/util)
+   (#:algo #:coalton-impl/algorithm)
+   (#:avl #:coalton-impl/algorithm/avl-tree)
    (#:parser #:coalton-impl/parser)
    (#:source #:coalton-impl/source)
    (#:tc #:coalton-impl/typechecker)

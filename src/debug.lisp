@@ -12,70 +12,67 @@
 (deftype package-designator ()
   '(or character package string symbol))
 
+(defun print-package-groups (package groups print-entries)
+  ;; Package names are for display only. Definitions whose symbols have
+  ;; lost their home package still belong to the environment.
+  (flet ((show (home)
+           (if home
+               (format t "[package ~A]~%~%" (package-name home))
+               (format t "[uninterned]~%~%"))
+           (funcall print-entries (or home *package*) (gethash home groups))
+           (terpri)))
+    (cond
+      (package
+       (let ((p (find-package package)))
+         (unless p
+           (error "Invalid package ~A" package))
+         (show p)))
+      (t
+       (when (gethash nil groups)
+         (show nil))
+       (dolist (p (sort (remove nil (alexandria:hash-table-keys groups))
+                        #'string< :key #'package-name))
+         (show p))))))
+
 (defun coalton:print-value-db (&optional package)
   "Print the global value environment"
   (check-type package (or null package-designator) "package designator")
   (let ((env entry:*global-environment*)
         (sorted-by-package (make-hash-table)))
-    ;; Sort the entires by package
     (algo:do-immutable-map (sym entry (tc:environment-value-environment env))
       (push (cons sym entry) (gethash (symbol-package sym) sorted-by-package)))
 
-    ;; Print out the entries for each package
-    (labels ((print-package (package entries)
-               (format t "[package ~A]~%~%" (package-name package))
-               ;; Remove qualifications from package symbols
-               (let ((*package* package))
-                 (loop :for (name . type) :in entries :do
-                   (format t "  ~A :: ~A~%"
-                           name
-                           type)))
-               (format t "~%")))
-      (if package
-          (let ((p (find-package package)))
-            (unless p
-              (error "Invalid package ~A" package))
-            (print-package p (gethash p sorted-by-package)))
-          (maphash #'print-package sorted-by-package)))))
+    (print-package-groups
+     package sorted-by-package
+     (lambda (package entries)
+       (let ((*package* package))
+         (loop :for (name . type) :in entries
+               :do (format t "  ~A :: ~A~%" name type)))))))
 
 (defun coalton:print-type-db (&optional package)
   "Print the global type environment"
   (check-type package (or null package-designator) "package designator")
   (let ((env entry:*global-environment*)
         (sorted-by-package (make-hash-table)))
-    ;; Sort the entires by package
     (algo:do-immutable-map (sym entry (tc:environment-type-environment env))
       (push (cons sym entry) (gethash (symbol-package sym) sorted-by-package)))
 
-    ;; Print out the entries for each package
-
-    (labels ((print-package (package entries)
-               (format t "[package ~A]~%~%" (package-name package))
-               (loop :for (name . entry) :in entries :do
-                 (format t "  ~A :: ~A~%"
-                         name
-                         (tc:kind-of entry)))
-               (format t "~%")))
-      (if package
-          (let ((p (find-package package)))
-            (unless p
-              (error "Invalid package ~A" package))
-            (print-package p (gethash p sorted-by-package)))
-          (maphash #'print-package sorted-by-package)))))
+    (print-package-groups
+     package sorted-by-package
+     (lambda (package entries)
+       (declare (ignore package))
+       (loop :for (name . entry) :in entries
+             :do (format t "  ~A :: ~A~%" name (tc:kind-of entry)))))))
 
 (defun coalton:print-class-db (&optional package)
   "Print the global class environment"
   (check-type package (or null package-designator) "package designator")
   (let ((env entry:*global-environment*)
         (sorted-by-package (make-hash-table)))
-    ;; Sort the entires by package
     (algo:do-immutable-map (sym entry (tc:environment-class-environment env))
       (push (cons sym entry) (gethash (symbol-package sym) sorted-by-package)))
 
-    ;; Print out the entries for each package
-
-    (labels ((print-package (package entries)
-               (format t "[package ~A]~%~%" (package-name package))
+    (labels ((print-entries (package entries)
                (let ((*package* package))
                  (loop :for (name . entry) :in entries :do
                    (tc:with-pprint-variable-context ()
@@ -88,29 +85,19 @@
                        (format t "    ~S :: ~A~%"
                                (tc:ty-class-method-name method)
                                (tc:ty-class-method-type method))))
-                   (format t "~%")))
-               (format t "~%")))
-      (if package
-          (let ((p (find-package package)))
-            (unless p
-              (error "Invalid package ~A" package))
-            (print-package p (gethash p sorted-by-package)))
-          (maphash #'print-package sorted-by-package)))))
+                   (format t "~%")))))
+      (print-package-groups package sorted-by-package #'print-entries))))
 
 (defun coalton:print-instance-db (&optional package)
   "Print the global instance environment"
   (check-type package (or null package-designator) "package designator")
   (let ((env entry:*global-environment*)
         (sorted-by-package (make-hash-table)))
-    ;; Sort the entires by package
     (algo:do-immutable-map (sym entry (tc:environment-class-environment env))
       (push (cons entry (tc:lookup-class-instances env sym :no-error t))
             (gethash (symbol-package sym) sorted-by-package)))
 
-    ;; Print out the entries for each package
-
-    (labels ((print-package (package entries)
-               (format t "[package ~A]~%~%" (package-name package))
+    (labels ((print-entries (package entries)
                (let ((*package* package))
                  (loop
                    :for (entry . instances) :in entries
@@ -143,14 +130,8 @@
                                           (if settings:*coalton-print-unicode* "⇒" "=>")
                                           instance-predicate))))))
 
-                         (format t "~%")))
-               (format t "~%")))
-      (if package
-          (let ((p (find-package package)))
-            (unless p
-              (error "Invalid package ~A" package))
-            (print-package p (gethash p sorted-by-package)))
-          (maphash #'print-package sorted-by-package)))))
+                         (format t "~%")))))
+      (print-package-groups package sorted-by-package #'print-entries))))
 
 (defun coalton:print-specializations (&optional package)
   "Print all specializations."
@@ -160,23 +141,17 @@
     (avl:do-avl (sym entry (algo:immutable-listmap-data (tc:environment-specialization-environment env)))
       (push (cons sym entry) (gethash (symbol-package sym) sorted-by-package)))
 
-    (labels ((print-package (package entries)
-               (format t "[package ~A]~%~%" (package-name package))
-               (loop :for (name . specs) :in entries
-                     :do (progn
-                           (format t "  ~A :: ~A~%" name (tc:lookup-value-type env name))
-                           (dolist (spec specs)
-                             (format t "    ~A :: ~A~%"
-                                     (tc:specialization-entry-to spec)
-                                     (tc:specialization-entry-to-ty spec)))
-                           (format t "~%")))
-               (format t "~%")))
-      (if package
-          (let ((p (find-package package)))
-            (unless p
-              (error "Invalid package ~A" package))
-            (print-package p (gethash p sorted-by-package)))
-          (maphash #'print-package sorted-by-package)))))
+    (print-package-groups
+     package sorted-by-package
+     (lambda (package entries)
+       (declare (ignore package))
+       (loop :for (name . specs) :in entries
+             :do (format t "  ~A :: ~A~%" name (tc:lookup-value-type env name))
+                 (dolist (spec specs)
+                   (format t "    ~A :: ~A~%"
+                           (tc:specialization-entry-to spec)
+                           (tc:specialization-entry-to-ty spec)))
+                 (terpri))))))
 
 (defun coalton:describe-type-of (symbol)
   "Lookup the type of value SYMBOL in the global environment.
