@@ -99,8 +99,10 @@
                               :if-feature (:and :sbcl :unix))
                              (:file "entropy-sbcl-win32"
                               :if-feature (:and :sbcl :win32))
+                             (:file "entropy-miser"
+                              :if-feature :miser)
                              (:file "entropy-portable"
-                              :if-feature (:not :sbcl))))
+                              :if-feature (:not (:or :sbcl :miser)))))
                (:module "random"
                 :serial t
                 :components ((:ct-file "source")
