@@ -156,12 +156,6 @@
       ((CenterReplFull) CenterEditor)
       (_ center)))
 
-  (declare %center-focus-editor (CenterLayout -> CenterLayout))
-  (define (%center-focus-editor center)
-    (match center
-      ((CenterReplFull) CenterEditorReplSplit)
-      (_ center)))
-
   (declare %center-toggle-editor-full (CenterLayout -> CenterLayout))
   (define (%center-toggle-editor-full center)
     (match center
@@ -180,10 +174,8 @@
 
   (declare %show-editor! (MineState -> Void))
   (define (%show-editor! st)
-    (%set-center-layout! st (%center-focus-editor (%center-layout st)))
     (repl:repl-pane-clear-selection! (.ms-repl st))
-    (focus:focus-switch! (.ms-focus st) focus:FocusEditor)
-    (values))
+    (layout:show-editor! st))
 
 ;;; Request ID allocation
 
@@ -1828,7 +1820,7 @@ Uses the preceding (in-package ...) form to determine the compilation package."
 ;;; Create project on disk
 
   (declare open-project-selection! (MineState * String -> Void))
-  (declare open-project-at-path! (MineState * String -> Void))
+  (declare open-project-at-path! (MineState * String &key (:startup Boolean) -> Void))
   (declare valid-project-name? (String -> Boolean))
   (define (valid-project-name? name)
     "NAME must work as a directory, an ASDF system and an unescaped package name."
@@ -2754,14 +2746,7 @@ or when the package it names does not exist yet."
          (%refresh-open-file! st term)))
       ((input:KeyChar #\o)
        (when (tree:tree-pane-in-open-section? (.ms-tree st))
-         (let cwd = (lisp (-> String) ()
-                      (cl:namestring (cl:truename "."))))
-         (mini:minibuffer-prompt-with-completion! (.ms-minibuffer st)
-                                                  "Open File: " cwd
-                                                  (fn (path) (open-loose-file! st path))
-                                                  complete:complete-file-path)
-         (mini:minibuffer-set-footer-hint! (.ms-minibuffer st)
-                                           "Tab to complete, Enter to open, Ctrl+g to cancel")))
+         (prompt-open-file! st :from-cwd True)))
       ;; Escape: return focus to editor
       ((input:KeyEscape)
        (%show-editor! st)
@@ -3317,16 +3302,14 @@ Return False on cancellation or after reporting a failed save."
       ((None)
        (user-error! st "No file open"))))
 
-  (declare prompt-open-file! (MineState -> Void))
-  (define (prompt-open-file! st)
+  (declare prompt-open-file! (MineState &key (:from-cwd Boolean) -> Void))
+  (define (prompt-open-file! st &key (from-cwd False))
     "Prompt for a file path and open the chosen file."
-    (let start-dir = (match (mgr:bufmgr-current (.ms-bufmgr st))
-                       ((Some b)
-                        (match (buf:buffer-path b)
-                          ((Some p) (lisp (-> String) (p)
-                                      (cl:namestring (cl:make-pathname :name cl:nil :type cl:nil :defaults p))))
-                          ((None) (lisp (-> String) () (cl:namestring (cl:truename "."))))))
-                       ((None) (lisp (-> String) () (cl:namestring (cl:truename "."))))))
+    (let path = (if from-cwd None (>>= (mgr:bufmgr-current (.ms-bufmgr st)) buf:buffer-path)))
+    (let start-dir =
+      (match path
+        ((Some p) (lisp (-> String) (p) (cl:namestring (uiop:pathname-directory-pathname p))))
+        ((None) (lisp (-> String) () (cl:namestring (cl:truename "."))))))
     (mini:minibuffer-prompt-with-completion! (.ms-minibuffer st)
                                              "Open File: " start-dir
                                              (fn (path) (open-loose-file! st path))
@@ -3593,13 +3576,14 @@ Enter or Space inserts the matching Unicode character at the cursor."
 
 ;;; Open a loose file (not part of project)
 
-  (declare open-loose-file! (MineState * String -> Void))
-  (define (open-loose-file! st path)
+  (declare open-loose-file! (MineState * String &key (:startup Boolean) -> Void))
+  (define (open-loose-file! st path &key (startup False))
     "Open a file and add it to the open files section above the tree."
     (unless (== path "")
       (match (mgr:bufmgr-open-file! (.ms-bufmgr st) path)
         ((Ok buf)
-         (let path = (match (buf:buffer-path buf) ((Some canonical) canonical) ((None) path)))
+         ;; At startup the open-files list uses the spelling from the command line.
+         (let path = (if startup path (coalton/optional:from-some-or path (buf:buffer-path buf))))
          (cond
            ((== (cell:read (.ms-preview-path st)) (Some path))
             (%commit-preview! st))
@@ -3613,7 +3597,8 @@ Enter or Space inserts the matching Unicode character at the cursor."
          ;; Show tree if hidden
          (%show-tree! st)
          (%show-editor! st)
-         (status:statusbar-set-message! (.ms-status st) (<> "Opened " display-name)))
+         (unless startup
+           (status:statusbar-set-message! (.ms-status st) (<> "Opened " display-name))))
         ((Err msg)
          (user-error! st msg)))))
 
@@ -3630,7 +3615,20 @@ Enter or Space inserts the matching Unicode character at the cursor."
          (True
           (open-project-at-path! st payload))))))
 
-  (define (open-project-at-path! st path)
+  (declare %open-project-file! (MineState * String -> Boolean))
+  (define (%open-project-file! st path)
+    "Visit a project document without changing focus or retiring a loose-file preview."
+    (match (mgr:bufmgr-open-file! (.ms-bufmgr st) path)
+      ((Ok buffer)
+       (activate-buffer! st buffer)
+       (let name = (lisp (-> String) (path) (cl:file-namestring path)))
+       (tree:tree-pane-add-open-file! (.ms-tree st) name path)
+       True)
+      ((Err message)
+       (user-error! st message)
+       False)))
+
+  (define (open-project-at-path! st path &key (startup False))
     "Open a project .asd file at PATH."
     (cond
       ((not (%is-asd-file path))
@@ -3651,20 +3649,12 @@ Enter or Space inserts the matching Unicode character at the cursor."
           ;; Open the first file in the tree
           (match (%first-file-path root-node)
             ((Some fpath)
-             (match (mgr:bufmgr-open-file! (.ms-bufmgr st) fpath)
-               ((Ok buf)
-                (activate-buffer! st buf)
-                (let display-name = (lisp (-> String) (fpath)
-                                      (cl:file-namestring (cl:pathname fpath))))
-                (tree:tree-pane-add-open-file! (.ms-tree st) display-name fpath))
-               ((Err msg)
-                (user-error! st msg)
-                (return (values)))))
+             (unless (%open-project-file! st fpath) (return (values))))
             ((None) (values)))
-          (status:statusbar-set-message! (.ms-status st)
-                                         (<> "Opened project: " sys-name)))
+          (unless startup
+            (status:statusbar-set-message! (.ms-status st) (<> "Opened project: " sys-name))))
          ((None)
-          (user-error! st (<> "Failed to parse: " path)))))))
+          (user-error! st (if startup "Failed to parse .asd file" (<> "Failed to parse: " path))))))))
 
 ;;; Refresh project
 
@@ -3903,15 +3893,7 @@ Enter or Space inserts the matching Unicode character at the cursor."
        (match (cell:read (.ms-project-asd-path st))
          ((None) (user-error! st "No project open"))
          ((Some asd-path)
-          (match (mgr:bufmgr-open-file! (.ms-bufmgr st) asd-path)
-            ((Ok buf)
-             (activate-buffer! st buf)
-             (let display-name = (lisp (-> String) (asd-path)
-                                   (cl:file-namestring (cl:pathname asd-path))))
-             (tree:tree-pane-add-open-file! (.ms-tree st) display-name asd-path)
-             (%show-editor! st))
-            ((Err msg)
-             (user-error! st msg))))))))
+          (when (%open-project-file! st asd-path) (%show-editor! st)))))))
 
 ;;; Top-level event dispatch
 
@@ -4256,63 +4238,17 @@ TreeFile other than an .asd file, which the tree lists before the sources."
 
   (declare %run-tui-session ((List String) * term:Terminal * MineState -> Void))
   (define (%run-tui-session args term st)
-    (let bm = (.ms-bufmgr st))
-    (let cs = (.ms-cursor st))
-    (let fm = (.ms-focus st))
-    (let tp = (.ms-tree st))
     (start-update-check! st)
-    ;; Open a file if given on the command line
-    (let file-args = (filter (fn (a) (not (str:substring? "--" a))) (list:cdr args)))
-    (match file-args
-      ((Cons path _)
+    (match (list:find (fn (a) (not (str:substring? "--" a))) (list:cdr args))
+      ((None) (values))
+      ((Some path)
        (cond
-         ;; .asd file: parse it, set up tree pane, open first file
          ((%is-asd-file path)
-          (match (parser:parse-asd-to-tree path)
-            ((Some root-node)
-             (tree:tree-pane-set-root! tp root-node)
-             (%show-tree! st)
-             (focus:focus-switch! fm focus:FocusTree)
-             ;; Store the system name and absolute asd path for F5
-             (let abs-path = (lisp (-> String) (path)
-                               (cl:namestring (cl:truename (cl:pathname path)))))
-             (cell:write! (.ms-project-asd-path st) (Some abs-path))
-             ;; Primary system name = .asd filename without extension (ASDF convention)
-             (let sys-name = (lisp (-> String) (abs-path)
-                               (cl:pathname-name (cl:pathname abs-path))))
-             (cell:write! (.ms-project-system st) (Some sys-name))
-             ;; Open the first file found in the tree
-             (match (%first-file-path root-node)
-               ((Some fpath)
-                (match (mgr:bufmgr-open-file! bm fpath)
-                  ((Ok buf)
-                   (activate-buffer! st buf)
-                   (cursor:cursor-move-to-position! cs 0)
-                   (let display-name = (lisp (-> String) (fpath)
-                                         (cl:file-namestring (cl:pathname fpath))))
-                   (tree:tree-pane-add-open-file! tp display-name fpath))
-                  ((Err msg)
-                   (user-error! st msg))))
-               ((None) (values))))
-            ((None)
-             (user-error! st "Failed to parse .asd file"))))
-         ;; Regular file: open directly in editor (creates if doesn't exist)
+          (open-project-at-path! st path :startup True))
          (True
           (let abs-path = (lisp (-> String) (path)
                             (cl:namestring (cl:merge-pathnames (cl:pathname path)))))
-          (match (mgr:bufmgr-open-file! bm abs-path)
-            ((Ok buf)
-             (activate-buffer! st buf)
-             (cursor:cursor-move-to-position! cs 0)
-             ;; Add to open files list
-             (let display-name = (lisp (-> String) (abs-path)
-                                   (cl:file-namestring (cl:pathname abs-path))))
-             (tree:tree-pane-add-open-file! tp display-name abs-path)
-             (%show-tree! st)
-             (focus:focus-switch! fm focus:FocusEditor))
-            ((Err msg)
-             (user-error! st msg))))))
-      ((Nil) (values)))
+          (open-loose-file! st abs-path :startup True)))))
     ;; Set initial menu enabled state based on whether a project is open
     (%update-menu-enabled! st)
     ;; Initial render
