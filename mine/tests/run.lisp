@@ -1,13 +1,28 @@
-;;; Run with: sbcl --dynamic-space-size 4096 --noinform --non-interactive --load mine/tests/run.lisp
+;;; Run with: miser mine/tests/run.lisp
 ;;; Resolve all project paths from this file, independently of the working directory.
-(require ':asdf)
+(require "asdf")
 
 (let* ((tests-directory (uiop:pathname-directory-pathname *load-truename*))
        (mine-directory (truename (merge-pathnames "../" tests-directory)))
-       (repository (truename (merge-pathnames "../" mine-directory))))
+       (repository (truename (merge-pathnames "../" mine-directory)))
+       (env-deps (or (uiop:getenvp "MINE_DEPS_DIR")
+                     (uiop:getenvp "MISER_LIBRARIES_DIR")))
+       (deps-directory
+         (cond
+           (env-deps
+            (uiop:ensure-directory-pathname
+             (merge-pathnames (uiop:ensure-directory-pathname (pathname env-deps))
+                              (uiop:getcwd))))
+           (t
+            (let ((local (merge-pathnames ".deps/" mine-directory)))
+              (and (uiop:directory-exists-p local) local))))))
   (load (merge-pathnames "coalton-config.lisp" mine-directory))
   (asdf:initialize-source-registry
-   `(:source-registry (:tree ,repository) :inherit-configuration))
+   `(:source-registry
+     (:tree ,repository)
+     ,@(when deps-directory
+         (list (list ':tree deps-directory)))
+     :inherit-configuration))
   (asdf:load-system "mine-tests"))
 
 (handler-case

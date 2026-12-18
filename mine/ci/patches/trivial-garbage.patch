@@ -1,0 +1,134 @@
+diff --git a/trivial-garbage.asd b/trivial-garbage.asd
+index 18e725b..599dc89 100644
+--- a/trivial-garbage.asd
++++ b/trivial-garbage.asd
+@@ -7,7 +7,7 @@
+ ;;; <loliveira@common-lisp.net> and is provided with absolutely no
+ ;;; warranty.
+ 
+-#-(or cmu scl sbcl allegro clisp openmcl corman lispworks ecl abcl clasp mezzano genera cl-amiga dotcl)
++#-(or cmu scl sbcl allegro clisp openmcl corman lispworks ecl abcl clasp mezzano genera cl-amiga dotcl miser)
+ (error "Sorry, your Lisp is not supported by trivial-garbage.")
+ 
+ (defsystem trivial-garbage
+diff --git a/trivial-garbage.lisp b/trivial-garbage.lisp
+index 26ade7b..54ac2a1 100644
+--- a/trivial-garbage.lisp
++++ b/trivial-garbage.lisp
+@@ -93,6 +93,7 @@
+   #+clasp (gctools:garbage-collect)
+   #+mezzano (mezzano.extensions:gc :full full)
+   #+dotcl (dotcl:gc)
++  #+miser (miser-ext:gc :full full)
+   #+genera (scl:let-globally ((si:gc-report-stream *standard-output*)
+                               (si:gc-reports-enable verbose)
+                               (si:gc-ephemeral-reports-enable verbose)
+@@ -144,7 +145,8 @@
+     (%make-weak-pointer :pointer array))
+   #+clasp (core:make-weak-pointer object)
+   #+mezzano (mezzano.extensions:make-weak-pointer object)
+-  #+dotcl (dotcl:make-weak-pointer object))
++  #+dotcl (dotcl:make-weak-pointer object)
++  #+miser (miser-ext:make-weak-pointer object))
+ 
+ #-(or allegro openmcl lispworks genera cl-amiga)
+ (defun weak-pointer-p (object)
+@@ -158,7 +160,8 @@
+   #+corman (ccl:weak-pointer-p object)
+   #+clasp (core:weak-pointer-valid object)
+   #+mezzano (mezzano.extensions:weak-pointer-p object)
+-  #+dotcl (dotcl:weak-pointer-p object))
++  #+dotcl (dotcl:weak-pointer-p object)
++  #+miser (miser-ext:weak-pointer-p object))
+ 
+ (defun weak-pointer-value (weak-pointer)
+   "If @code{weak-pointer} is valid, returns its value. Otherwise,
+@@ -174,7 +177,8 @@
+   #+lispworks (svref (weak-pointer-pointer weak-pointer) 0)
+   #+clasp (core:weak-pointer-value weak-pointer)
+   #+mezzano (values (mezzano.extensions:weak-pointer-value weak-pointer))
+-  #+dotcl (values (dotcl:weak-pointer-value weak-pointer)))
++  #+dotcl (values (dotcl:weak-pointer-value weak-pointer))
++  #+miser (values (miser-ext:weak-pointer-value weak-pointer)))
+ 
+ ;;;; Weak Hash-tables
+ 
+@@ -184,7 +188,7 @@
+ 
+ (defun weakness-keyword-arg (weakness)
+   (declare (ignorable weakness))
+-  #+(or sbcl abcl clasp ecl-weak-hash mezzano dotcl) :weakness
++  #+(or sbcl abcl clasp ecl-weak-hash mezzano dotcl miser) :weakness
+   #+(or clisp openmcl) :weak
+   #+lispworks :weak-kind
+   #+allegro (case weakness (:key :weak-keys) (:value :values))
+@@ -217,29 +221,29 @@
+   ;; caller's `(if arg (list* arg opt args) args)` guard.
+   (ecase weakness
+     (:key
+-     #+(or lispworks sbcl abcl clasp clisp openmcl ecl-weak-hash mezzano dotcl) :key
++     #+(or lispworks sbcl abcl clasp clisp openmcl ecl-weak-hash mezzano dotcl miser) :key
+      #+(or allegro cmu) t
+      #+cl-amiga nil
+-     #-(or lispworks sbcl abcl clisp openmcl allegro cmu ecl-weak-hash clasp mezzano cl-amiga dotcl)
++     #-(or lispworks sbcl abcl clisp openmcl allegro cmu ecl-weak-hash clasp mezzano cl-amiga dotcl miser)
+      (weakness-missing weakness errorp))
+     (:value
+      #+allegro :weak
+-     #+(or clisp openmcl sbcl abcl lispworks cmu ecl-weak-hash mezzano dotcl) :value
++     #+(or clisp openmcl sbcl abcl lispworks cmu ecl-weak-hash mezzano dotcl miser) :value
+      #+genera nil
+      #+cl-amiga nil
+-     #-(or allegro clisp openmcl sbcl abcl lispworks cmu ecl-weak-hash mezzano genera cl-amiga dotcl)
++     #-(or allegro clisp openmcl sbcl abcl lispworks cmu ecl-weak-hash mezzano genera cl-amiga dotcl miser)
+      (weakness-missing weakness errorp))
+     (:key-or-value
+-     #+(or clisp sbcl abcl cmu mezzano dotcl) :key-or-value
++     #+(or clisp sbcl abcl cmu mezzano dotcl miser) :key-or-value
+      #+lispworks :either
+      #+cl-amiga nil
+-     #-(or clisp sbcl abcl lispworks cmu mezzano cl-amiga dotcl)
++     #-(or clisp sbcl abcl lispworks cmu mezzano cl-amiga dotcl miser)
+      (weakness-missing weakness errorp))
+     (:key-and-value
+-     #+(or clisp abcl sbcl cmu ecl-weak-hash mezzano dotcl) :key-and-value
++     #+(or clisp abcl sbcl cmu ecl-weak-hash mezzano dotcl miser) :key-and-value
+      #+lispworks :both
+      #+cl-amiga nil
+-     #-(or clisp sbcl abcl lispworks cmu ecl-weak-hash mezzano cl-amiga dotcl)
++     #-(or clisp sbcl abcl lispworks cmu ecl-weak-hash mezzano cl-amiga dotcl miser)
+      (weakness-missing weakness errorp))))
+ 
+ (defun make-weak-hash-table (&rest args &key weakness (weakness-matters t)
+@@ -289,7 +293,7 @@
+   "Returns one of @code{nil}, @code{:key}, @code{:value},
+    @code{:key-or-value} or @code{:key-and-value}."
+   #-(or allegro sbcl abcl clisp cmu openmcl lispworks
+-        ecl-weak-hash clasp mezzano genera dotcl)
++        ecl-weak-hash clasp mezzano genera dotcl miser)
+   (declare (ignore ht))
+   ;; keep this first if any of the other lisps bugously insert a NIL
+   ;; for the returned (values) even when *read-suppress* is NIL (e.g. clisp)
+@@ -310,6 +314,7 @@
+   #+clasp (core:hash-table-weakness ht)
+   #+mezzano (mezzano.extensions:hash-table-weakness ht)
+   #+dotcl (dotcl:hash-table-weakness ht)
++  #+miser (miser-ext:hash-table-weakness ht)
+   #+genera (if (null (getf (cli::basic-table-options ht) :gc-protect-values t))
+                :value
+                nil))
+@@ -456,6 +461,7 @@
+     (prog1 object
+       (setf object nil)))
+   #+dotcl (progn (dotcl:finalize object function) object)
++  #+miser (miser-ext:finalize object function :dont-save t)
+   #+genera
+   (error "Finalizers are not available in Genera."))
+ 
+@@ -499,5 +505,6 @@
+       (when finalizer-key
+         (setf (gethash finalizer-key *finalizers*) '()))))
+   #+dotcl (dotcl:cancel-finalization object)
++  #+miser (miser-ext:cancel-finalization object)
+   #+genera
+   (error "Finalizers are not available in Genera."))

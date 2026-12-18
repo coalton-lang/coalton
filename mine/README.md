@@ -9,7 +9,7 @@
 
 - "Just Works" application based on a single core binary that just depends on `libc` & co.
 - Cross-platform on Windows, Mac, and Linux
-- Common Lisp (via SBCL) and Coalton built-in
+- Common Lisp (via Miser) and Coalton built-in
 - Syntax highlighting and tab completion
 - Support for interactive development with a REPL
 - Structural editing and canonical indentation
@@ -17,7 +17,7 @@
 - Native interactive Lisp debugger
 - Jump-to-definition (also known as "`M-.`")
 - Function type and parameter list hints
-- Build-executable feature
+- Build-executable feature with automatic tree-shaking
 - Driven by either a mouse or keyboard or both with standard keybindings like Ctrl+c and Ctrl+v
 - Written entirely in Coalton and Lisp!
 
@@ -93,7 +93,7 @@ When you make new files, you can always add them to the project by going to F5:P
 
 ## Configuration
 
-Run `mine --setup` or choose **F6:Site > Setup Wizard**. The wizard edits the first project root (choose **Skip** to leave all roots unchanged) and keeps other roots, custom packages, and options it doesn't ask about. If you have a custom `:repl-init`, the wizard leaves it in charge of loading Quicklisp.
+Run `mine --setup` or choose **F6:Site > Setup Wizard**. The wizard edits the first project root (choose **Skip** to leave all roots unchanged) and keeps other roots, custom packages, custom `:repl-init` forms, and options it doesn't ask about.
 
 You can also edit `.mine` in your home directory. The file contains one UTF-8 Lisp property list:
 
@@ -115,11 +115,23 @@ Use each keyword at most once. `mine` reads the file without reader evaluation a
 - `:project-roots` [`<string>`, `(<string> ...)`]: A directory or a proper list of directories, each a nonempty string. `mine` expands `~/` to your home directory and resolves relative paths against the working directory before registering them with ASDF and running `:repl-init`. Setup saves the directory you choose as an absolute path.
     - Examples: `"c:/projects/"`, `("/projects/" "/my/other-projects/")`
 - `:check-for-updates` [`t`, `nil`]: Best-effort check of the Coalton GitHub releases for newer `mine` releases on startup. Values are `t` (check, requires `curl`) or `nil` (do not check, default).
-- `:repl-heap-size-megabytes` `<integer>`: The REPL heap size in MiB, at least 256 and small enough that the byte count fits in a machine word. Defaults to 4096 MiB.
 - `:app-font-family` `<string>`: A nonempty, single-line font family name for the desktop app. Defaults to `"Iosevka Fixed Slab Extended"` which comes pre-installed with the app.
 - `:app-font-size` `<integer>`: The font size in pixels, from 1 to 65535. Defaults to `14`.
 
+Miser's heap grows dynamically, so no fixed heap size option is needed (legacy `:repl-heap-size-megabytes` entries in existing `.mine` files are ignored and preserved).
+
 `mine-core --print-font-config` prints two UTF-8 lines without opening the editor: the size in pixels, then the unquoted font family. A missing file gives the defaults; invalid settings produce a diagnostic on standard error and a nonzero exit status.
+
+## Building from source
+
+Install [Miser](https://github.com/coalton-lang/miser/releases) (the version pinned in `mine/ci/miser-version.txt`) on your `PATH`, then from `mine/`:
+
+```sh
+make deps      # fetch and patch pinned Common Lisp dependencies into mine/.deps/
+make test      # run the mine test suite
+make mine      # build the standalone mine executable
+make mine-app  # build the desktop application (requires Node.js and Rust)
+```
 
 ## License
 

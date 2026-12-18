@@ -26,5 +26,5 @@ mine-app uses:
     - xterm.js for terminal emulation
     - Iosevka Fixed Slab for fonts
 
-Common Lisp compiler provided by Steel Bank Common Lisp.
+Common Lisp compiler provided by Miser.
 

@@ -1,0 +1,368 @@
+diff --git a/README.md b/README.md
+index bdf1cab..875b099 100644
+--- a/README.md
++++ b/README.md
+@@ -11,6 +11,7 @@ The following implementations are currently partially or entirely supported:
+ * cmucl
+ * ecl
+ * mezzano
++* miser
+ * mkcl
+ * sbcl
+ * lispworks
+diff --git a/documentation.lisp b/documentation.lisp
+index 15e2b0f..3461dd3 100644
+--- a/documentation.lisp
++++ b/documentation.lisp
+@@ -12,6 +12,7 @@ Supported on:
+ * ECL
+ * LISPWORKS
+ * MEZZANO
++* MISER
+ * MKCL
+ * SBCL
+
+@@ -28,6 +29,7 @@ Supported on:
+ * ECL
+ * LISPWORKS
+ * MEZZANO
++* MISER
+ * MKCL
+ * SBCL
+
+@@ -56,6 +58,7 @@ Supported on:
+ * ECL
+ * LISPWORKS
+ * MEZZANO
++* MISER
+ * MKCL
+ * SBCL
+
+@@ -73,6 +76,7 @@ Supported on:
+ * ECL
+ * LISPWORKS
+ * MEZZANO
++* MISER
+ * MKCL
+ * SBCL
+
+@@ -101,6 +105,7 @@ Supported on:
+ * ECL
+ * LISPWORKS
+ * MEZZANO
++* MISER
+ * MKCL
+ * SBCL
+
+@@ -118,6 +123,7 @@ Supported on:
+ * ECL
+ * LISPWORKS
+ * MEZZANO
++* MISER
+ * MKCL
+ * SBCL
+
+@@ -144,6 +150,7 @@ Supported on:
+ * ECL
+ * LISPWORKS
+ * MEZZANO
++* MISER
+ * MKCL
+ * SBCL
+
+@@ -159,6 +166,7 @@ Supported on:
+ * ECL
+ * LISPWORKS
+ * MEZZANO
++* MISER
+ * MKCL
+ * SBCL
+
+@@ -186,6 +194,7 @@ Supported on:
+ * ECL
+ * LISPWORKS
+ * MEZZANO
++* MISER
+ * SBCL
+
+ Defaults to comparing against the individual constants on unsupported
+@@ -202,6 +211,7 @@ Supported on:
+ * ECL
+ * LISPWORKS
+ * MEZZANO
++* MISER
+ * SBCL
+
+ Defaults to returning NIL on unsupported implementations.")
+@@ -236,6 +246,7 @@ Supported on:
+ * CMUCL T
+ * ECL (:underflow :overflow :inexact :invalid :divide-by-zero)
+ * MEZZANO T
++* MISER (:overflow :invalid :divide-by-zero)
+ * SBCL T
+
+ Defaults to a progn on unsupported implementations and ignores
+@@ -277,6 +288,7 @@ Supported (with 32bit short-float = single-float) on:
+ * DOTCL
+ * ECL
+ * LISPWORKS (64-bit only. on 32-bit lw, short-float is not 16 or 32 bits)
++* MISER
+ * SBCL
+
+ On platforms with 32-bit short-float, low bits of significand are
+@@ -299,6 +311,7 @@ Supported on:
+ * DOTCL
+ * LISPWORKS
+ * MEZZANO
++* MISER
+ * SBCL
+
+ Defaults to signalling an error on unsupported implementations.")
+@@ -316,6 +329,7 @@ Supported on:
+ * DOTCL
+ * LISPWORKS
+ * MEZZANO
++* MISER
+ * SBCL
+
+ Defaults to signalling an error on unsupported implementations.")
+@@ -340,6 +354,7 @@ Supported (with 32bit short-float = single-float) on:
+ * DOTCL
+ * ECL
+ * LISPWORKS (64-bit only. on 32-bit lw, short-float is not 16 or 32 bits)
++* MISER
+ * SBCL
+
+ Defaults to signalling an error on unsupported implementations.")
+@@ -357,6 +372,7 @@ Supported on:
+ * DOTCL
+ * LISPWORKS
+ * MEZZANO
++* MISER
+ * SBCL
+
+ Defaults to signalling an error on unsupported implementations.")
+@@ -374,6 +390,7 @@ Supported on:
+ * DOTCL
+ * LISPWORKS
+ * MEZZANO
++* MISER
+ * SBCL
+
+ Defaults to signalling an error on unsupported implementations.")
+diff --git a/float-features.lisp b/float-features.lisp
+index 4ee246f..019fce3 100644
+--- a/float-features.lisp
++++ b/float-features.lisp
+@@ -16,7 +16,8 @@
+   #+ecl (ext:float-infinity-p float)
+   #+mezzano (mezzano.extensions:float-infinity-p float)
+   #+sbcl (sb-ext:float-infinity-p float)
+-  #-(or abcl allegro ccl clasp cmucl ecl mezzano sbcl)
++  #+miser (miser-ext:float-infinity-p float)
++  #-(or abcl allegro ccl clasp cmucl ecl mezzano sbcl miser)
+   (etypecase float
+     (short-float (or (= float SHORT-FLOAT-NEGATIVE-INFINITY)
+                      (= float SHORT-FLOAT-POSITIVE-INFINITY)))
+@@ -38,7 +39,8 @@
+   #+mezzano (mezzano.extensions:float-nan-p float)
+   #+sbcl (sb-ext:float-nan-p float)
+   #+lispworks (sys::nan-p float)
+-  #-(or abcl allegro ccl clasp cmucl ecl mezzano sbcl lispworks)
++  #+miser (miser-ext:float-nan-p float)
++  #-(or abcl allegro ccl clasp cmucl ecl mezzano sbcl lispworks miser)
+   (/= float float))
+ 
+ (defmacro with-float-traps-masked (traps &body body)
+@@ -122,9 +124,12 @@
+     #+sbcl
+     `(sb-int:with-float-traps-masked #+x86 ,traps #-x86 ,(remove :denormalized-operand traps)
+        ,@body)
+-    #-(or abcl ccl clasp clisp cmucl ecl mezzano sbcl)
++    #+miser
++    `(miser-ext:with-float-traps-masked ,traps
++       ,@body)
++    #-(or abcl ccl clasp clisp cmucl ecl mezzano sbcl miser)
+     (declare (ignore traps))
+-    #-(or abcl ccl clasp clisp cmucl ecl mezzano sbcl)
++    #-(or abcl ccl clasp clisp cmucl ecl mezzano sbcl miser)
+     `(progn ,@body)))
+ 
+ (defmacro with-rounding-mode (mode &body body)
+@@ -218,7 +223,9 @@
+   (dotcl-float:single-float-bits float)
+   #+cl-amiga
+   (clamiga:single-float-bits float)
+-  #-(or abcl allegro ccl cl-amiga clasp cmucl dotcl ecl-float-bit-translations lispworks mezzano sbcl)
++  #+miser
++  (ldb (byte 32 0) (miser-ext:single-float-bits float))
++  #-(or abcl allegro ccl cl-amiga clasp cmucl dotcl ecl-float-bit-translations lispworks mezzano sbcl miser)
+   (progn float (error "Implementation not supported.")))
+ 
+ (declaim (ftype (function (T) (unsigned-byte 16)) short-float-bits))
+@@ -226,7 +233,7 @@
+   (declare (ignorable float))
+   #+mezzano
+   (mezzano.extensions:short-float-to-ieee-binary16 float)
+-  #+(or ecl sbcl cmucl allegro ccl dotcl
++  #+(or ecl sbcl cmucl allegro ccl dotcl miser
+         (and 64-bit lispworks))
+   (let* ((bits (single-float-bits float))
+          (sign (ldb (byte 1 31) bits))
+@@ -262,7 +269,7 @@
+   ;; clisp short-float is 1+8+16
+   ;; 32bit lispworks 5+ is 1+8+??, lw4 only has double
+   ;; not sure about others?
+-  #- (or mezzano ecl sbcl cmucl allegro ccl dotcl (and 64-bit lispworks))
++  #- (or mezzano ecl sbcl cmucl allegro ccl dotcl miser (and 64-bit lispworks))
+   (progn float (error "Implementation not supported.")))
+ 
+ (declaim (ftype (function (T) (unsigned-byte 64)) double-float-bits))
+@@ -304,7 +311,9 @@
+   (dotcl-float:double-float-bits float)
+   #+cl-amiga
+   (clamiga:double-float-bits float)
+-  #-(or abcl allegro ccl cl-amiga clasp cmucl dotcl ecl-float-bit-translations lispworks mezzano sbcl)
++  #+miser
++  (ldb (byte 64 0) (miser-ext:double-float-bits float))
++  #-(or abcl allegro ccl cl-amiga clasp cmucl dotcl ecl-float-bit-translations lispworks mezzano sbcl miser)
+   (progn float (error "Implementation not supported.")))
+ 
+ (defun long-float-bits (float)
+@@ -345,7 +354,9 @@
+   (dotcl-float:bits-single-float bits)
+   #+cl-amiga
+   (clamiga:bits-single-float bits)
+-  #-(or abcl allegro ccl cl-amiga clasp cmucl dotcl ecl-float-bit-translations lispworks mezzano sbcl)
++  #+miser
++  (miser-ext:make-single-float (if (logbitp 31 bits) (- bits #x100000000) bits))
++  #-(or abcl allegro ccl cl-amiga clasp cmucl dotcl ecl-float-bit-translations lispworks mezzano sbcl miser)
+   (progn bits (error "Implementation not supported.")))
+   
+ (declaim (ftype (function (T) short-float) bits-short-float))
+@@ -353,7 +364,7 @@
+   (declare (ignorable bits))
+   #+mezzano
+   (mezzano.extensions:ieee-binary16-to-short-float bits)
+-  #+(or ecl sbcl cmucl allegro ccl dotcl (and 64-bit lispworks))
++  #+(or ecl sbcl cmucl allegro ccl dotcl miser (and 64-bit lispworks))
+   (let ((sign (ldb (byte 1 15) bits))
+         (exp (ldb (byte 5 10) bits))
+         (sig (ldb (byte 10 0) bits)))
+@@ -390,7 +401,7 @@
+             (logior (ash sign 31)
+                     (ash (+ exp #.(+ 127 -15)) 23)
+                     (ash sig #.(- 23 10))))))))
+-  #-(or allegro ccl cmucl dotcl ecl mezzano sbcl (and 64-bit lispworks))
++  #-(or allegro ccl cmucl dotcl ecl mezzano sbcl miser (and 64-bit lispworks))
+   (progn bits (error "Implementation not supported.")))
+ 
+ (declaim (ftype (function (T) double-float) bits-double-float))
+@@ -431,7 +442,11 @@
+   (dotcl-float:bits-double-float bits)
+   #+cl-amiga
+   (clamiga:bits-double-float bits)
+-  #-(or abcl allegro ccl cl-amiga clasp cmucl dotcl ecl-float-bit-translations lispworks mezzano sbcl)
++  #+miser
++  (let ((high (ldb (byte 32 32) bits)))
++    (miser-ext:make-double-float (if (logbitp 31 high) (- high #x100000000) high)
++                                 (ldb (byte 32 0) bits)))
++  #-(or abcl allegro ccl cl-amiga clasp cmucl dotcl ecl-float-bit-translations lispworks mezzano sbcl miser)
+   (progn bits (error "Implementation not supported.")))
+ 
+ (declaim (ftype (function (T) long-float) bits-long-float))
+diff --git a/infinity.lisp b/infinity.lisp
+index 52f57a0..859394e 100644
+--- a/infinity.lisp
++++ b/infinity.lisp
+@@ -11,7 +11,8 @@
+   #+lispworks 1S++0
+   #+allegro (coerce excl:*infinity-single* 'short-float)
+   #+dotcl dotcl-float:+single-float-positive-infinity+
+-  #-(or ccl clasp cmucl ecl mezzano mkcl sbcl lispworks allegro)
++  #+miser miser-ext:single-float-positive-infinity
++  #-(or ccl clasp cmucl ecl mezzano mkcl sbcl lispworks allegro miser)
+   MOST-POSITIVE-SHORT-FLOAT)
+ 
+ (defconstant SHORT-FLOAT-NEGATIVE-INFINITY
+@@ -25,7 +26,8 @@
+   #+lispworks -1S++0
+   #+dotcl dotcl-float:+single-float-negative-infinity+
+   #+allegro (coerce excl:*negative-infinity-single* 'short-float)
+-  #-(or ccl clasp cmucl ecl mezzano mkcl sbcl lispworks allegro)
++  #+miser miser-ext:single-float-negative-infinity
++  #-(or ccl clasp cmucl ecl mezzano mkcl sbcl lispworks allegro miser)
+   MOST-NEGATIVE-SHORT-FLOAT)
+ 
+ (defconstant SINGLE-FLOAT-POSITIVE-INFINITY
+@@ -40,7 +42,8 @@
+   #+sbcl SB-EXT:SINGLE-FLOAT-POSITIVE-INFINITY
+   #+lispworks 1F++0
+   #+dotcl dotcl-float:+single-float-positive-infinity+
+-  #-(or abcl allegro ccl clasp cmucl ecl mezzano mkcl sbcl lispworks)
++  #+miser miser-ext:single-float-positive-infinity
++  #-(or abcl allegro ccl clasp cmucl ecl mezzano mkcl sbcl lispworks miser)
+   MOST-POSITIVE-SINGLE-FLOAT)
+ 
+ (defconstant SINGLE-FLOAT-NEGATIVE-INFINITY
+@@ -55,7 +58,8 @@
+   #+sbcl SB-EXT:SINGLE-FLOAT-NEGATIVE-INFINITY
+   #+dotcl dotcl-float:+single-float-negative-infinity+
+   #+lispworks -1F++0
+-  #-(or abcl allegro ccl clasp cmucl ecl mezzano mkcl sbcl lispworks)
++  #+miser miser-ext:single-float-negative-infinity
++  #-(or abcl allegro ccl clasp cmucl ecl mezzano mkcl sbcl lispworks miser)
+   MOST-NEGATIVE-SINGLE-FLOAT)
+ 
+ (defconstant DOUBLE-FLOAT-POSITIVE-INFINITY
+@@ -70,7 +74,8 @@
+   #+sbcl SB-EXT:DOUBLE-FLOAT-POSITIVE-INFINITY
+   #+dotcl dotcl-float:+double-float-positive-infinity+
+   #+lispworks 1D++0
+-  #-(or abcl allegro ccl clasp cmucl ecl mezzano mkcl sbcl lispworks)
++  #+miser miser-ext:double-float-positive-infinity
++  #-(or abcl allegro ccl clasp cmucl ecl mezzano mkcl sbcl lispworks miser)
+   MOST-POSITIVE-DOUBLE-FLOAT)
+ 
+ (defconstant DOUBLE-FLOAT-NEGATIVE-INFINITY
+@@ -85,7 +90,8 @@
+   #+dotcl dotcl-float:+double-float-negative-infinity+
+   #+sbcl SB-EXT:DOUBLE-FLOAT-NEGATIVE-INFINITY
+   #+lispworks -1D++0
+-  #-(or abcl allegro ccl clasp cmucl ecl mezzano mkcl sbcl lispworks)
++  #+miser miser-ext:double-float-negative-infinity
++  #-(or abcl allegro ccl clasp cmucl ecl mezzano mkcl sbcl lispworks miser)
+   MOST-NEGATIVE-DOUBLE-FLOAT)
+ 
+ (defconstant LONG-FLOAT-POSITIVE-INFINITY
+@@ -98,7 +104,8 @@
+   #+mkcl EXT:LONG-FLOAT-POSITIVE-INFINITY
+   #+sbcl SB-EXT:LONG-FLOAT-POSITIVE-INFINITY
+   #+lispworks 1L++0
+-  #-(or ccl clasp cmucl ecl mezzano mkcl sbcl lispworks)
++  #+miser miser-ext:double-float-positive-infinity
++  #-(or ccl clasp cmucl ecl mezzano mkcl sbcl lispworks miser)
+   MOST-POSITIVE-LONG-FLOAT)
+ 
+ (defconstant LONG-FLOAT-NEGATIVE-INFINITY
+@@ -111,5 +118,6 @@
+   #+dotcl dotcl-float:+double-float-negative-infinity+
+   #+sbcl SB-EXT:LONG-FLOAT-NEGATIVE-INFINITY
+   #+lispworks -1L++0
+-  #-(or ccl clasp cmucl ecl mezzano mkcl sbcl lispworks)
++  #+miser miser-ext:double-float-negative-infinity
++  #-(or ccl clasp cmucl ecl mezzano mkcl sbcl lispworks miser)
+   MOST-NEGATIVE-LONG-FLOAT)
+diff --git a/test-float-features.lisp b/test-float-features.lisp
+index 8839ebb..6c7c95d 100644
+--- a/test-float-features.lisp
++++ b/test-float-features.lisp
+@@ -156,7 +156,7 @@
+
+ (parachute:define-test rounding-modes
+   :compile-at :compile-time
+-  (parachute:skip-on (ecl abcl allegro clasp clisp dotcl) "not implemented"
++  (parachute:skip-on (ecl abcl allegro clasp clisp dotcl miser) "not implemented"
+     (parachute:is = 4.500000000000001d0 (float-features:with-rounding-mode :positive (add 3.2D0 1.3D0)))
+     (parachute:is = 4.5d0 (float-features:with-rounding-mode :negative (add 3.2D0 1.3D0)))
+     (parachute:is = 4.5d0 (float-features:with-rounding-mode :nearest (add 3.2D0 1.3D0)))

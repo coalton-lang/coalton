@@ -1,5 +1,4 @@
-SBCL_BIN ?= sbcl
-SBCL = $(SBCL_BIN) --noinform --no-userinit --no-sysinit --non-interactive
+MISER_BIN ?= miser
 
 ifeq ($(OS),Windows_NT)
     PLATFORM := windows
@@ -16,23 +15,20 @@ endif
 
 MINE_BIN := mine$(EXE_SUFFIX)
 
-.PHONY: mine mine-app mine-app-nobundle mine-app-fonts mine-app-deps clean
+.DEFAULT_GOAL := mine
 
-# On Linux we ship a separate SBCL runtime + saved core (mine.core)
-# instead of an :executable t standalone image.  This avoids the
-# linuxdeploy patchelf step corrupting the appended core, and removes
-# the need for a custom SBCL with the embedded-core branch.
-ifeq ($(PLATFORM),linux)
-MINE_BUILD_ENV = MINE_SAVE_CORE=1
-endif
+.PHONY: deps test mine mine-app mine-app-nobundle mine-app-fonts mine-app-deps clean
+
+deps:
+	$(MISER_BIN) ci/fetch-deps.lisp
+
+test:
+	$(MISER_BIN) tests/run.lisp
 
 mine:
-	env $(MINE_BUILD_ENV) $(SBCL) \
-		--eval '(require :asdf)' \
-		--eval '(asdf:initialize-source-registry (list :source-registry (list :tree (truename "../")) :inherit-configuration))' \
+	$(MISER_BIN) \
 		--load coalton-config.lisp \
-		--eval '(asdf:load-system "mine" :verbose t)' \
-		--eval '(mine/app/executable:build)'
+		--load ci/build-mine.lisp
 
 TAURI_TARGET_TRIPLE := $(shell rustc -vV | grep host | cut -d' ' -f2)
 IOSEVKA_VERSION := 34.3.0
@@ -56,8 +52,11 @@ mine-app: mine mine-app-fonts mine-app-deps
 		-ov -format UDZO mine.dmg
 	rm -rf /tmp/mine-dmg
 else ifeq ($(PLATFORM),linux)
-mine-app: mine
-	MINE_CORE_SOURCE=mine.core ./ci/build-mine-app-linux.sh
+mine-app: mine mine-app-fonts mine-app-deps
+	mkdir -p mine-app/src-tauri/binaries
+	cp $(MINE_BIN) mine-app/src-tauri/binaries/mine-core-$(TAURI_TARGET_TRIPLE)
+	cd mine-app && npx tauri build --bundles appimage
+	cp mine-app/src-tauri/target/release/bundle/appimage/*.AppImage mine.AppImage
 else
 mine-app:
 	@echo "Unsupported platform: $(PLATFORM) -- mine-app only supports macOS, Linux, and Windows"; exit 1
@@ -88,6 +87,6 @@ mine-app/dist/fonts/IosevkaFixedSlab-Extended.woff2:
 	rm -f /tmp/iosevka-fixed.zip
 
 clean:
-	find . -type f -name '*.fasl' -print -delete
-	rm -f mine mine.exe mine.core mine.dmg mine.AppImage
+	find . -type f \( -name '*.tape' -o -name '*.fasl' \) -print -delete
+	rm -f mine mine.exe mine.dmg mine.AppImage
 	cd mine-app/src-tauri && cargo clean
