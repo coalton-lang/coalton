@@ -1,7 +1,7 @@
 (cl:defpackage #:mine/config/types
   (:use #:coalton #:coalton-prelude)
   (:export
-   #:MineConfig #:MineConfig))
+   #:MineConfig))
 
 (in-package #:mine/config/types)
 
@@ -16,4 +16,6 @@
     (config-repl-init          (Optional String))
     (config-repl-heap-size     UFix)
     (config-project-roots      (List String))
-    (config-check-for-updates  Boolean)))
+    (config-check-for-updates  Boolean)
+    (config-app-font-family    String)
+    (config-app-font-size      U16)))

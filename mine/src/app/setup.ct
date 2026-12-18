@@ -12,11 +12,41 @@
    (#:render #:mine/widget/render)
    (#:wt #:mine/widget/types)
    (#:cfg #:mine/config/types)
+   (#:config #:mine/config/parser)
    (#:comp #:mine/app/completion))
   (:export
    #:run-setup))
 
 (in-package #:mine/app/setup)
+
+(cl:defparameter *quicklisp-init*
+  '(cl:load (cl:merge-pathnames "quicklisp/setup.lisp" (cl:user-homedir-pathname))))
+
+(cl:defun %default-package (language)
+  (cl:if (cl:string-equal language "lisp") "CL-USER" "COALTON-USER"))
+
+(cl:defun %apply-answers (options editing language updates quicklisp project)
+  "Change only wizard-managed options. Skip leaves all project roots in place."
+  (cl:let ((old-language (cl:getf options ':repl-language "coalton"))
+           (package (cl:getf options ':default-package))
+           (init (cl:getf options ':repl-init)))
+    (cl:when (cl:or (cl:null package)
+                    (cl:string-equal package (%default-package old-language)))
+      (cl:setf (cl:getf options ':default-package) (%default-package language)))
+    (cl:setf (cl:getf options ':structural-editing) editing
+             (cl:getf options ':repl-language) language
+             (cl:getf options ':check-for-updates) updates)
+    (cl:when (cl:or (cl:null init) (cl:equal init *quicklisp-init*))
+      (cl:cond
+        (quicklisp (cl:setf (cl:getf options ':repl-init) *quicklisp-init*))
+        (cl:t (cl:remf options ':repl-init))))
+    (cl:when (cl:plusp (cl:length project))
+      (cl:let* ((roots (uiop:ensure-list (cl:getf options ':project-roots)))
+                (directory (mine/runtime/asdf:project-directory project)))
+        (cl:ensure-directories-exist directory)
+        (cl:setf (cl:getf options ':project-roots)
+                 (cl:cons (cl:namestring directory) (cl:rest roots))))))
+  options)
 
 (coalton-toplevel
 
@@ -604,52 +634,25 @@
 
   ;;; Config file writing
 
-  (declare write-config! (cfg:MineConfig -> Boolean))
-  (define (write-config! config)
-    "Write CONFIG to ~/.mine. Returns True on success."
-    (let se = (.config-structural-editing config))
-    (let auto-hide-tree = (.config-auto-hide-tree-pane config))
-    (let lang = (.config-repl-language config))
-    (let pkg = (.config-default-package config))
-    (let check-updates = (.config-check-for-updates config))
-    ;; Extract Optional String to a nullable CL string
-    (let init-str = (match (.config-repl-init config)
-                      ((Some s) s)
-                      ((None) "")))
-    (let has-init = (match (.config-repl-init config)
-                     ((Some _) True)
-                     ((None) False)))
-    (let path-str = (match (.config-project-roots config)
-                      ((Cons p _) p)
-                      ((Nil) "")))
-    (let has-paths = (match (.config-project-roots config)
-                      ((Cons _ _) True)
-                      ((Nil) False)))
-    (lisp (-> Boolean) (se auto-hide-tree lang pkg check-updates init-str has-init path-str has-paths)
-      (cl:let ((path (cl:merge-pathnames ".mine"
-                                          (cl:user-homedir-pathname))))
-        (cl:handler-case
-            (cl:progn
-              (cl:with-open-file (out path
-                                      :direction ':output
-                                      :if-exists ':supersede
-                                      :if-does-not-exist ':create)
-                (cl:format out "(~%")
-                (cl:format out " :structural-editing ~A~%"
-                           (cl:if se "t" "nil"))
-                (cl:format out " :auto-hide-tree-pane ~A~%"
-                           (cl:if auto-hide-tree "t" "nil"))
-                (cl:format out " :repl-language ~S~%" lang)
-                (cl:format out " :default-package ~S~%" pkg)
-                (cl:format out " :check-for-updates ~A~%"
-                           (cl:if check-updates "t" "nil"))
-                (cl:when has-init
-                  (cl:format out " :repl-init ~A~%" init-str))
-                (cl:when has-paths
-                  (cl:format out " :project-roots ~S~%" path-str))
-                (cl:format out ")~%"))
-              cl:t)
-          (cl:error () cl:nil)))))
+  (declare write-config!
+           (String * Boolean * String * Boolean * Boolean * String -> Result String cfg:MineConfig))
+  (define (write-config! path editing language updates quicklisp project)
+    "Merge the answers with the current settings, preserving unedited options."
+    (lisp (-> (Result String cfg:MineConfig)) (path editing language updates quicklisp project)
+      (config:update-config-file path
+        (cl:lambda (options)
+          (%apply-answers options editing language updates quicklisp project)))))
+
+  (declare %show-save-error (term:Terminal * String -> Void))
+  (define (%show-save-error terminal message)
+    (let draw = (fn (scr)
+                  (screen:screen-clear scr)
+                  (draw-centered scr 1 "Setup not saved. Press any key to continue." style-bold)
+                  (%draw-output scr 3 1 message)
+                  (screen:screen-hide-cursor scr)))
+    (draw (.terminal-screen terminal))
+    (term:terminal-flush terminal)
+    (%wait-with-redraw terminal draw))
 
   ;;; Completion screen
 
@@ -792,11 +795,16 @@
 
   ;;; Main entry point
 
-  (declare run-setup (Void -> Void))
-  (define (run-setup)
-    "Run the interactive TUI setup wizard."
+  (declare run-setup (String * cfg:MineConfig -> cfg:MineConfig))
+  (define (run-setup path previous)
+    "Run setup and return the saved settings, or keep the old ones on failure."
     (let terminal = (term:terminal-init))
+    (lisp (-> cfg:MineConfig) (terminal path previous)
+      (cl:unwind-protect (%run-setup terminal path previous)
+        (term:terminal-shutdown terminal))))
 
+  (declare %run-setup (term:Terminal * String * cfg:MineConfig -> cfg:MineConfig))
+  (define (%run-setup terminal path previous)
     ;; Disable mouse tracking -- setup is keyboard-only
     (lisp (-> Void) ()
       (mine/bindings/terminal:terminal-write-string
@@ -810,120 +818,82 @@
     ;; 1. Structural editing
     (let se-idx = (ask terminal
                        "Do you want to enable structural editing?"
-                       (make-list
-                        "Structural editing allows you to edit Lisp-like"
+                       ["Structural editing allows you to edit Lisp-like"
                         "code in a way where it's impossible to mismatch"
                         "parentheses. This is the more efficient editing"
                         "mode preferred by Lisp programmers."
                         ""
                         "You can toggle this at any time with Ctrl+p."
-                        "Try the built-in lessons: Editor > Structural Lessons.")
-                       (make-list "Yes" "No")
-                       0))
+                        "Try the built-in lessons: Editor > Structural Lessons."]
+                       ["Yes" "No"]
+                       (if (.config-structural-editing previous) 0 1)))
     (let se = (== se-idx 0))
 
     ;; 2. Language
     (let lang-idx = (ask terminal
                          "Do you want to primarily develop in Coalton or Common Lisp?"
-                         (make-list
-                          "This determines the default REPL language"
-                          "and package. Don't worry, you can switch"
-                          "between them on-the-fly; the default is"
-                          "just a convenience.")
-                         (make-list "Coalton" "Common Lisp")
-                         0))
+                         ["You can switch languages on-the-fly."
+                          "Custom default packages will be preserved."]
+                         ["Coalton" "Common Lisp"]
+                         (if (== (.config-repl-language previous) "lisp") 1 0)))
     (let lang = (if (== lang-idx 0) "coalton" "lisp"))
-    (let pkg = (if (== lang-idx 0) "COALTON-USER" "CL-USER"))
 
     ;; 3. Updates
     (let updates-idx = (ask terminal
                             "Check for mine updates on startup?"
-                            (make-list
-                             "When enabled, mine will check GitHub releases"
+                            ["When enabled, mine will check GitHub releases"
                              "in the background when it starts. This is"
-                             "disabled unless you opt in.")
-                            (make-list "Yes" "No")
-                            1))
+                             "disabled unless you opt in."]
+                            ["Yes" "No"]
+                            (if (.config-check-for-updates previous) 0 1)))
     (let check-updates = (== updates-idx 0))
 
-    ;; 4. Quicklisp
-    (let load-ql = (cell:new False))
-    (cond
-      ((quicklisp-installed-p)
-       ;; Already installed -- offer to load it
-       (let ql-idx = (ask terminal
-                          "Would you like Quicklisp loaded automatically?"
-                          (make-list
-                           "mine does not use any existing Lisp configs."
-                           "It appears you have Quicklisp installed.")
-                          (make-list "Yes" "No")
-                          0))
-       (when (== ql-idx 0)
-         (cell:write! load-ql True)
-         (values)))
-      (True
-       ;; Not installed -- offer to install
-       (let ql-idx = (ask terminal
-                          "Do you want to install Quicklisp?"
-                          (make-list
-                           "Quicklisp is a package manager that allows"
-                           "downloading dependencies from the internet."
-                           "This will download the Quicklisp setup script"
-                           "from the internet, run it, and create a new"
-                           "folder called 'quicklisp' in your home directory.")
-                          (make-list "Yes" "No")
-                          0))
-       (when (== ql-idx 0)
-         (when (install-quicklisp! terminal)
-           (cell:write! load-ql True)
-           (values))
-         (values))))
+    ;; 4. Quicklisp. A custom init owns its own dependency setup.
+    (let custom-init = (match (.config-repl-init previous)
+                         ((None) False)
+                         ((Some source)
+                          (lisp (-> Boolean) (source)
+                            (cl:with-standard-io-syntax
+                              (cl:not (cl:string= source (cl:write-to-string *quicklisp-init* :case ':downcase))))))))
+    (let load-ql =
+      (cond
+        (custom-init False)
+        ((quicklisp-installed-p)
+         (== 0 (ask terminal
+                    "Would you like Quicklisp loaded automatically?"
+                    ["mine does not use any existing Lisp configs."
+                     "It appears you have Quicklisp installed."]
+                    ["Yes" "No"] 0)))
+        (True
+         (let ql-idx = (ask terminal
+                            "Do you want to install Quicklisp?"
+                            ["Quicklisp is a package manager that allows"
+                             "downloading dependencies from the internet."
+                             "This will download the Quicklisp setup script"
+                             "from the internet, run it, and create a new"
+                             "folder called 'quicklisp' in your home directory."]
+                            ["Yes" "No"] 0))
+         (and (== ql-idx 0) (install-quicklisp! terminal)))))
 
     ;; 5. Project directory (ASDF path)
-    (let ql-desc = (if (cell:read load-ql)
-                       (make-list "ASDF will search this directory for systems."
-                                  "The directory will be created if it doesn't exist."
-                                  "~/quicklisp/local-projects/ is also searched.")
-                       (make-list "ASDF will search this directory for systems."
-                                  "The directory will be created if it doesn't exist.")))
+    (let ql-desc = (if load-ql
+                       ["ASDF will search this directory for systems."
+                        "The directory will be created if it doesn't exist."
+                        "~/quicklisp/local-projects/ is also searched."]
+                       ["ASDF will search this directory for systems."
+                        "The directory will be created if it doesn't exist."]))
     (let proj-input = (ask-text terminal
                                 "Where do you want to keep your projects?"
                                 ql-desc
-                                "~/common-lisp/"))
-    (let project-roots =
-      (cond
-        ((lisp (-> Boolean) (proj-input) (cl:plusp (cl:length proj-input)))
-         (make-list
-          (lisp (-> String) (proj-input)
-            (cl:let* ((input proj-input)
-                      (expanded (cl:if (cl:and (cl:>= (cl:length input) 2)
-                                              (cl:string= input "~/" :end1 2))
-                                       (cl:concatenate 'cl:string
-                                                       (cl:namestring (cl:user-homedir-pathname))
-                                                       (cl:subseq input 2))
-                                       input))
-                      (with-slash (cl:if (cl:and (cl:plusp (cl:length expanded))
-                                                (cl:char= (cl:char expanded
-                                                                  (cl:1- (cl:length expanded)))
-                                                          #\/))
-                                         expanded
-                                         (cl:concatenate 'cl:string expanded "/"))))
-              (cl:ensure-directories-exist (cl:pathname with-slash))
-              with-slash))))
-        (True Nil)))
+                                (match (.config-project-roots previous)
+                                  ((Cons root _) root)
+                                  ((Nil) "~/common-lisp/"))))
 
-    ;; Build init form: load Quicklisp setup if on disk
-    (let init = (if (cell:read load-ql)
-                    (Some "(load (merge-pathnames \"quicklisp/setup.lisp\" (user-homedir-pathname)))")
-                    None))
-
-    ;; Write config and show result
-    ;; Tip screen
-    (show-tip terminal)
-
-    ;; Write config and show result
-    (let config = (cfg:MineConfig se True lang pkg init 4096 project-roots check-updates))
-    (let _ok = (write-config! config))
-    (show-done terminal)
-
-    (term:terminal-shutdown terminal)))
+    (match (write-config! path se lang check-updates load-ql proj-input)
+      ((Err message)
+       (%show-save-error terminal message)
+       previous)
+      ((Ok config)
+       (show-tip terminal)
+       (show-done terminal)
+       config))))

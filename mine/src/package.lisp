@@ -96,6 +96,8 @@
 (defpackage #:mine/runtime/asdf
   (:use #:cl)
   (:export
+   #:project-directory
+   #:register-project-roots
    #:load-system
    #:beam-system))
 

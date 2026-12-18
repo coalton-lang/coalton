@@ -1,12 +1,11 @@
 (in-package #:mine-tests)
 
-(defun %call-with-app-connection (function)
+(defun %call-with-app-connection (function &optional (state (%test-state)))
   (with-test-directory (directory)
     (with-open-file (output (merge-pathnames "session-wire.bin" directory)
                             :direction ':io :element-type '(unsigned-byte 8)
                             :if-exists ':supersede :if-does-not-exist ':create)
-      (let* ((state (%test-state))
-             (connection (mine/protocol/client::make-%connection :stream output :active t)))
+      (let ((connection (mine/protocol/client::make-%connection :stream output :active t)))
         (setf (mine/protocol/lifecycle::%runtime-manager-connection
                (mine/app/state:get-runtime-mgr state)) connection)
         (unwind-protect (funcall function state connection (cons output 0))
@@ -28,6 +27,134 @@
   (let ((request (app::%coalton-optional-value-or-nil
                   (coalton/cell:read (mine/app/state:get-active-request-cell state)))))
     (and request (mine/protocol/messages:request-id-value request))))
+
+(defun check-config-rejects-malformed-settings ()
+  (with-test-directory (directory)
+    (let ((path (namestring (merge-pathnames ".mine" directory)))
+          (*source-read-marker* nil))
+      (dolist (text '("(:repl-language)" "(:repl-init nil) ()"
+                      "#1=(:structural-editing t . #1#)"
+                      "(:structural-editing t :structural-editing nil)"
+                      "(:structural-editing 1)" "(:auto-hide-tree-pane :no)"
+                      "(:check-for-updates \"no\")" "(:default-package cl-user)"
+                      "(:repl-language :lisp)" "(:repl-language \"other\")"
+                      "(:project-roots 1)" "(:project-roots (\"root\" 1))"
+                      "(:project-roots (\"root\" . \"tail\"))"
+                      "(:project-roots #1=(\"root\" . #1#))"
+                      "(:repl-heap-size-megabytes 255)" "(:repl-heap-size-megabytes 1024.5)"
+                      "(:repl-heap-size-megabytes 17592186044416)"
+                      "(:repl-heap-size-megabytes 18446744073709551616)"
+                      "(:app-font-family nil)" "(:app-font-size 0)" "(:app-font-size 65536)"
+                      "(:repl-init #.(setf mine-tests::*source-read-marker* t))"))
+        (%write-utf8-file path text)
+        (%check (coalton/result:err? (mine/config/parser:load-config path))
+                "Config reader accepted ~S" text))
+      (%check (null *source-read-marker*) "Config reader evaluated a reader form"))))
+
+(defun check-setup-preserves-unedited-settings ()
+  (with-test-directory (directory)
+    (let* ((*default-pathname-defaults* directory)
+           (path (namestring (merge-pathnames ".mine" directory)))
+           (project (merge-pathnames "first/" directory))
+           (roots '("first" "second\\work" "~/third")))
+      (%write-utf8-file path
+        "(:project-roots (\"first\" \"second\\\\work\" \"~/third\") :auto-hide-tree-pane nil
+          :default-package \"MY-PACKAGE\" :repl-init (values 42) :repl-heap-size-megabytes 8192
+          :app-font-family \"Mine \\\"Wide\\\"\" :app-font-size 17 :other-option (:a 1))")
+      (flet ((save (input)
+               (%editor-result-ok (mine/app/setup::write-config! path nil "lisp" t t input))
+               (let ((*readtable* (copy-readtable nil)))
+                 (set-dispatch-macro-character #\# #\A
+                   (lambda (&rest args)
+                     (declare (ignore args))
+                     (error "Setup wrote a string using #A array syntax")))
+                 (uiop:read-file-form path :external-format ':utf-8))))
+        (%check (equal roots (getf (save "") ':project-roots)) "Skip discarded project roots")
+        (let* ((options (save "first"))
+               (config (%editor-result-ok (mine/config/parser:load-config path)))
+               (state (mine/app/state:mine-state-new config)))
+          (%check (and (uiop:directory-exists-p project)
+                       (equal (cons (namestring project) (rest roots)) (getf options ':project-roots))
+                       (not (getf options ':structural-editing t))
+                       (string= "lisp" (getf options ':repl-language))
+                       (getf options ':check-for-updates))
+                  "Setup did not apply the chosen settings")
+          (%check (and (not (getf options ':auto-hide-tree-pane t))
+                       (equal '(values 42) (getf options ':repl-init))
+                       (equal '(:a 1) (getf options ':other-option))
+                       (string= "MY-PACKAGE" (coalton/cell:read (mine/app/state:get-repl-package-cell state)))
+                       (= 8192 (mine/protocol/lifecycle::%runtime-manager-heap-size
+                                (mine/app/state:get-runtime-mgr state)))
+                       (string= (format nil "17~%Mine \"Wide\"~%") (mine/config/parser:font-config config)))
+                  "Setup changed options outside the wizard"))))))
+
+(defun check-setup-reports-write-failure ()
+  (with-test-directory (directory)
+    (let* ((path (namestring (merge-pathnames ".mine" directory)))
+           (original "(:repl-init (values 42))")
+           (runtime (term::make-%terminal-input-runtime))
+           (terminal (%test-terminal 100 36 runtime))
+           (mailbox (term::%terminal-input-runtime-mailbox runtime))
+           (*standard-output* (make-broadcast-stream))
+           (attempted nil))
+      (%write-utf8-file path original)
+      ;; Welcome, three defaults, skip the root, then dismiss the error.
+      (dolist (key (list input:KeyEnter input:KeyEnter input:KeyEnter input:KeyEnter
+                         input:KeyEscape input:KeyEscape))
+        (sb-concurrency:send-message mailbox (input:IEvKey key input:ModNone)))
+      (%call-with-replaced-runtime-function
+       'mine/utils/file-system:write-file-atomically
+       (lambda (file text &key external-format)
+         (declare (ignore text external-format))
+         (setf attempted t)
+         (error 'file-error :pathname file))
+       (lambda ()
+         (let ((previous (%editor-result-ok (mine/config/parser:load-config path))))
+           (sb-ext:with-timeout 5
+             (%check (eq previous (mine/app/setup::%run-setup terminal path previous))
+                     "Setup applied unsaved settings")))))
+      (%check (zerop (sb-concurrency:mailbox-count mailbox)) "Setup left queued keys unused")
+      (%check (and attempted (string= original (%read-utf8-file path)))
+              "Failed setup did not retain the old configuration"))))
+
+(defun check-initialization-uses-loaded-config ()
+  (with-test-directory (directory)
+    (let* ((*default-pathname-defaults* (merge-pathnames "work/" directory))
+           (path (namestring (merge-pathnames ".mine" directory)))
+           (projects (merge-pathnames "projects/"))
+           (asd (merge-pathnames "demo/mine-config-test.asd" projects))
+           (*source-read-marker* nil))
+      (ensure-directories-exist asd)
+      (%write-utf8-file asd "(asdf:defsystem \"mine-config-test\")")
+      (%write-utf8-file path
+        "(:project-roots \"projects\"
+          :repl-init (push (asdf/source-registry:sysdef-source-registry-search \"mine-config-test\")
+                           mine-tests::*source-read-marker*))")
+      (let* ((config (%editor-result-ok (mine/config/parser:load-config path)))
+             (state (mine/app/state:mine-state-new config)))
+        (%check (string= (namestring projects) (mine/app/dialogs:new-project-default-location config))
+                "New Project did not resolve the relative root")
+        (delete-file path)
+        (%call-with-app-connection
+         (lambda (state connection output)
+           (%call-with-replaced-runtime-function
+            'app::%start-foreground-proto-reader-cl
+            (lambda (state connection) (declare (ignore state connection)))
+            (lambda () (app::%send-repl-init! state connection)))
+           (let* ((messages (%app-sent-messages output))
+                  (message (first messages)))
+             (%check (and (= 1 (length messages)) (eq ':eval (first message)))
+                     "Expected a single initialization request")
+             ;; Register only the fixture tree, without freezing the test runner's systems.
+             (let ((asdf/system-registry:*registered-systems* (make-hash-table :test 'equal))
+                   (asdf/source-registry:*default-source-registries* nil)
+                   (asdf/source-registry:*source-registry* nil)
+                   (asdf/source-registry:*source-registry-parameter* nil))
+               (mine/runtime/eval::%debug-eval (third message) (fourth message)))
+             (%check (and (first *source-read-marker*)
+                          (equal (truename asd) (truename (first *source-read-marker*))))
+                     "The configured roots must be registered before the custom init")))
+         state)))))
 
 (defun check-initialization-owns-prompts-and-defers-first-evaluation ()
   (%call-with-app-connection
@@ -210,7 +337,11 @@
               (mine/app/diagnostics:forget-all-diagnostic-requests))))))))
 
 (defun run-app-runtime-session-tests ()
-  (dolist (test '(check-initialization-owns-prompts-and-defers-first-evaluation
+  (dolist (test '(check-config-rejects-malformed-settings
+                  check-setup-preserves-unedited-settings
+                  check-setup-reports-write-failure
+                  check-initialization-uses-loaded-config
+                  check-initialization-owns-prompts-and-defers-first-evaluation
                   check-initialization-failure-cancels-deferred-request
                   check-initialization-preserves-default-package-unless-explicitly-changed
                   check-initialization-prints-runtime-package-as-plain-string

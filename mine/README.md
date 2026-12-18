@@ -91,7 +91,9 @@ When you make new files, you can always add them to the project by going to F5:P
 
 ## Configuration
 
-You can setup `mine` with `mine --setup` and not worry about manual configuration. But if you insist, an optional configuration file named `.mine` can go in your user home directory. It is an S-expression config file:
+Run `mine --setup` or choose **F6:Site > Setup Wizard**. The wizard edits the first project root (choose **Skip** to leave all roots unchanged) and keeps other roots, custom packages, and options it doesn't ask about. If you have a custom `:repl-init`, the wizard leaves it in charge of loading Quicklisp.
+
+You can also edit `.mine` in your home directory. The file contains one UTF-8 Lisp property list:
 
 ```lisp
 (
@@ -100,20 +102,22 @@ You can setup `mine` with `mine --setup` and not worry about manual configuratio
   ...
 )
 ```
-Whitespace is arbitrary; add as many spaces and newlines as you please. The possible options are:
+Use each keyword at most once. `mine` reads the file without reader evaluation and uses the same settings for the editor and every REPL restart. Restart `mine` to pick up manual edits. If the configuration is invalid, `mine` reports the error and uses defaults without overwriting the file.
 
 - `:structural-editing` [`t`, `nil`]: Enable or disable structural editing by default. Values are `t` (enable, default) or `nil` (disable).
 - `:auto-hide-tree-pane` [`t`, `nil`]: Auto-hide the tree pane when it loses focus. Values are `t` (auto-hide, default) or `nil` (freeze).
 - `:repl-language` [`"coalton"`, `"lisp"`]: The default language to boot the REPL as. The REPL language determines how forms are sent and interpreted by the REPL.
-- `:default-package` `<string>`: The default package to boot the REPL in and beam code from files in. Values are any boot-time package name, usually `"COALTON-USER"` (default) or `"CL-USER"`.
+- `:default-package` `<string>`: The nonempty name of a package available at startup, usually `"COALTON-USER"` (default) or `"CL-USER"`. This is the default package for the REPL and for beaming code from files.
 - `:repl-init` `<lisp-form>`: An arbitrary Lisp form to run in the REPL each time it starts up.
     - Examples: `(defvar *repl-started* t)` 
-- `:project-roots` [`<string>`, `(<string> ...)`]: A string or a list of strings which are root directories where projects are subdirectories. This is where `mine` will search for projects.
+- `:project-roots` [`<string>`, `(<string> ...)`]: A directory or a proper list of directories, each a nonempty string. `mine` expands `~/` to your home directory and resolves relative paths against the working directory before registering them with ASDF and running `:repl-init`. Setup saves the directory you choose as an absolute path.
     - Examples: `"c:/projects/"`, `("/projects/" "/my/other-projects/")`
 - `:check-for-updates` [`t`, `nil`]: Best-effort check of the Coalton GitHub releases for newer `mine` releases on startup. Values are `t` (check, requires `curl`) or `nil` (do not check, default).
-- `:repl-heap-size-megabytes` `<integer>`: The number of megabytes of memory the REPL should get. Defaults to 4096 MiB.
-- `:app-font-family` `<string>`: The font family to use in the mine desktop app. Defaults to `"Iosevka Fixed Slab Extended"` which comes pre-installed with the app.
-- `:app-font-size` `<integer>`: The font size in pixels to use in the mine desktop app. Defaults to `14`.
+- `:repl-heap-size-megabytes` `<integer>`: The REPL heap size in MiB, at least 256 and small enough that the byte count fits in a machine word. Defaults to 4096 MiB.
+- `:app-font-family` `<string>`: A nonempty, single-line font family name for the desktop app. Defaults to `"Iosevka Fixed Slab Extended"` which comes pre-installed with the app.
+- `:app-font-size` `<integer>`: The font size in pixels, from 1 to 65535. Defaults to `14`.
+
+`mine-core --print-font-config` prints two UTF-8 lines without opening the editor: the size in pixels, then the unquoted font family. A missing file gives the defaults; invalid settings produce a diagnostic on standard error and a nonzero exit status.
 
 ## License
 
