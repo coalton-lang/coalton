@@ -1,107 +1,128 @@
-#[cfg(unix)]
-use portable_pty::{CommandBuilder, NativePtySystem, PtySize, PtySystem, MasterPty};
-
 use std::io::{Read, Write};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::{mpsc, Mutex};
 use tauri::{AppHandle, Emitter, State};
 
+#[cfg(unix)]
+use portable_pty::{CommandBuilder, MasterPty, NativePtySystem, PtySize, PtySystem};
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 #[cfg(windows)]
 use tauri::Manager;
 
-trait PtyResizer: Send + Sync {
-    fn resize(&self, rows: u16, cols: u16) -> Result<(), String>;
+#[cfg(target_os = "macos")]
+const UTF8_LOCALE: [(&str, &str); 2] = [("LANG", "en_US.UTF-8"), ("LC_CTYPE", "UTF-8")];
+#[cfg(all(unix, not(target_os = "macos")))]
+const UTF8_LOCALE: [(&str, &str); 2] = [("LANG", "C.UTF-8"), ("LC_CTYPE", "C.UTF-8")];
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+fn mine_bin() -> Result<PathBuf, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    Ok(exe.with_file_name(format!("mine-core{}", std::env::consts::EXE_SUFFIX)))
 }
 
-#[cfg(unix)]
-struct UnixResizer(Mutex<Box<dyn MasterPty + Send>>);
+struct Pty {
+    writer: Box<dyn Write + Send>,
+    #[cfg(unix)]
+    master: Box<dyn MasterPty + Send>,
+}
 
-#[cfg(unix)]
-impl PtyResizer for UnixResizer {
-    fn resize(&self, rows: u16, cols: u16) -> Result<(), String> {
-        self.0.lock().unwrap()
-            .resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
+impl Pty {
+    fn write(&mut self, data: &str) -> Result<(), String> {
+        self.writer
+            .write_all(data.as_bytes())
+            .and_then(|()| self.writer.flush())
             .map_err(|e| e.to_string())
     }
 }
 
-/// On Windows, resize is sent as an in-band escape sequence through stdin.
-/// mine's input parser handles CSI 8;rows;cols t to update its size.
-#[cfg(windows)]
-struct PipeResizer(Arc<Mutex<Option<Box<dyn Write + Send>>>>);
+type PtyState = Mutex<Option<Pty>>;
 
-#[cfg(windows)]
-impl PtyResizer for PipeResizer {
-    fn resize(&self, rows: u16, cols: u16) -> Result<(), String> {
-        if let Some(ref mut writer) = *self.0.lock().unwrap() {
-            let seq = format!("\x1b[8;{};{}t", rows, cols);
-            writer.write_all(seq.as_bytes()).map_err(|e| e.to_string())?;
-            writer.flush().map_err(|e| e.to_string())?;
-        }
-        Ok(())
+#[cfg(unix)]
+fn pty_size(rows: u16, cols: u16) -> PtySize {
+    PtySize {
+        rows,
+        cols,
+        ..PtySize::default()
     }
 }
 
-struct PtyState {
-    spawned: AtomicBool,
-    writer: Arc<Mutex<Option<Box<dyn Write + Send>>>>,
-    resizer: Mutex<Option<Box<dyn PtyResizer>>>,
-}
-
-#[cfg(target_os = "macos")]
-fn set_utf8_locale(cmd: &mut CommandBuilder) {
-    cmd.env("LANG", "en_US.UTF-8");
-    cmd.env("LC_CTYPE", "UTF-8");
-}
-
-#[cfg(all(unix, not(target_os = "macos")))]
-fn set_utf8_locale(cmd: &mut CommandBuilder) {
-    cmd.env("LANG", "C.UTF-8");
-    cmd.env("LC_CTYPE", "C.UTF-8");
+// Allocate threads before launching mine-core. Dropping the starter on any
+// setup error cancels the worker without emitting a spurious pty-exit.
+fn prepare_worker<T: Send + 'static>(
+    work: impl FnOnce(T) + Send + 'static,
+) -> Result<impl FnOnce(T), String> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::Builder::new()
+        .spawn(move || {
+            if let Ok(input) = rx.recv() {
+                work(input);
+            }
+        })
+        .map_err(|e| format!("Could not start a worker thread: {e}"))?;
+    Ok(move |input| tx.send(input).expect("worker waiting for startup"))
 }
 
 #[tauri::command]
 fn spawn_pty(app: AppHandle, state: State<PtyState>, rows: u16, cols: u16) -> Result<(), String> {
-    // Idempotent: only the first call spawns. Any subsequent call (e.g. from a
-    // misbehaving frontend reload) is a silent no-op.
-    if state.spawned.swap(true, Ordering::SeqCst) {
+    // Serialize launches (including webview reloads), publishing only a ready PTY.
+    let mut current = state.lock().unwrap();
+    if current.is_some() {
         return Ok(());
     }
 
-    let mine_bin = std::env::current_exe()
-        .map_err(|e| e.to_string())?
-        .parent()
-        .ok_or("no parent directory")?
-        .join(if cfg!(windows) { "mine-core.exe" } else { "mine-core" });
+    let mine_bin = mine_bin()?;
+    let launch_error = |e| format!("{}: {e}", mine_bin.display());
+
+    // Keep draining stdout even if event emission stalls during a resize.
+    let (tx, rx) = mpsc::channel::<Vec<u8>>();
+    let read = prepare_worker(move |mut reader: Box<dyn Read + Send>| {
+        let mut buf = [0u8; 4096];
+        while let Ok(n) = reader.read(&mut buf) {
+            if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
+                break;
+            }
+        }
+    })?;
+    let emit = prepare_worker(move |app: AppHandle| {
+        for data in rx {
+            let _ = app.emit("pty-data", data);
+        }
+        let _ = app.emit("pty-exit", ());
+    })?;
 
     #[cfg(unix)]
-    let (reader, writer, resizer): (Box<dyn Read + Send>, Box<dyn Write + Send>, Box<dyn PtyResizer>) = {
+    let (pty, reader) = {
         let pty_system = NativePtySystem::default();
         let pair = pty_system
-            .openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
+            .openpty(pty_size(rows, cols))
             .map_err(|e| e.to_string())?;
+        let master = pair.master;
+        let reader = master.try_clone_reader().map_err(|e| e.to_string())?;
+        let writer = master.take_writer().map_err(|e| e.to_string())?;
 
         let mut cmd = CommandBuilder::new(&mine_bin);
         cmd.env("TERM", "xterm-256color");
-        set_utf8_locale(&mut cmd);
-        let _child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
-        drop(pair.slave);
+        for (key, value) in UTF8_LOCALE {
+            cmd.env(key, value);
+        }
+        let _child = pair.slave.spawn_command(cmd).map_err(launch_error)?;
 
-        let reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
-        let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
-        let resizer: Box<dyn PtyResizer> = Box::new(UnixResizer(Mutex::new(pair.master)));
-
-        (reader, writer, resizer)
+        (Pty { writer, master }, reader)
     };
 
     #[cfg(windows)]
-    let (reader, writer, resizer): (Box<dyn Read + Send>, Box<dyn Write + Send>, Box<dyn PtyResizer>) = {
-        use std::os::windows::process::CommandExt;
-        use std::process::{Command, Stdio};
+    let (pty, reader) = {
+        use std::process::{Child, Stdio};
 
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-
-        let resizer: Box<dyn PtyResizer> = Box::new(PipeResizer(Arc::clone(&state.writer)));
+        // Pipe EOF alone is unreliable on Windows.
+        let exit_app = app.clone();
+        let watch = prepare_worker(move |mut child: Child| {
+            let _ = child.wait();
+            close_window(exit_app);
+        })?;
 
         let mut child = Command::new(&mine_bin)
             .stdin(Stdio::piped())
@@ -111,72 +132,48 @@ fn spawn_pty(app: AppHandle, state: State<PtyState>, rows: u16, cols: u16) -> Re
             .env("LINES", rows.to_string())
             .creation_flags(CREATE_NO_WINDOW)
             .spawn()
-            .map_err(|e| e.to_string())?;
+            .map_err(launch_error)?;
 
-        let stdin = child.stdin.take().ok_or("failed to take child stdin")?;
-        let stdout = child.stdout.take().ok_or("failed to take child stdout")?;
-
-        // Wait for the child process to exit and close the app.
-        // On Windows, pipe EOF alone may not fire reliably.
-        // Destroy the window directly rather than calling app.exit(0):
-        // on Windows + WebView2 the TAO exit path does not reliably tear
-        // down the window, leaving a blank shell on screen.
-        let exit_app = app.clone();
-        std::thread::spawn(move || {
+        let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+            let _ = child.kill();
             let _ = child.wait();
-            if let Some(w) = exit_app.get_webview_window("main") {
-                let _ = w.destroy();
-            }
-        });
+            return Err("failed to open mine-core pipes".into());
+        };
+        watch(child);
 
-        (Box::new(stdout), Box::new(stdin), resizer)
+        let writer = Box::new(stdin);
+        (Pty { writer }, Box::new(stdout))
     };
 
-    *state.writer.lock().unwrap() = Some(writer);
-    *state.resizer.lock().unwrap() = Some(resizer);
-
-    // Decouple pipe reading from event emission so that mine's stdout
-    // is always drained, even if app.emit() stalls (e.g. during resize).
-    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
-
-    std::thread::spawn(move || {
-        let mut reader = reader;
-        let mut buf = [0u8; 4096];
-        loop {
-            match reader.read(&mut buf) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => {
-                    let _ = tx.send(buf[..n].to_vec());
-                }
-            }
-        }
-    });
-
-    std::thread::spawn(move || {
-        while let Ok(data) = rx.recv() {
-            let _ = app.emit("pty-data", data);
-        }
-        let _ = app.emit("pty-exit", ());
-    });
-
+    *current = Some(pty);
+    read(reader);
+    emit(app);
     Ok(())
 }
 
 #[tauri::command]
 fn write_pty(state: State<PtyState>, data: String) -> Result<(), String> {
-    let mut guard = state.writer.lock().unwrap();
-    let writer = guard.as_mut().ok_or("pty not ready")?;
-    writer.write_all(data.as_bytes()).map_err(|e| e.to_string())?;
-    writer.flush().map_err(|e| e.to_string())?;
-    Ok(())
+    let mut current = state.lock().unwrap();
+    current.as_mut().ok_or("pty not ready")?.write(&data)
 }
 
 #[tauri::command]
 fn resize_pty(state: State<PtyState>, rows: u16, cols: u16) -> Result<(), String> {
-    if let Some(ref resizer) = *state.resizer.lock().unwrap() {
-        resizer.resize(rows, cols)?;
+    let mut current = state.lock().unwrap();
+    let Some(pty) = current.as_mut() else {
+        return Ok(());
+    };
+    #[cfg(unix)]
+    {
+        pty.master
+            .resize(pty_size(rows, cols))
+            .map_err(|e| e.to_string())
     }
-    Ok(())
+    #[cfg(windows)]
+    {
+        // mine's input parser handles CSI 8;rows;cols t on pipes.
+        pty.write(&format!("\x1b[8;{rows};{cols}t"))
+    }
 }
 
 #[derive(serde::Serialize)]
@@ -185,42 +182,58 @@ struct FontConfig {
     font_size: u16,
 }
 
+fn parse_font_config(bytes: &[u8]) -> Option<FontConfig> {
+    let mut lines = std::str::from_utf8(bytes).ok()?.lines();
+    let font_size = lines.next()?.parse().ok()?;
+    let family = lines.next()?;
+    if font_size == 0 || family.is_empty() || lines.next().is_some() {
+        return None;
+    }
+    Some(FontConfig {
+        font_size,
+        font_family: family.into(),
+    })
+}
+
 #[tauri::command]
-fn get_font_config() -> FontConfig {
+fn get_font_config() -> Result<FontConfig, String> {
     let defaults = FontConfig {
         font_family: "Iosevka Fixed Slab Extended".into(),
         font_size: 14,
     };
 
-    let Some(home) = dirs::home_dir() else {
-        return defaults;
-    };
-    let path = home.join(".mine");
-    let Ok(content) = std::fs::read_to_string(&path) else {
-        return defaults;
-    };
-
-    FontConfig {
-        font_family: extract_string(&content, ":app-font-family")
-            .unwrap_or(defaults.font_family),
-        font_size: extract_number(&content, ":app-font-size")
-            .unwrap_or(defaults.font_size),
+    // SBCL checks HOME before USERPROFILE on Windows. Only skip the query
+    // when we know there is no configuration file.
+    #[cfg(windows)]
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from);
+    #[cfg(unix)]
+    let home = dirs::home_dir();
+    let path = home.map(|dir| dir.join(".mine"));
+    if path.is_some_and(|p| p.is_absolute() && matches!(p.try_exists(), Ok(false))) {
+        return Ok(defaults);
     }
-}
 
-fn extract_string(content: &str, key: &str) -> Option<String> {
-    let idx = content.find(key)? + key.len();
-    let rest = &content[idx..];
-    let open = rest.find('"')? + 1;
-    let close = rest[open..].find('"')?;
-    Some(rest[open..open + close].to_string())
-}
+    let mut cmd = Command::new(mine_bin()?);
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    #[cfg(unix)]
+    cmd.envs(UTF8_LOCALE);
 
-fn extract_number(content: &str, key: &str) -> Option<u16> {
-    let idx = content.find(key)? + key.len();
-    let rest = content[idx..].trim_start();
-    let end = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
-    rest[..end].parse().ok()
+    let output = cmd
+        .arg("--print-font-config")
+        .output()
+        .map_err(|e| format!("mine-core --print-font-config: {e}"))?;
+    if !output.status.success() {
+        // The TUI will display the configuration error.
+        eprint!("{}", String::from_utf8_lossy(&output.stderr));
+        return Ok(defaults);
+    }
+    Ok(parse_font_config(&output.stdout).unwrap_or_else(|| {
+        eprintln!("Invalid output from mine-core --print-font-config");
+        defaults
+    }))
 }
 
 #[tauri::command]
@@ -264,11 +277,7 @@ fn macos_menu<R: tauri::Runtime>(handle: &tauri::AppHandle<R>) -> tauri::Result<
 
 pub fn run() {
     let builder = tauri::Builder::default()
-        .manage(PtyState {
-            spawned: AtomicBool::new(false),
-            writer: Arc::new(Mutex::new(None)),
-            resizer: Mutex::new(None),
-        })
+        .manage(PtyState::default())
         .invoke_handler(tauri::generate_handler![spawn_pty, write_pty, resize_pty, close_window, get_font_config]);
 
     #[cfg(target_os = "macos")]
@@ -277,4 +286,28 @@ pub fn run() {
     builder
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_font_config;
+
+    #[test]
+    fn reads_utf8_font_names_with_either_line_ending() {
+        let family = "A's \"Mono\" \u{4f53}";
+        for eol in ["\n", "\r\n"] {
+            let output = format!("18{eol}{family}{eol}");
+            let config = parse_font_config(output.as_bytes()).unwrap();
+            assert_eq!(config.font_size, 18);
+            assert_eq!(config.font_family, family);
+        }
+    }
+
+    #[test]
+    fn rejects_malformed_font_responses_as_a_whole() {
+        for output in ["18\n", "18px\nMono\n", "0\nMono\n", "18\nMono\nextra\n"] {
+            assert!(parse_font_config(output.as_bytes()).is_none());
+        }
+        assert!(parse_font_config(b"18\n\xff\n").is_none());
+    }
 }
