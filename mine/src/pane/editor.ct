@@ -774,11 +774,7 @@ segments) and highlights the current visual row."
       (cond
         ((== lexer-mode 2) None)
         (True
-         ;; Find has already validated its snapshot against this document.
-         (let text = (match (.erc-search context)
-                       ((Some results) (.text results))
-                       ((None) (gap:gap-to-string gb))))
-         (Some (lexer:source-highlight (source:scan-source text) lexer-mode)))))
+         (Some (lexer:source-highlight (source:scan-source (gap:gap-to-string gb)) lexer-mode)))))
     ;; Clear the pane area.
     (render:fill-rect scr rect #\Space color:default-style)
     ;; Compute cursor screen position.

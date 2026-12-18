@@ -42,7 +42,8 @@ pos + (gap-end - gap-start)."
     (gap-start   (Cell UFix))
     (gap-end     (Cell UFix))
     (len         (Cell UFix))
-    (line-starts (Cell (vec:Vector UFix))))
+    (line-starts (Cell (vec:Vector UFix)))
+    (snapshot    (Cell (Optional String))))
 
   ;;; Internal: coordinate conversion
 
@@ -214,7 +215,8 @@ Rebuild the line-starts vector by compacting in place: keep entries
                (cell:new 0)
                (cell:new cap)
                (cell:new 0)
-               (cell:new ls)))
+               (cell:new ls)
+               (cell:new None)))
 
   (declare gap-from-string (String -> GapBuffer))
   (define (gap-from-string s)
@@ -232,6 +234,7 @@ Rebuild the line-starts vector by compacting in place: keep entries
     (cell:write! (.gap-end gb) (cell:read (.gap-end replacement)))
     (cell:write! (.len gb) (cell:read (.len replacement)))
     (cell:write! (.line-starts gb) (cell:read (.line-starts replacement)))
+    (cell:write! (.snapshot gb) None)
     (values))
 
   ;;; Accessors
@@ -327,6 +330,7 @@ over both raw characters."
       (cl:values))
     (cell:write! (.gap-start gb) (+ gs 1))
     (cell:write! (.len gb) (+ (cell:read (.len gb)) 1))
+    (cell:write! (.snapshot gb) None)
     (let s = (lisp (-> String) (ch)
                (cl:string ch)))
     (update-line-starts-insert! gb pos s)
@@ -349,6 +353,7 @@ over both raw characters."
         (cl:values))
       (cell:write! (.gap-start gb) (+ gs slen))
       (cell:write! (.len gb) (+ (cell:read (.len gb)) slen))
+      (cell:write! (.snapshot gb) None)
       (update-line-starts-insert! gb pos s)
       (values)))
 
@@ -368,6 +373,7 @@ over both raw characters."
                     (+ (cell:read (.gap-end gb)) span))
        (cell:write! (.len gb)
                     (- (cell:read (.len gb)) span))
+       (cell:write! (.snapshot gb) None)
        (update-line-starts-delete! gb start end)
        deleted)))
 
@@ -385,8 +391,14 @@ over both raw characters."
 
   (declare gap-to-string (GapBuffer -> String))
   (define (gap-to-string gb)
-    "Return the full contents as a string."
-    (gap-substring gb 0 (cell:read (.len gb))))
+    "Return a read-only snapshot shared until the next edit or reset.
+The snapshot owns its text and stays valid after later edits."
+    (match (cell:read (.snapshot gb))
+      ((Some text) text)
+      ((None)
+       (let text = (gap-substring gb 0 (gap-length gb)))
+       (cell:write! (.snapshot gb) (Some text))
+       text)))
 
   (declare gap-substring (GapBuffer * UFix * UFix -> String))
   (define (gap-substring gb start end)
