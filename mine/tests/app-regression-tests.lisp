@@ -168,18 +168,15 @@
 
 (defun check-editor-paste-replaces-selection ()
   (with-test-directory (directory)
-    (let* ((state (%test-state))
+    (let* ((mine/app/find-clipboard:*clipboard-paste* (%test-clipboard-command '(write-string "XYZ")))
+           (state (%test-state))
            (path (namestring (merge-pathnames "paste.lisp" directory)))
            (cs (mine/app/state:get-cursor-state state)))
       (%write-utf8-file path "(alpha beta gamma)")
       (app::open-loose-file! state path)
       (let ((buffer (%test-current-buffer state)))
         (flet ((text () (gap:gap-to-string (buf:buffer-gap buffer)))
-               (paste ()
-                 (%call-with-replaced-runtime-function
-                  'mine/app/clipboard::%clipboard-paste (lambda () "XYZ")
-                  (lambda ()
-                    (app::handle-editor-key state (input:KeyCtrl #\v) input:ModNone)))))
+               (paste () (app::handle-editor-key state (input:KeyCtrl #\v) input:ModCtrl)))
           (cursor:cursor-move-to-position! cs 11)
           (cursor:cursor-start-selection! cs)
           (cursor:cursor-move-to-position! cs 7)
@@ -312,6 +309,49 @@
                       "~S did not save and refresh the project tree" command)))))
       (%check (and (string= "also dirty" (uiop:read-file-string other)) (not (probe-file clean)))
               "Save All should include dirty loose files and skip clean new ones"))))
+
+(defun check-clipboard-failures-preserve-selection ()
+  (with-test-directory (directory)
+    (let* ((state (%test-state))
+           (cs (mine/app/state:get-cursor-state state))
+           (pending (mine/app/state:get-pending-error-cell state))
+           (path (namestring (merge-pathnames "selection.txt" directory)))
+           (failed (%test-clipboard-command
+                    '(progn (read-line *standard-input* nil)
+                            (write-line "partial")
+                            (finish-output)
+                            (sb-ext:exit :code 7))))
+           (missing (list (namestring (merge-pathnames "no-clipboard.exe" directory)) nil))
+           (mine/app/find-clipboard:*clipboard-paste* failed))
+      (%write-utf8-file path "abc")
+      (let ((buffer (%editor-result-ok
+                     (mine/buffer/manager:bufmgr-open-file! (mine/app/state:get-bufmgr state) path))))
+        (mine/app/state:activate-buffer! state buffer)
+        (cursor:cursor-start-selection! cs)
+        (cursor:cursor-move-to-position! cs 2)
+        (dolist (key '(#\x #\c #\v))
+          (let ((mine/app/find-clipboard:*clipboard-copy* (if (char= key #\c) missing failed)))
+            (app::handle-editor-key state (input:KeyCtrl key) input:ModCtrl))
+          (%check (and (app::%coalton-optional-value-or-nil (coalton/cell:read pending))
+                       (coalton-impl/runtime/optional:cl-none-p
+                        (mine/pane/status:statusbar-redraw-delay-ms (mine/app/state:get-status-bar state)))
+                       (not (buf:buffer-dirty? buffer))
+                       (string= "abc" (gap:gap-to-string (buf:buffer-gap buffer)))
+                       (eql 0 (app::%coalton-optional-value-or-nil (cursor:cursor-selection-anchor cs)))
+                       (= 2 (cursor:cursor-position cs)))
+                  "Failed Ctrl+~C did not report an error and preserve the selection" key)
+          (coalton/cell:write! pending coalton:None))
+        (let ((mine/app/find-clipboard:*clipboard-paste* (%test-clipboard-command '(values))))
+          (app::handle-editor-key state (input:KeyCtrl #\v) input:ModCtrl)
+          (%check (coalton-impl/runtime/optional:cl-none-p (coalton/cell:read pending))
+                  "An empty clipboard is not a failed paste"))
+        (let ((mine/app/find-clipboard:*clipboard-copy*
+                (%test-clipboard-command '(assert (equal "ab" (read-line))))))
+          (app::handle-editor-key state (input:KeyCtrl #\x) input:ModCtrl)
+          (%check (and (string= "c" (gap:gap-to-string (buf:buffer-gap buffer)))
+                       (ops:undo! buffer cs)
+                       (string= "abc" (gap:gap-to-string (buf:buffer-gap buffer))))
+                  "A successful cut should remove the copied selection in one undo step"))))))
 
 (defun check-beam-project-offers-to-save-project-files ()
   (with-test-directory (directory)
@@ -598,6 +638,7 @@
                   check-terminal-paste-follows-focus
                   check-modal-dialog-consumes-the-next-key
                   check-save-commands-refresh-project
+                  check-clipboard-failures-preserve-selection
                   check-beam-project-offers-to-save-project-files
                   check-preview-keeps-permanently-open-buffer
                   check-streamed-output-keeps-line-boundaries

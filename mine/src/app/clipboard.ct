@@ -9,6 +9,18 @@
 
 (in-package #:mine/app/clipboard)
 
+(cl:defun %call-clipboard-command (command action)
+  (cl:unless command
+    (cl:return-from %call-clipboard-command (Err "No clipboard command available")))
+  (cl:destructuring-bind (program args) command
+    (cl:handler-case
+        (Ok (cl:funcall action (cl:cons program args)))
+      (uiop:subprocess-error (condition)
+        (Err (cl:format cl:nil "Clipboard command ~A exited with status ~A"
+                        program (uiop:subprocess-error-code condition))))
+      ((cl:or cl:simple-error cl:file-error cl:stream-error) (condition)
+        (Err (cl:format cl:nil "Clipboard error: ~A" condition))))))
+
 (coalton-toplevel
 
   (declare initialize-clipboard! (Void -> Void))
@@ -16,45 +28,24 @@
     "Detect the system clipboard commands."
     (lisp (-> Void) () (find-clipboard:initialize-clipboard) (cl:values)))
 
-  (declare clipboard-copy! (String -> Void))
+  (declare clipboard-copy! (String -> Result String Unit))
   (define (clipboard-copy! text)
-    "Copy text to the system clipboard."
-    (lisp (-> Void) (text) (%clipboard-copy text) (cl:values)))
+    "Copy TEXT and wait for the clipboard command to succeed."
+    (lisp (-> (Result String Unit)) (text)
+      (%call-clipboard-command
+       find-clipboard:*clipboard-copy*
+       (cl:lambda (command)
+         (uiop:run-program command :force-shell cl:nil
+                                   :input (cl:make-string-input-stream text)
+                                   :external-format (coalton-impl/source:source-external-format))
+         Unit))))
 
-  (declare clipboard-paste (Void -> String))
+  (declare clipboard-paste (Void -> Result String String))
   (define (clipboard-paste)
-    "Read text from the system clipboard."
-    (lisp (-> String) () (%clipboard-paste))))
-
-(cl:defun %clipboard-copy (text)
-  "Copy TEXT to the system clipboard. Works on macOS, Linux, and Windows."
-  (cl:handler-case
-      (cl:destructuring-bind (program args) find-clipboard:*clipboard-copy*
-        (cl:let ((proc (sb-ext:run-program program args
-                         :input ':stream :wait cl:nil :search cl:t)))
-          (cl:let ((input (sb-ext:process-input proc)))
-            (cl:write-string text input)
-            (cl:close input)
-            (sb-ext:process-wait proc)
-            cl:t)))
-    (cl:error () cl:nil)))
-
-(cl:defun %read-stream-to-string (stream)
-  "Read STREAM to EOF without line-based newline reconstruction."
-  (cl:with-output-to-string (s)
-    (cl:loop :for ch := (cl:read-char stream cl:nil cl:nil)
-             :while ch
-             :do (cl:write-char ch s))))
-
-(cl:defun %clipboard-paste ()
-  "Read text from the system clipboard. Works on macOS, Linux, and Windows."
-  (cl:handler-case
-      (cl:destructuring-bind (program args) find-clipboard:*clipboard-paste*
-        (cl:let* ((proc (sb-ext:run-program program args
-                          :output ':stream :wait cl:nil :search cl:t))
-                  (output (sb-ext:process-output proc))
-                  (text (%read-stream-to-string output)))
-          (cl:close output)
-          (sb-ext:process-wait proc)
-          text))
-    (cl:error () "")))
+    "Read the clipboard verbatim. An empty clipboard is a successful read."
+    (lisp (-> (Result String String)) ()
+      (%call-clipboard-command
+       find-clipboard:*clipboard-paste*
+       (cl:lambda (command)
+         (uiop:run-program command :force-shell cl:nil :output ':string
+                                   :external-format (coalton-impl/source:source-external-format)))))))

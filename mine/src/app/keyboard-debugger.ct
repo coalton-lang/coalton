@@ -150,8 +150,8 @@
 
   ;;; Rendering
 
-  (declare %render (term:Terminal * (List DebugEntry) -> Void))
-  (define (%render term entries)
+  (declare %render (term:Terminal * (List DebugEntry) * String -> Void))
+  (define (%render term entries copy-error)
     (let scr  = (.terminal-screen term))
     (let cols = (term:terminal-cols term))
     (let rows = (term:terminal-rows term))
@@ -170,6 +170,8 @@
     (screen:screen-set-string scr 2 1
       "the InputEvent mine parses out of them."
       bg)
+    (screen:screen-set-string scr 3 1 copy-error
+                              (color:Style color:error-fg color:panel-bg color:AttrNone))
     (screen:screen-set-string scr 4 1 "BYTES (hex)" header-s)
     (screen:screen-set-string scr 4 40 "PARSED" header-s)
     (let max-rows = (if (> rows 7) (- rows 7) 1))
@@ -209,42 +211,34 @@ Returns True if size changed."
        True)
       (True False)))
 
-  (declare %loop (term:Terminal * (List DebugEntry) -> Boolean))
+  (declare %loop (term:Terminal * (List DebugEntry) -> Void))
   (define (%loop term entries)
     (match (term:terminal-poll-input! term (Some 200))
       ((Tuple bytes events)
        (let resized = (%sync-size! term))
        (cond
          ((and (vec:empty? bytes) (list:null? events))
-          (when resized (%render term entries))
+          (when resized (%render term entries ""))
           (%loop term entries))
          (True
           (let new-entries = (Cons (DebugEntry bytes events) entries))
-          (cond
-            ((%has-f10? events) False)
-            (True
-             (when (%has-f9? events)
-               (clip:clipboard-copy! (%transcript new-entries)))
-             (%render term new-entries)
-             (%loop term (list:take 200 new-entries)))))))))
+          (unless (%function-key? events 10)
+            (let copy-error =
+              (if (%function-key? events 9)
+                  (match (clip:clipboard-copy! (%transcript new-entries))
+                    ((Ok _) "")
+                    ((Err msg) msg))
+                  ""))
+            (%render term new-entries copy-error)
+            (%loop term (list:take 200 new-entries))))))))
 
-  (declare %has-f10? ((List input:InputEvent) -> Boolean))
-  (define (%has-f10? evs)
-    (match evs
-      ((Nil) False)
-      ((Cons ev rest)
-       (match ev
-         ((input:IEvKey (input:KeyF 10) _) True)
-         (_ (%has-f10? rest))))))
-
-  (declare %has-f9? ((List input:InputEvent) -> Boolean))
-  (define (%has-f9? evs)
-    (match evs
-      ((Nil) False)
-      ((Cons ev rest)
-       (match ev
-         ((input:IEvKey (input:KeyF 9) _) True)
-         (_ (%has-f9? rest))))))
+  (declare %function-key? ((List input:InputEvent) * UFix -> Boolean))
+  (define (%function-key? events number)
+    (any (fn (ev)
+           (match ev
+             ((input:IEvKey (input:KeyF n) _) (== n number))
+             (_ False)))
+         events))
 
   ;;; Transcript formatting (for clipboard copy)
 
@@ -282,13 +276,10 @@ Returns True if size changed."
 
   ;;; Entry point
 
-  (declare show-keyboard-debugger! (term:Terminal -> Boolean))
+  (declare show-keyboard-debugger! (term:Terminal -> Void))
   (define (show-keyboard-debugger! term)
-    "Take over the screen to show raw input bytes and parsed events.
-Returns False (the caller should NOT exit mine) -- the debugger only
-accepts F10 as exit, never propagating a quit signal."
+    "Show raw input bytes and parsed events until F10."
     (term:terminal-pause-input! term)
-    (%render term Nil)
-    (let result = (%loop term Nil))
-    (term:terminal-resume-input! term)
-    result))
+    (%render term Nil "")
+    (%loop term Nil)
+    (term:terminal-resume-input! term)))

@@ -8,6 +8,12 @@
   (app::%coalton-optional-value-or-nil
    (mine/buffer/manager:bufmgr-current (mine/app/state:get-bufmgr state))))
 
+(defun %test-clipboard-command (form)
+  "Run a real command without accessing the system clipboard."
+  (list (namestring sb-ext:*runtime-pathname*)
+        (list "--noinform" "--no-sysinit" "--no-userinit" "--non-interactive"
+              "--eval" (with-standard-io-syntax (prin1-to-string form)))))
+
 (defun %random-name-suffix ()
   "A random 64-bit integer from the operating system, to make the names of temporary files and directories unique."
   (coalton:coalton (coalton/random:draw-u64! (coalton/random:make-os-entropy))))
