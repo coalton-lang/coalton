@@ -2516,8 +2516,8 @@ or when the package it names does not exist yet."
        (let prepared = (indent:prepare-indent-for-line gb mode line))
        (indent:compute-prepared-indent prepared (%indent-rules-for-prepared! st buffer prepared)))))
 
-  (declare %target-blank-indent-at-position! (MineState * buf:Buffer * UFix * UFix -> Optional UFix))
-  (define (%target-blank-indent-at-position! st buffer _line pos)
+  (declare %target-blank-indent-at-position! (MineState * buf:Buffer * UFix -> Optional UFix))
+  (define (%target-blank-indent-at-position! st buffer pos)
     "Return indentation for a freshly inserted blank line at POS."
     (match (%indent-mode buffer)
       ((None) None)
@@ -2633,21 +2633,24 @@ or when the package it names does not exist yet."
 
   (declare editor-newline! (MineState * buf:Buffer -> Void))
   (define (editor-newline! st buffer)
-    "Insert a newline and indent it using runtime-resolved indentation rules."
+    "Use the document's first line ending (default LF) and indent in the same undo step."
     (let tree = (buf:buffer-undo buffer))
     (let cs = (.ms-cursor st))
+    (let gb = (buf:buffer-gap buffer))
+    (let newline = (if (> (gap:gap-line-count gb) 1)
+                       (gap:gap-substring gb (gap:gap-line-end-pos gb 0) (gap:gap-line-to-pos gb 1))
+                       (into #\Newline)))
     (undo:with-undo-group! tree
       (fn () (cursor:cursor-position cs))
       (fn ()
-        (ops:insert-char! buffer tree cs #\Newline)
-        (let gb = (buf:buffer-gap buffer))
+        (ops:insert-string! buffer tree cs newline)
         (let pos = (cursor:cursor-position cs))
         (match (cursor:cursor-line-col cs gb)
           ((Tuple line _col)
            (let target-indent =
              (cond
                ((%cursor-before-close-paren? gb cs)
-                (%target-blank-indent-at-position! st buffer line pos))
+                (%target-blank-indent-at-position! st buffer pos))
                (True
                 (%target-indent-for-line! st buffer line))))
            (match target-indent
