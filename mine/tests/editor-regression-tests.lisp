@@ -134,6 +134,69 @@
                      "Refreshing from disk must discard undo operations for the old document")))
       (when (probe-file path) (delete-file path)))))
 
+(defun check-editor-save-preserves-original-on-failure ()
+  (with-test-directory (directory)
+    (let ((path (namestring (merge-pathnames "script" directory)))
+          (manager (mine/buffer/manager:bufmgr-new)))
+      (%editor-write-source path "original")
+      #-win32 (sb-posix:chmod path #o750)
+      (let ((buffer (%editor-result-ok (mine/buffer/manager:bufmgr-open-file! manager path))))
+        (ops:insert-string! buffer (buf:buffer-undo buffer) (cursor:cursor-new)
+                            (string (code-char #x3bb)))
+        (flet ((save () (mine/buffer/manager:bufmgr-save! manager (buf:buffer-id buffer))))
+          (%check (%editor-result-error-p
+                   (%call-with-replaced-runtime-function
+                    'source:source-external-format (lambda () ':ascii) #'save))
+                  "An unencodable edit was reported as saved")
+          (%check (and (buf:buffer-dirty? buffer)
+                       (string= "original" (uiop:read-file-string path))
+                       (= 1 (length (uiop:directory-files directory))))
+                  "Failed save lost the original, cleared edits, or leaked a temporary")
+          (%editor-result-ok (save))
+          (%check (and (not (buf:buffer-dirty? buffer))
+                       (string= (gap:gap-to-string (buf:buffer-gap buffer))
+                                (uiop:read-file-string path :external-format ':utf-8))
+                       #-win32 (= #o750 (logand #o777 (sb-posix:stat-mode (sb-posix:stat path)))))
+                  "Retry did not install the edited script with its original permissions"))))))
+
+(defun check-editor-save-detects-external-changes ()
+  (with-test-directory (directory)
+    (let* ((path (namestring (merge-pathnames "new.txt" directory)))
+           (manager (mine/buffer/manager:bufmgr-new))
+           (buffer (%editor-result-ok (mine/buffer/manager:bufmgr-open-file! manager path)))
+           (cs (cursor:cursor-new)))
+      (labels ((save () (mine/buffer/manager:bufmgr-save! manager (buf:buffer-id buffer)))
+               (check-conflict ()
+                 (let ((result (save)))
+                   (%check (and (%editor-result-error-p result)
+                                (typep (coalton-library/classes::result/err-_0 result)
+                                       'buf::saveerror/saveconflict))
+                           "Expected a file conflict, got ~S" result))))
+        ;; An empty file created by someone else is not our missing file.
+        (%editor-write-source path "")
+        (check-conflict)
+        (delete-file path)
+        (%editor-result-ok (save))
+        (%check (probe-file path) "Saving a clean new buffer did not create the file")
+        (ops:insert-string! buffer (buf:buffer-undo buffer) cs "mine")
+        (%editor-result-ok (save))
+        (ops:insert-string! buffer (buf:buffer-undo buffer) cs "!")
+        (%editor-write-source path "disk")
+        (check-conflict)
+        (%check (and (string= "disk" (uiop:read-file-string path)) (buf:buffer-dirty? buffer))
+                "A same-size external edit was overwritten or the buffer was marked clean")
+        (%editor-write-source path "later")
+        (%check (and (%editor-result-error-p
+                      (buf:buffer-save-if-unchanged! buffer (coalton:Some "disk")))
+                     (string= "later" (uiop:read-file-string path)))
+                "Confirming an overwrite also overwrote a subsequent change")
+        (%editor-result-ok (buf:buffer-refresh-from-file! buffer))
+        (ops:insert-string! buffer (buf:buffer-undo buffer) cs "?")
+        (%editor-result-ok (save))
+        (delete-file path)
+        (check-conflict)
+        (%check (not (probe-file path)) "A deleted file was silently recreated")))))
+
 (defun check-editor-undo-tracks-saved-revision ()
   (let* ((buffer (buf:buffer-new (buf:BufferId 0) "checkpoint"))
          (cs (cursor:cursor-new))
@@ -328,6 +391,8 @@
                   check-editor-document-identity-ignores-file-existence
                   check-editor-open-deduplicates-canonical-paths
                   check-editor-refresh-is-transactional
+                  check-editor-save-preserves-original-on-failure
+                  check-editor-save-detects-external-changes
                   check-editor-refresh-normalizes-cursor-units
                   check-editor-bulk-close-keeps-dirty-and-sibling-documents
                   check-editor-project-close-retains-unsaved-files

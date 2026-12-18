@@ -267,6 +267,52 @@
                        (string= "draftx" (gap:gap-to-string (buf:buffer-gap buffer))))
                   "The dialog did not consume n ahead of the later x and Escape"))))))
 
+(defun check-save-commands-refresh-project ()
+  (with-test-directory (directory)
+    (let* ((state (%test-state))
+           (terminal (%test-terminal 100 30))
+           (tree (mine/app/state:get-tree-pane state))
+           (cs (mine/app/state:get-cursor-state state))
+           (asd (namestring (merge-pathnames "project/mine-save-demo.asd" directory)))
+           (clean (namestring (merge-pathnames "clean.txt" directory)))
+           (other (namestring (merge-pathnames "other.txt" directory))))
+      (ensure-directories-exist asd)
+      (%editor-write-source asd "(asdf:defsystem \"mine-save-demo\")")
+      (app::open-project-at-path! state asd)
+      (app::dispatch-menu-action! state terminal mine/pane/menubar:ActionEditProject)
+      (let ((buffer (%test-current-buffer state)))
+        (dolist (command '(:ctrl-s :menu :open-files :save-all))
+          (let* ((component (string-downcase command))
+                 (text (format nil "(asdf:defsystem \"mine-save-demo\" :components ((:file ~S)))"
+                               component)))
+            (ops:replace-range! buffer (buf:buffer-undo buffer) cs
+                                0 (gap:gap-length (buf:buffer-gap buffer)) text 0)
+            (ecase command
+              (:ctrl-s (app::handle-key state terminal (input:KeyCtrl #\s) input:ModNone))
+              (:menu (app::dispatch-menu-action! state terminal mine/pane/menubar:ActionSave))
+              (:open-files
+               ;; The selected .asd is no longer the current buffer.
+               (app::open-loose-file! state clean)
+               (app::toggle-open-files! state)
+               (app::handle-key state terminal (input:KeyChar #\s) input:ModNone))
+              (:save-all
+               (app::open-loose-file! state other)
+               (let ((current (%test-current-buffer state)))
+                 (ops:insert-string! current (buf:buffer-undo current) cs "also dirty"))
+               (app::dispatch-menu-action! state terminal mine/pane/menubar:ActionSaveAll)))
+            ;; Select the source below the project root and its .asd entry.
+            (when (mine/pane/tree:tree-pane-in-open-section? tree)
+              (mine/pane/tree:tree-pane-move-down! tree))
+            (dotimes (i 2) (mine/pane/tree:tree-pane-move-down! tree))
+            (let ((selected (app::%coalton-optional-value-or-nil
+                             (mine/pane/tree:tree-pane-selected-path tree))))
+              (%check (and (string= text (uiop:read-file-string asd))
+                           (not (buf:buffer-dirty? buffer))
+                           selected (string= component (pathname-name selected)))
+                      "~S did not save and refresh the project tree" command)))))
+      (%check (and (string= "also dirty" (uiop:read-file-string other)) (not (probe-file clean)))
+              "Save All should include dirty loose files and skip clean new ones"))))
+
 (defun check-beam-project-offers-to-save-project-files ()
   (with-test-directory (directory)
     (let* ((project (merge-pathnames "Project/" directory))
@@ -295,11 +341,11 @@
         (app::open-loose-file! state outside)
         (let ((other (%test-current-buffer state)))
           (ops:insert-string! other (buf:buffer-undo other) cs "unsaved ")
-          (flet ((beam (answer)
-                   ;; A dialog that should not appear consumes ANSWER and cancels.
-                   (sb-concurrency:send-message
-                    (mine/term/terminal::%terminal-input-runtime-mailbox input)
-                    (input:IEvKey (input:KeyChar answer) input:ModNone))
+          (flet ((beam (&rest answers)
+                   (dolist (answer answers)
+                     (sb-concurrency:send-message
+                      (mine/term/terminal::%terminal-input-runtime-mailbox input)
+                      (input:IEvKey (input:KeyChar answer) input:ModNone)))
                    (let ((*standard-output* (make-broadcast-stream)))
                      (app::dispatch-menu-action! state terminal mine/pane/menubar:ActionBeamSystem))))
             (%call-with-replaced-runtime-function
@@ -313,7 +359,12 @@
                (%check (and (buf:buffer-dirty? main)
                             (string= "(defun f () 1)" (uiop:read-file-string source)))
                        "Cancelling Beam Project saved the project file")
-               (beam #\y)
+               (%editor-write-source source "(defun f () 2)")
+               (beam #\y #\n)
+               (%check (and (zerop beams) (buf:buffer-dirty? main)
+                            (string= "(defun f () 2)" (uiop:read-file-string source)))
+                       "Cancelling a conflict must stop Beam and preserve both versions")
+               (beam #\y #\y)
                (%check (= 1 beams) "Save and Beam did not beam the project")
                (%check (and (not (buf:buffer-dirty? main))
                             (string= "edited (defun f () 1)" (uiop:read-file-string source)))
@@ -546,6 +597,7 @@
                   check-editor-paste-replaces-selection
                   check-terminal-paste-follows-focus
                   check-modal-dialog-consumes-the-next-key
+                  check-save-commands-refresh-project
                   check-beam-project-offers-to-save-project-files
                   check-preview-keeps-permanently-open-buffer
                   check-streamed-output-keeps-line-boundaries
