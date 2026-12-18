@@ -54,6 +54,31 @@ jobs:
       - name: Test saved executable
         run: ./mine/${{ matrix.binary }} --run-lisp-script mine/tests/image-smoke.lisp
 
+      - name: Test saved executable --print-font-config
+        shell: bash
+        timeout-minutes: 1
+        run: |
+          mkdir mine-test-home
+          trap 'rm -rf mine-test-home' EXIT
+          home="$PWD/mine-test-home"
+          if [[ "$RUNNER_OS" == Windows ]]; then home=$(cygpath -w "$home"); fi
+          export HOME="$home" USERPROFILE="$home"
+
+          font_config() { ./mine/${{ matrix.binary }} --print-font-config; }
+          check() {
+            font_config | sed $'s/\r$//' > mine-test-home/output
+            printf '%s\n' "$@" | diff -u - mine-test-home/output
+          }
+
+          check 14 'Iosevka Fixed Slab Extended'
+          printf '%s\n' '(:app-font-size 18 :app-font-family "Mine \"Mono\" 体")' > mine-test-home/.mine
+          check 18 'Mine "Mono" 体'
+          echo '(:app-font-size 0)' > mine-test-home/.mine
+          if font_config; then
+            echo "Expected an invalid font size to fail" >&2
+            exit 1
+          fi
+
       # --- Upload ---
 
       - name: Upload artifact
@@ -115,6 +140,10 @@ jobs:
           MINE_CREATE_DMG: ${{ matrix.create-dmg }}
         run: |
           bash mine/ci/build-mine-app.sh
+
+      - name: Test mine-app library
+        working-directory: mine/mine-app/src-tauri
+        run: cargo test --locked --release --lib
 
       - name: Upload app artifact
         uses: actions/upload-artifact@v6

@@ -16,10 +16,25 @@ window.addEventListener("contextmenu", (e) => e.preventDefault());
 window.addEventListener("dragover", (e) => e.preventDefault());
 window.addEventListener("drop", (e) => e.preventDefault());
 
-const fontConfig = await invoke("get_font_config");
+const startupError = document.getElementById("startup-error");
+startupError.addEventListener("cancel", (event) => event.preventDefault());
+
+async function retryStartup(start) {
+  for (;;) {
+    try {
+      return await start();
+    } catch (error) {
+      startupError.querySelector("p").textContent = String(error);
+      startupError.showModal();
+      await new Promise((resolve) => startupError.addEventListener("close", resolve, { once: true }));
+    }
+  }
+}
+
+const fontConfig = await retryStartup(() => invoke("get_font_config"));
 
 // Force-load all font variants before xterm builds its glyph atlas
-const family = `'${fontConfig.font_family}'`;
+const family = JSON.stringify(fontConfig.font_family);
 const size = `${fontConfig.font_size}px`;
 await Promise.all([
   document.fonts.load(`${size} ${family}`),
@@ -30,7 +45,7 @@ await Promise.all([
 
 const term = new Terminal({
   cursorBlink: true,
-  fontFamily: `'${fontConfig.font_family}', Menlo, Monaco, 'Courier New', monospace`,
+  fontFamily: `${family}, Menlo, Monaco, 'Courier New', monospace`,
   fontSize: fontConfig.font_size,
   theme: { background: "#000000" },
   allowProposedApi: true,
@@ -110,20 +125,25 @@ resizeObserver?.observe(container);
 window.addEventListener("resize", queueFit);
 term.onDimensionsChange(queueFit);
 
-// PTY data -> terminal display
-listen("pty-data", (event) => {
+// Subscribe once, before spawning. The kitty probe can arrive before spawn_pty
+// returns; don't let xterm answer it until the input handler is installed.
+let enableOutput;
+const inputReady = new Promise((resolve) => { enableOutput = resolve; });
+await retryStartup(() => listen("pty-data", async (event) => {
+  await inputReady;
   term.write(new Uint8Array(event.payload));
-});
+}));
 
 const currentWindow = window.__TAURI__.window?.getCurrentWindow?.();
 
 // Delegate final shutdown to Rust: Windows needs direct window destruction,
 // while macOS/Linux should use Tauri's normal app exit path.
-listen("pty-exit", () => {
+await retryStartup(() => listen("pty-exit", async () => {
+  await inputReady;
   invoke("close_window");
-});
+}));
 
-await currentWindow?.onCloseRequested(async (event) => {
+await retryStartup(() => currentWindow?.onCloseRequested(async (event) => {
   event.preventDefault();
 
   try {
@@ -131,7 +151,7 @@ await currentWindow?.onCloseRequested(async (event) => {
   } catch (_) {
     await invoke("close_window");
   }
-});
+}));
 
 // Spawn PTY with initial size, then wire input. Awaiting closes the
 // startup race in which keystrokes would be silently dropped by write_pty
@@ -140,7 +160,7 @@ for (let i = 0; i < 10 && !fitTerminal(); i += 1) {
   await new Promise((resolve) => requestAnimationFrame(resolve));
 }
 
-await invoke("spawn_pty", { rows: term.rows, cols: term.cols });
+await retryStartup(() => invoke("spawn_pty", { rows: term.rows, cols: term.cols }));
 
 term.onData((data) => {
   invoke("write_pty", { data });
@@ -149,3 +169,5 @@ term.onData((data) => {
 term.onResize(({ cols, rows }) => {
   invoke("resize_pty", { rows, cols });
 });
+enableOutput();
+term.focus();
