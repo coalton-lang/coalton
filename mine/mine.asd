@@ -126,6 +126,11 @@
                  (:ct-file "input")
                  (:ct-file "spinner")))
 
+   ;; Incremental Find model shared by the editor and minibuffer
+   (:module "app-find"
+    :pathname "app"
+    :components ((:ct-file "find")))
+
    ;; Pane implementations (depends on syntax/lexer, syntax/highlight)
    (:module "pane"
     :serial t
@@ -164,7 +169,6 @@
                  (:ct-file "layout")
                  (:file "navigation")
                  (:ct-file "dialogs")
-                 (:ct-file "find")
                  (:ct-file "build")
                  (:ct-file "symbols")
                  (:ct-file "keyboard-debugger")

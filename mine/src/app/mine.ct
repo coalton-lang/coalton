@@ -37,7 +37,6 @@
    (#:indent #:mine/syntax/indent)
    (#:source #:mine/syntax/context)
    (#:mini #:mine/pane/minibuffer)
-   (#:widget-input #:mine/widget/input)
    (#:cfg #:mine/config/parser)
    (#:cfgt #:mine/config/types)
    (#:setup #:mine/app/setup)
@@ -685,15 +684,14 @@
     (match (mgr:bufmgr-current (.ms-bufmgr st))
       ((Some buf)
        (let document-key = (buf:buffer-document-key buf))
-       ;; Clear search highlights when find is not active
-       (unless (mini:minibuffer-active? (.ms-minibuffer st))
-         (find:clear-search!))
        (let spans = (lisp (-> List editor:RenderSpan) (buf document-key)
                       (editor:render-spans-from-triples
                         (mine/app/diagnostics:line-diagnostic-spans
                           document-key 0 (gap:gap-length (buf:buffer-gap buf))))))
-       (let context = (editor:editor-render-context (buf:buffer-mode buf) spans
-                                                    (%quick-result-highlight-range st document-key)))
+       (let search = (mini:minibuffer-find-results! (.ms-minibuffer st) buf))
+       (let context = (editor:EditorRenderContext (buf:buffer-mode buf) spans
+                                                  (%quick-result-highlight-range st document-key)
+                                                  search))
        (editor:editor-pane-ensure-visible!
         (.ms-editor st) (.ms-cursor st) (buf:buffer-gap buf) editor-rect)
        (editor:editor-pane-render-with-context
@@ -3873,69 +3871,20 @@ Return False after reporting a failed save."
 
 ;;; Incremental find (Ctrl+f)
 
-  (declare %update-find-prompt! (MineState * UFix * UFix -> Void))
-  (define (%update-find-prompt! st idx total)
-    "Update the minibuffer prompt to show match count."
-    (let iw = (.input-widget (.ms-minibuffer st)))
-    (cell:write! (.iw-prompt iw) (find:find-prompt-string idx total))
-    (values))
-
-  (declare %find-do-search! (MineState * String * UFix -> Void))
-  (define (%find-do-search! st needle start-pos)
-    "Run search, update matches, move cursor, update prompt."
-    (match (mgr:bufmgr-current (.ms-bufmgr st))
-      ((Some buf)
-       (let total = (find:find-all-matches (buf:buffer-gap buf) needle))
-       (cond
-         ((== total 0)
-          (%update-find-prompt! st 0 0)
-          (find:set-search-current! 0))
-         (True
-          (match (find:find-next-from start-pos)
-            ((Some found)
-             (cursor:cursor-move-to-position! (.ms-cursor st) found)
-             (find:set-search-current! found)
-             (let idx = (find:find-match-index found))
-             (%update-find-prompt! st idx total))
-            ((None)
-             (%update-find-prompt! st 0 total))))))
-      ((None) (values))))
-
-  (declare %find-do-prev! (MineState * String -> Void))
-  (define (%find-do-prev! st needle)
-    "Move to previous match."
-    (match (mgr:bufmgr-current (.ms-bufmgr st))
-      ((Some buf)
-       (let total = (find:find-all-matches (buf:buffer-gap buf) needle))
-       (when (> total 0)
-         (match (find:find-prev-from (cursor:cursor-position (.ms-cursor st)))
-           ((Some found)
-            (cursor:cursor-move-to-position! (.ms-cursor st) found)
-            (find:set-search-current! found)
-            (%update-find-prompt! st (find:find-match-index found) total))
-           ((None) (values)))))
-      ((None) (values))))
-
   (declare start-find! (MineState -> Void))
   (define (start-find! st)
     "Start incremental search via the minibuffer."
-    (mini:minibuffer-prompt-incremental! (.ms-minibuffer st)
-                                         "Find: "
-                                         (input:KeyCtrl #\f)
-                                         ;; on-change: search from cursor position
-                                         (fn (needle)
-                                           (%find-do-search! st needle (cursor:cursor-position (.ms-cursor st))))
-                                         ;; on-repeat (Ctrl+f again): jump to next match
-                                         (fn (needle)
-                                           (%find-do-search! st needle (+ (cursor:cursor-position (.ms-cursor st)) 1)))
-                                         ;; on-next (Down): next match
-                                         (fn (needle)
-                                           (%find-do-search! st needle (+ (cursor:cursor-position (.ms-cursor st)) 1)))
-                                         ;; on-prev (Up): previous match
-                                         (fn (needle)
-                                           (%find-do-prev! st needle)))
-    (mini:minibuffer-set-footer-hint! (.ms-minibuffer st)
-                                      "Ctrl+f for next match, Enter to dismiss"))
+    (mini:minibuffer-prompt-find! (.ms-minibuffer st)
+      (fn (previous needle direction)
+        (match (mgr:bufmgr-current (.ms-bufmgr st))
+          ((None) None)
+          ((Some buf)
+           (let cs = (.ms-cursor st))
+           (let results = (find:select-match previous buf needle (cursor:cursor-position cs) direction))
+           (match (find:current-position results)
+             ((Some pos) (cursor:cursor-move-to-position! cs pos))
+             ((None) (values)))
+           results)))))
 
 ;;; Symbol input (Ctrl+\)
 

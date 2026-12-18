@@ -19,7 +19,7 @@
    (#:list #:coalton/list)
    (#:int #:coalton/math/integral)
    (#:vec #:coalton/vector)
-   (#:seq #:coalton/seq))
+   (#:find #:mine/app/find))
   (:export
    #:EditorPane
    #:EditorView #:editor-pane-save-view #:editor-pane-restore-view!
@@ -28,7 +28,7 @@
    #:editor-pane-set-buffer!
    #:editor-pane-render-with-context
    #:RenderSpan
-   #:EditorRenderContext #:editor-render-context #:render-spans-from-triples
+   #:EditorRenderContext #:render-spans-from-triples
    #:editor-pane-ensure-visible!
    #:editor-pane-scroll-row
    #:editor-pane-scroll-col
@@ -51,13 +51,7 @@
    #:editor-cursor-move-down!
    #:editor-cursor-page!
    #:editor-pane-effective-wrap-width
-   #:wrap-seg-start-vcol
-   #:search-state-set!
-   #:search-state-clear!
-   #:search-current-set!
-   #:search-match-index
-   #:search-next-from
-   #:search-prev-from))
+   #:wrap-seg-start-vcol))
 
 (in-package #:mine/pane/editor)
 
@@ -71,15 +65,6 @@
 
 (coalton-toplevel
 
-  (declare *search-matches* (cell:Cell (seq:Seq UFix)))
-  (define *search-matches* (cell:new (seq:new)))
-
-  (declare *search-needle-len* (cell:Cell UFix))
-  (define *search-needle-len* (cell:new 0))
-
-  (declare *search-current-pos* (cell:Cell (Optional UFix)))
-  (define *search-current-pos* (cell:new None))
-
   (define-struct RenderSpan
     "A document span and visual diagnostic severity, independent of native storage."
     (rs-start UFix)
@@ -91,20 +76,13 @@
     (erc-mode buf:BufferMode)
     (erc-spans (List RenderSpan))
     (erc-quick (Optional (Tuple UFix UFix)))
-    (erc-search-matches (seq:Seq UFix))
-    (erc-search-length UFix)
-    (erc-search-current (Optional UFix)))
-
-  (declare editor-render-context (buf:BufferMode * List RenderSpan * Optional (Tuple UFix UFix) -> EditorRenderContext))
-  (define (editor-render-context mode spans quick)
-    "Capture the current search state with the document's render inputs."
-    (EditorRenderContext mode spans quick (cell:read *search-matches*)
-                         (cell:read *search-needle-len*) (cell:read *search-current-pos*)))
+    (erc-search (Optional find:Search)))
 
   (define-struct LineRenderContext
     (lrc-editor EditorRenderContext)
     (lrc-spans (List RenderSpan))
-    (lrc-parens (Optional (Tuple UFix UFix))))
+    (lrc-parens (Optional (Tuple UFix UFix)))
+    (lrc-next-match (Cell UFix)))
 
   (declare line-render-context (EditorRenderContext * UFix * UFix * Optional (Tuple UFix UFix) -> LineRenderContext))
   (define (line-render-context context start end parens)
@@ -114,7 +92,7 @@
                          (and (>= (.rs-start span) start) (<= (.rs-start span) end))
                          (and (< (.rs-start span) end) (> (.rs-end span) start))))
                    (.erc-spans context))
-      parens))
+      parens (cell:new 0)))
 
   (declare line-diagnostic-rank (LineRenderContext -> UFix))
   (define (line-diagnostic-rank context)
@@ -792,9 +770,15 @@ segments) and highlights the current visual row."
                   ((Some #\[) (paredit:scan-matching-bracket gb cur-pos))
                   (_ None)))))))
     (let lexer-mode = (render-lexer-mode (.erc-mode context)))
-    (let highlight = (if (== lexer-mode 2) None
-                         (Some (lexer:source-highlight (source:scan-source (gap:gap-to-string gb))
-                                                       lexer-mode))))
+    (let highlight =
+      (cond
+        ((== lexer-mode 2) None)
+        (True
+         ;; Find has already validated its snapshot against this document.
+         (let text = (match (.erc-search context)
+                       ((Some results) (.text results))
+                       ((None) (gap:gap-to-string gb))))
+         (Some (lexer:source-highlight (source:scan-source text) lexer-mode)))))
     ;; Clear the pane area.
     (render:fill-rect scr rect #\Space color:default-style)
     ;; Compute cursor screen position.
@@ -924,105 +908,36 @@ segments) and highlights the current visual row."
                            (editor-pane-scroll-screen-row ep gb rect)
                            track-s thumb-s)))
 
-;;; Search highlight state: set by find.ct, read by draw loop.
-
 ;;; Coalton drawing helpers for syntax highlighting, selection, and tab expansion.
 
 (coalton-toplevel
 
-  (declare search-state-set! (seq:Seq UFix * UFix -> Void))
-  (define (search-state-set! matches needle-len)
-    (cell:write! *search-matches* matches)
-    (cell:write! *search-needle-len* needle-len)
-    (values))
+  (define search-style (color:Style color:black color:search-match-bg color:AttrNone))
+  (define search-current-style (color:Style color:black color:search-current-bg color:AttrBold))
 
-  (declare search-state-clear! (Void -> Void))
-  (define (search-state-clear!)
-    (cell:write! *search-matches* (seq:new))
-    (cell:write! *search-needle-len* 0)
-    (cell:write! *search-current-pos* None)
-    (values))
-
-  (declare search-current-set! (UFix -> Void))
-  (define (search-current-set! pos)
-    (cell:write! *search-current-pos* (Some pos))
-    (values))
-
-  (declare search-match-index-from (seq:Seq UFix * UFix * UFix -> UFix))
-  (define (search-match-index-from matches cur-pos idx)
-    (if (>= idx (seq:size matches))
-        0
-        (match (seq:get matches idx)
-          ((Some pos)
-           (if (== pos cur-pos)
-               (+ idx 1)
-               (search-match-index-from matches cur-pos (+ idx 1))))
-          ((None) 0))))
-
-  (declare search-match-index (UFix -> UFix))
-  (define (search-match-index cur-pos)
-    "Return the 1-based index of the match at CUR-POS, or 0 if not found."
-    (search-match-index-from (cell:read *search-matches*) cur-pos 0))
-
-  (declare search-next-in (seq:Seq UFix * UFix * UFix -> Optional UFix))
-  (define (search-next-in matches start-pos idx)
-    (if (>= idx (seq:size matches))
-        (seq:get matches 0)
-        (match (seq:get matches idx)
-          ((Some pos)
-           (if (>= pos start-pos)
-               (Some pos)
-               (search-next-in matches start-pos (+ idx 1))))
-          ((None) (seq:get matches 0)))))
-
-  (declare search-next-from (UFix -> Optional UFix))
-  (define (search-next-from start-pos)
-    "Find the next match position at or after START-POS, wrapping around."
-    (let matches = (cell:read *search-matches*))
-    (if (seq:empty? matches)
-        None
-        (search-next-in matches start-pos 0)))
-
-  (declare search-prev-in (seq:Seq UFix * UFix * UFix -> Optional UFix))
-  (define (search-prev-in matches start-pos idx)
-    (match (seq:get matches idx)
-      ((Some pos)
-       (if (< pos start-pos)
-           (Some pos)
-           (if (== idx 0)
-               (seq:get matches (- (seq:size matches) 1))
-               (search-prev-in matches start-pos (- idx 1)))))
-      ((None) None)))
-
-  (declare search-prev-from (UFix -> Optional UFix))
-  (define (search-prev-from start-pos)
-    "Find the previous match position before START-POS, wrapping around."
-    (let matches = (cell:read *search-matches*))
-    (let count = (seq:size matches))
-    (if (== count 0)
-        None
-        (search-prev-in matches start-pos (- count 1))))
-
-  (declare current-search-match? (Optional UFix * UFix -> Boolean))
-  (define (current-search-match? current pos)
-    (match current
-      ((Some current-pos) (== pos current-pos))
-      ((None) False)))
-
-  (declare search-hit-kind-in (seq:Seq UFix * UFix * Optional UFix * UFix * UFix -> UFix))
-  (define (search-hit-kind-in matches needle-len current abs-pos idx)
-    (if (>= idx (seq:size matches))
-        0
-        (match (seq:get matches idx)
-          ((Some pos)
-           (cond
-             ((and (>= abs-pos pos) (< abs-pos (+ pos needle-len)))
-              (if (current-search-match? current pos) 2 1))
-             (True (search-hit-kind-in matches needle-len current abs-pos (+ idx 1)))))
-          ((None) 0))))
-
-  (define search-bg      color:search-match-bg)
-  (define search-current-bg color:search-current-bg)
+  (declare %search-style! (LineRenderContext * UFix -> Optional color:Style))
+  (define (%search-style! context pos)
+    "Walk visible characters in order, seeking past any skipped match starts."
+    (match (.erc-search (.lrc-editor context))
+      ((None) None)
+      ((Some search)
+       (let starts = (.positions search))
+       (let next = (.lrc-next-match context))
+       (let i = (cell:read next))
+       (when (< i (vec:length starts))
+         (let start = (vec:index-unsafe i starts))
+         (when (<= start pos)
+           (cell:write! next (if (== start pos) (+ i 1) (find:lower-bound starts (+ pos 1))))))
+       ;; All matches have equal length, so the latest start covers the
+       ;; farthest character. The current match wins wherever they overlap.
+       (let after = (cell:read next))
+       (let width = (str:length (.needle search)))
+       (when (or (== after 0) (>= pos (+ (vec:index-unsafe (- after 1) starts) width)))
+         (return None))
+       (let current = (vec:index-unsafe (.selected search) starts))
+       (if (and (>= pos current) (< pos (+ current width)))
+           (Some search-current-style)
+           (Some search-style)))))
 
   (declare %build-vcol-map (String * UFix -> (Vector UFix)))
   (define (%build-vcol-map text tab-w)
@@ -1043,18 +958,6 @@ segments) and highlights the current visual row."
       (vec:push! (coalton/cell:read vc) v)
       (cl:values))
     v)
-
-  (declare search-hit-kind (EditorRenderContext * UFix -> UFix))
-  (define (search-hit-kind context abs-pos)
-    "Return 0=no match, 1=other match, 2=current match."
-    (let needle-len = (.erc-search-length context))
-    (if (== needle-len 0)
-        0
-        (search-hit-kind-in (.erc-search-matches context)
-                            needle-len
-                            (.erc-search-current context)
-                            abs-pos
-                            0)))
 
   (declare %paren-match? (LineRenderContext * UFix -> Boolean))
   (define (%paren-match? context abs-pos)
@@ -1091,18 +994,18 @@ segments) and highlights the current visual row."
       (1 (color:Style (.style-fg style) color:dark-blue (.style-attr style)))
       (_ style)))
 
-  (declare %pick-style
-    (LineRenderContext * UFix * UFix * UFix * color:Style * color:Style * color:Style * color:Style -> color:Style))
-  (define (%pick-style context abs-pos sel-start sel-end style sel-style search-style search-cur-style)
+  (declare %pick-style (LineRenderContext * UFix * UFix * UFix * color:Style -> color:Style))
+  (define (%pick-style context abs-pos sel-start sel-end style)
     "Choose the style for a character based on selection, bracket match, and search state."
-    (let search-kind = (search-hit-kind (.lrc-editor context) abs-pos))
+    (when (and (>= abs-pos sel-start) (< abs-pos sel-end))
+      (return color:user-selection-style))
+    (when (%paren-match? context abs-pos)
+      (return (color:Style (.style-fg style) color:match-paren-bg color:AttrBold)))
+    (match (%search-style! context abs-pos)
+      ((Some highlight) (return highlight))
+      ((None) (values)))
     (let diagnostic-rank = (%diagnostic-rank-at context abs-pos))
     (cond
-      ((and (>= abs-pos sel-start) (< abs-pos sel-end)) sel-style)
-      ((%paren-match? context abs-pos)
-       (color:Style (.style-fg style) color:match-paren-bg color:AttrBold))
-      ((== search-kind 2) search-cur-style)
-      ((== search-kind 1) search-style)
       ((> diagnostic-rank 0)
        (%diagnostic-style style diagnostic-rank))
       ((%quick-result-highlight? (.lrc-editor context) abs-pos)
@@ -1116,26 +1019,22 @@ segments) and highlights the current visual row."
                                 vcol-map scroll-vcol vis-vcol-end
                                 line-buf-offset sel-start sel-end tab-w context)
     "Draw characters TEXT[CHAR-START..CHAR-END) with tab expansion."
-    (let sel-style = color:user-selection-style)
-    (let search-style = (color:Style color:black search-bg color:AttrNone))
-    (let search-cur-style = (color:Style color:black search-current-bg color:AttrBold))
     (let vm-len = (vec:length vcol-map))
     (let end = (min char-end (if (> vm-len 0) (- vm-len 1) 0)))
     (lisp (-> Void) (scr y text-x text char-start end style
-                     sel-style search-style search-cur-style
                      vcol-map scroll-vcol vis-vcol-end
                      line-buf-offset sel-start sel-end tab-w context)
       (cl:loop
         :for ci :from char-start :below end
+        :for ch-vcol := (vec:index-unsafe ci vcol-map)
+        :while (cl:< ch-vcol vis-vcol-end)
+        :when (cl:> (vec:index-unsafe (cl:1+ ci) vcol-map) scroll-vcol)
         :do
         (cl:let* ((ch (cl:char text ci))
-                  (ch-vcol (vec:index-unsafe ci vcol-map))
                   (ch-width (mine/text/width:editor-char-cell-width-cl ch))
                   (display-text (mine/text/width:editor-control-char-representation-cl ch))
                   (abs-pos (cl:+ line-buf-offset ci))
-                  (s (mine/pane/editor::%pick-style
-                      context abs-pos sel-start sel-end style
-                      sel-style search-style search-cur-style)))
+                  (s (%pick-style context abs-pos sel-start sel-end style)))
           (cl:cond
             ((cl:char= ch #\Tab)
              (cl:let ((next-vcol (cl:* (cl:1+ (cl:floor ch-vcol tab-w)) tab-w)))
