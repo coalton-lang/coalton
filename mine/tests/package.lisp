@@ -120,7 +120,8 @@
                   check-beam-system-preserves-coalton-error-spans
                   check-create-project-creates-new-project
                   check-create-project-refuses-existing-directory
-                  check-create-project-rejects-path-like-name
+                  check-create-project-rejects-invalid-names
+                  check-create-project-reports-write-errors
                   check-project-tree-shows-hidden-rows-after-growing
                   check-project-tree-uses-the-opened-asd-file
                   check-project-tree-loads-defsystem-dependencies-once

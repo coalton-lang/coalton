@@ -15,30 +15,23 @@
       text)))
 
 (defun check-create-project-creates-new-project ()
-  (let* ((root (%mine-project-test-root))
-         (name "fresh-project")
-         (project-dir (merge-pathnames (format nil "~A/" name) root))
-         (main-path (merge-pathnames "src/main.lisp" project-dir))
-         (asd-path (merge-pathnames (format nil "~A.asd" name) project-dir)))
-    (unwind-protect
-         (let ((result (mine/app/mine::create-project-files!
-                        name
-                        (namestring root)
-                        coalton:False)))
-           (%check (coalton/result:ok? result)
-                   "Expected new project creation to succeed, got ~S"
-                   result)
-           (%check (probe-file main-path)
-                   "Expected main file to be created at ~S"
-                   main-path)
-           (%check (probe-file asd-path)
-                   "Expected ASD file to be created at ~S"
-                   asd-path)
-           (%check (search "(defun main" (%read-utf8-file main-path)
-                           :test #'char=)
-                   "Expected Lisp project skeleton in ~S"
-                   main-path))
-      (ignore-errors (uiop:delete-directory-tree root :validate t)))))
+  (with-test-directory (root)
+    (dolist (coalton-p (list coalton:False coalton:True))
+      (let* ((state (%test-state))
+             (name (if coalton-p "fresh.project_2+" "fresh-project"))
+             (project-dir (merge-pathnames (format nil "~A/" name) root))
+             (main-path (merge-pathnames (if coalton-p "src/main.ct" "src/main.lisp") project-dir))
+             (asd-path (merge-pathnames (format nil "~A.asd" name) project-dir)))
+        (app::create-new-project! state name (namestring root) coalton-p)
+        (%check (and (probe-file asd-path) (probe-file main-path)
+                     (%test-current-buffer state)
+                     (equal (truename main-path)
+                            (truename (app::%coalton-optional-value-or-nil
+                                       (buf:buffer-path (%test-current-buffer state))))))
+                "New Project did not create the system and open ~S" main-path)
+        (%check (string= (format nil "~A::main" name)
+                         (mine/app/build:guess-entry-point (namestring asd-path) name))
+                "Build did not find the main function in ~S" main-path)))))
 
 (defun check-create-project-refuses-existing-directory ()
   (let* ((root (%mine-project-test-root))
@@ -66,23 +59,25 @@
                    "Expected existing ASD file to remain unchanged"))
       (ignore-errors (uiop:delete-directory-tree root :validate t)))))
 
-(defun check-create-project-rejects-path-like-name ()
-  (dolist (name '("path-like-project/" "path\\like-project"))
-    (let ((root (%mine-project-test-root)))
-      (unwind-protect
-           (let ((result (mine/app/mine::create-project-files!
-                          name
-                          (namestring root)
-                          coalton:True)))
-             (%check (coalton/result:err? result)
-                     "Expected path-like project name ~S to be rejected, got ~S"
-                     name
-                     result)
-             (%check (not (probe-file root))
-                     "Expected invalid project name ~S to leave root untouched at ~S"
-                     name
-                     root))
-        (ignore-errors (uiop:delete-directory-tree root :validate t))))))
+(defun check-create-project-rejects-invalid-names ()
+  (with-test-directory (directory)
+    (let ((root (merge-pathnames "projects/" directory)))
+      (dolist (name '("" "path-like-project/" "path\\like-project" "my project" "a:b" "b)" "123" ".."))
+        (%check (and (coalton/result:err? (app::create-project-files! name (namestring root) coalton:True))
+                     (not (probe-file root)))
+                "Invalid project name ~S should be rejected before creating files" name)))))
+
+(defun check-create-project-reports-write-errors ()
+  (with-test-directory (directory)
+    (let ((state (%test-state))
+          (file (merge-pathnames "not-a-directory" directory)))
+      (%write-utf8-file file "keep")
+      (app::create-new-project! state "new-project" (namestring file) coalton:False)
+      (%check (and (app::%coalton-optional-value-or-nil
+                    (coalton/cell:read (mine/app/state:get-pending-error-cell state)))
+                   (null (%test-current-buffer state))
+                   (string= "keep" (%read-utf8-file file)))
+              "A failed project write should report the error without opening a project"))))
 
 (defun check-buffer-manager-any-dirty-sees-non-current-buffer ()
   (let* ((root (%mine-project-test-root))
