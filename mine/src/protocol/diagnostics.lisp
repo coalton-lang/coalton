@@ -46,11 +46,24 @@
       (%normalize-file (or resolved file)))))
 
 (defun %cached-file-source-text (file)
-  "Return Coalton's SOURCE-TEXT for FILE."
+  "Return Coalton's SOURCE-TEXT for FILE, reusing *SOURCE-TEXT-CACHE* when active."
   (handler-case
-      (coalton-impl/source::read-source-text
-       (merge-pathnames file)
-       (coalton-impl/source:source-external-format))
+      (let* ((ext (coalton-impl/source:source-external-format))
+             (pathname (merge-pathnames file))
+             (cache coalton-impl/source::*source-text-cache*))
+        (cond
+          (cache
+           (let* ((key (cons (namestring pathname) ext))
+                  (entry (gethash key cache)))
+             (when (null entry)
+               (setf entry (handler-case
+                               (coalton-impl/source::read-source-text pathname ext)
+                             (error () ':unreadable)))
+               (setf (gethash key cache) entry))
+             (unless (eq entry ':unreadable)
+               entry)))
+          (t
+           (coalton-impl/source::read-source-text pathname ext))))
     (error ()
       nil)))
 
@@ -136,30 +149,31 @@
               (values file point point))))))))
 
 (defun %compiler-condition-diagnostics (condition request group file-override offset-base synthetic-prefix)
-  (multiple-value-bind (file start end)
-      (%reader-error-span condition)
-    (unless start
-      (multiple-value-setq (file start end)
-        (%compiler-condition-span condition)))
-    (multiple-value-bind (mapped-file mapped-start mapped-end)
-        (if (and start end)
-            (%map-span file start end file-override offset-base synthetic-prefix)
-            (values (%normalize-file file-override) 0 0))
-      (when (%low-confidence-coalton-compiler-span-p mapped-file
-                                                     mapped-start
-                                                     (%normalize-severity condition))
-        (setf mapped-file nil
-              mapped-start 0
-              mapped-end 0))
-      (list (list ':request request
-                  ':file mapped-file
-                  ':severity (%normalize-severity condition)
-                  ':summary (%safe-string condition)
-                  ':label (%safe-string condition)
-                  ':label-kind ':primary
-                  ':start mapped-start
-                  ':end mapped-end
-                  ':group group)))))
+  (coalton-impl/source:with-source-text-cache
+    (multiple-value-bind (file start end)
+        (%reader-error-span condition)
+      (unless start
+        (multiple-value-setq (file start end)
+          (%compiler-condition-span condition)))
+      (multiple-value-bind (mapped-file mapped-start mapped-end)
+          (if (and start end)
+              (%map-span file start end file-override offset-base synthetic-prefix)
+              (values (%normalize-file file-override) 0 0))
+        (when (%low-confidence-coalton-compiler-span-p mapped-file
+                                                       mapped-start
+                                                       (%normalize-severity condition))
+          (setf mapped-file nil
+                mapped-start 0
+                mapped-end 0))
+        (list (list ':request request
+                    ':file mapped-file
+                    ':severity (%normalize-severity condition)
+                    ':summary (%safe-string condition)
+                    ':label (%safe-string condition)
+                    ':label-kind ':primary
+                    ':start mapped-start
+                    ':end mapped-end
+                    ':group group))))))
 
 (defun %coalton-source-condition-p (condition)
   (or (typep condition 'coalton-impl/source:source-error)
