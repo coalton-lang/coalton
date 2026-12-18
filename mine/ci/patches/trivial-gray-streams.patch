@@ -1,0 +1,52 @@
+diff --git a/package.lisp b/package.lisp
+index 2860de4..c7b22af 100644
+--- a/package.lisp
++++ b/package.lisp
+@@ -24,6 +24,10 @@
+ (eval-when (:compile-toplevel :load-toplevel :execute)
+   (require "gray-streams"))
+ 
++#+miser
++(eval-when (:compile-toplevel :load-toplevel :execute)
++  (require "miser-gray"))
++
+ #+allegro
+ (eval-when (:compile-toplevel :load-toplevel :execute)
+   (unless (fboundp 'excl:stream-write-string)
+@@ -64,7 +68,8 @@
+                #+(or abcl genera) :gray-streams
+                #+mezzano :mezzano.gray
+                #+dotcl :dotcl-gray
+-               #-(or sbcl allegro cmu clisp openmcl lispworks ecl clasp mkcl abcl mocl genera mezzano dotcl clamiga) ...
++               #+miser :miser-gray
++               #-(or sbcl allegro cmu clisp openmcl lispworks ecl clasp mkcl abcl mocl genera mezzano dotcl clamiga miser) ...
+                ,@gray-class-symbols
+                ,@gray-function-symbols)
+               (:export
+diff --git a/streams.lisp b/streams.lisp
+index f9bafaf..166845e 100644
+--- a/streams.lisp
++++ b/streams.lisp
+@@ -246,6 +246,22 @@
+   (defmethod sb-gray:stream-line-length ((stream fundamental-stream))
+     80))
+ 
++#+miser
++(progn
++  (defmethod miser-gray:stream-read-sequence
++      ((s fundamental-input-stream) seq &optional start end)
++    (or-fallback (stream-read-sequence s seq (or start 0) (or end (length seq)))))
++  (defmethod miser-gray:stream-write-sequence
++      ((s fundamental-output-stream) seq &optional start end)
++    (or-fallback (stream-write-sequence s seq (or start 0) (or end (length seq)))))
++  (defmethod miser-gray:stream-file-position
++      ((stream fundamental-stream) &optional position)
++    (if position
++        (setf (stream-file-position stream) position)
++        (stream-file-position stream)))
++  (defmethod miser-gray:stream-line-length ((stream fundamental-stream))
++    80))
++
+ #+dotcl
+ (progn
+   (defmethod dotcl-gray:stream-read-sequence

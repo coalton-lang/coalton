@@ -1,0 +1,61 @@
+diff --git a/src/cruft.lisp b/src/cruft.lisp
+index 8b8e382..ad0e325 100644
+--- a/src/cruft.lisp
++++ b/src/cruft.lisp
+@@ -372,7 +372,23 @@
+                   (values t char reader-fn nil nil))))))
+         #'grovel-base-chars))))
+ 
+-#-(or sbcl clozure allegro cmucl)
++#+miser
++(defun %make-readtable-iterator (readtable)
++  (check-type readtable readtable)
++  (let ((entries '()))
++    (miser-ext:map-readtable
++     (lambda (char macro-fn non-terminating-p dispatch-p dispatch-alist)
++       (declare (ignore non-terminating-p))
++       (push (list char macro-fn dispatch-p dispatch-alist) entries))
++     readtable)
++    (setq entries (nreverse entries))
++    (lambda ()
++      (if entries
++          (destructuring-bind (char macro-fn dispatch-p dispatch-alist) (pop entries)
++            (values t char macro-fn dispatch-p dispatch-alist))
++          (values nil nil nil nil nil)))))
++
++#-(or sbcl clozure allegro cmucl miser)
+ (eval-when (:compile-toplevel)
+   (let ((*print-pretty* t))
+     (simple-style-warn
+@@ -382,7 +398,7 @@
+        On Unicode-aware implementations this may come with some costs.~@:>"
+      (package-name '#.*package*) (lisp-implementation-type))))
+ 
+-#-(or sbcl clozure allegro cmucl)
++#-(or sbcl clozure allegro cmucl miser)
+ (defun %make-readtable-iterator (readtable)
+   (check-type readtable readtable)
+   (let ((char-code 0))
+@@ -411,7 +427,7 @@
+                        (error () nil))
+                    (return (values t char fn disp? alist))))))))))
+ 
+-#-(or sbcl clozure allegro)
++#-(or sbcl clozure allegro miser)
+ (defun non-lowercase-code-char (code)
+   (let ((ch (code-char code)))
+     (when (and ch (or (not (alpha-char-p ch))
+diff --git a/src/utils.lisp b/src/utils.lisp
+index bcdeb28..1cfeb5c 100644
+--- a/src/utils.lisp
++++ b/src/utils.lisp
+@@ -24,6 +24,9 @@
+                                         package-designator))
+                              :test #'string=)))
+        ,@body))
++  #+miser
++  (return-from without-package-lock
++    `(miser-ext:without-package-locks ,@body))
+   `(progn ,@body))
+ 
+ ;;; Taken from SWANK (which is Public Domain.)

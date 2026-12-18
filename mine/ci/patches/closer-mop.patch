@@ -1,0 +1,62 @@
+diff --git a/closer-miser.lisp b/closer-miser.lisp
+new file mode 100644
+index 0000000..8ad07f5
+--- /dev/null
++++ b/closer-miser.lisp
+@@ -0,0 +1,6 @@
++(in-package :closer-mop)
++
++;;; Miser's MOP, which CLOSER-MOP uses and exports, is closer-mop's interface.
++
++(eval-when (:compile-toplevel :load-toplevel :execute)
++  (pushnew :closer-mop *features*))
+diff --git a/closer-mop-packages.lisp b/closer-mop-packages.lisp
+index f14c338..a809e2e 100644
+--- a/closer-mop-packages.lisp
++++ b/closer-mop-packages.lisp
+@@ -1,7 +1,7 @@
+ (in-package :cl-user)
+ 
+ (defpackage #:closer-mop
+-  (:use #:common-lisp #+lispworks #:lispworks)
++  (:use #:common-lisp #+lispworks #:lispworks #+miser #:miser-mop)
+   (:nicknames #:c2mop)
+ 
+   #+(or allegro clozure lispworks mcl)
+@@ -19,7 +19,7 @@
+   #+(and lispworks (not (or lispworks4 lispworks5)))
+   (:import-from #:hcl #:with-hash-table-locked)
+ 
+-  #-(or clisp scl mezzano sicl)
++  #-(or clisp scl mezzano sicl miser)
+   (:import-from
+    #+abcl      #:ext
+    #+allegro   #:excl
+@@ -33,6 +33,7 @@
+ 
+    #:classp)
+ 
++  #-miser
+   (:import-from
+    #+abcl      #:mop
+    #+allegro   #:mop
+diff --git a/closer-mop.asd b/closer-mop.asd
+index 50a1029..cc6cbc0 100644
+--- a/closer-mop.asd
++++ b/closer-mop.asd
+@@ -7,7 +7,7 @@
+   :serial t
+   :components
+   ((:file "closer-mop-packages")
+-   (:file "closer-mop-shared")
++   (:file "closer-mop-shared" :if-feature (:not :miser))
+    #+clisp
+    (:file "closer-clisp")
+    #-clisp
+@@ -24,5 +24,6 @@
+      (:file "closer-lispworks" :if-feature :lispworks)
+      (:file "closer-mcl"       :if-feature :mcl)
+      (:file "closer-mezzano"   :if-feature :mezzano)
++     (:file "closer-miser"     :if-feature :miser)
+      (:file "closer-sbcl"      :if-feature :sbcl)
+      (:file "closer-scl"       :if-feature :scl)))))

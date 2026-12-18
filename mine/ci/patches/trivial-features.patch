@@ -1,0 +1,13 @@
+diff --git a/trivial-features.asd b/trivial-features.asd
+index 874426f..c2f38c7 100644
+--- a/trivial-features.asd
++++ b/trivial-features.asd
+@@ -25,7 +25,7 @@
+ ;;; OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+ ;;; DEALINGS IN THE SOFTWARE.
+ 
+-#-(or sbcl clisp allegro openmcl mcl mkcl lispworks ecl cmu scl cormanlisp abcl xcl mocl clasp mezzano genera dotcl cl-amiga bliss)
++#-(or sbcl clisp allegro openmcl mcl mkcl lispworks ecl cmu scl cormanlisp abcl xcl mocl clasp mezzano genera dotcl cl-amiga bliss miser)
+ (error "Sorry, your Lisp is not supported.  Patches welcome.")
+ 
+ (defsystem trivial-features

@@ -1,3 +1,25 @@
-(require :asdf)
+(require "asdf")
+
+(let* ((ci-directory (uiop:pathname-directory-pathname *load-truename*))
+       (mine-directory (truename (merge-pathnames "../" ci-directory)))
+       (repository (truename (merge-pathnames "../" mine-directory)))
+       (env-deps (or (uiop:getenvp "MINE_DEPS_DIR")
+                     (uiop:getenvp "MISER_LIBRARIES_DIR")))
+       (deps-directory
+         (cond
+           (env-deps
+            (uiop:ensure-directory-pathname
+             (merge-pathnames (uiop:ensure-directory-pathname (pathname env-deps))
+                              (uiop:getcwd))))
+           (t
+            (let ((local (merge-pathnames ".deps/" mine-directory)))
+              (and (uiop:directory-exists-p local) local))))))
+  (asdf:initialize-source-registry
+   `(:source-registry
+     (:tree ,repository)
+     ,@(when deps-directory
+         (list (list ':tree deps-directory)))
+     :inherit-configuration)))
+
 (asdf:load-system "mine")
 (mine/app/executable:build)

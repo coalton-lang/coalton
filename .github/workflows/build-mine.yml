@@ -15,12 +15,15 @@ jobs:
         include:
           - os: ubuntu-24.04
             name: linux-x86_64
+            miser-platform: linux-x64-glibc
             binary: mine
           - os: macos-latest
             name: macos-arm64
+            miser-platform: macos-arm64
             binary: mine
           - os: windows-latest
             name: windows-x86_64
+            miser-platform: windows-x64-ucrt
             binary: mine.exe
 
     runs-on: ${{ matrix.os }}
@@ -28,19 +31,30 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Setup SBCL
-        uses: coalton-lang/coalton-runners/setup-sbcl@main
+      - name: Setup Miser
+        shell: bash
+        run: |
+          set -euo pipefail
+          MISER_TAG=$(tr -d '\r\n' < mine/ci/miser-version.txt)
+          URL="https://github.com/coalton-lang/miser/releases/download/${MISER_TAG}/miser-${{ matrix.miser-platform }}-${MISER_TAG}.zip"
+          mkdir -p "$RUNNER_TEMP/miser-install"
+          curl -fsSL -o "$RUNNER_TEMP/miser.zip" "$URL"
+          if command -v unzip >/dev/null 2>&1; then
+            unzip -q "$RUNNER_TEMP/miser.zip" -d "$RUNNER_TEMP/miser-install"
+          else
+            tar -xf "$RUNNER_TEMP/miser.zip" -C "$RUNNER_TEMP/miser-install"
+          fi
+          echo "$RUNNER_TEMP/miser-install/miser" >> "$GITHUB_PATH"
 
       # --- Build ---
 
       - name: Fetch Lisp dependencies
-        env:
-          CL_SOURCE_REGISTRY: "${{ github.workspace }}//"
         shell: bash
-        run: sbcl --non-interactive --load mine/coalton-config.lisp --load scripts/fetch-dependencies.lisp --eval '(cl-user::fetch-dependencies "mine-tests")'
+        run: miser mine/ci/fetch-deps.lisp
 
       - name: Test mine
-        run: sbcl --dynamic-space-size 4096 --noinform --non-interactive --load mine/tests/run.lisp
+        shell: bash
+        run: miser mine/tests/run.lisp
 
       - name: Build mine (Unix)
         if: runner.os != 'Windows'
@@ -95,6 +109,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - os: ubuntu-24.04
+            name: linux-x86_64
+            mine-artifact: mine-linux-x86_64
+            mine-binary: mine
+            sidecar: mine-core-x86_64-unknown-linux-gnu
+            bundles: appimage
+            create-dmg: "0"
+            app-path: mine/mine.AppImage
           - os: macos-latest
             name: macos-arm64
             mine-artifact: mine-macos-arm64
@@ -116,6 +138,16 @@ jobs:
 
     steps:
       - uses: actions/checkout@v5
+
+      - name: Install Tauri Linux build deps
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-dev \
+            libsoup-3.0-dev libgtk-3-dev librsvg2-dev \
+            libayatana-appindicator3-dev libxdo-dev libssl-dev \
+            pkg-config file curl unzip jq
 
       - name: Download mine binary
         uses: actions/download-artifact@v7
@@ -150,62 +182,3 @@ jobs:
         with:
           name: mine-app-${{ matrix.name }}
           path: ${{ matrix.app-path }}
-
-  # Linux AppImage path is structured differently: rather than wrapping
-  # a single mine binary as a Tauri sidecar, we ship an SBCL-runtime +
-  # saved-core trio to side-step linuxdeploy's patchelf step (which
-  # otherwise corrupts SBCL's appended core image).  Driven entirely
-  # by ci/build-mine.sh + ci/build-mine-app-linux.sh.
-  build-app-linux:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-24.04
-            name: linux-x86_64
-
-    runs-on: ${{ matrix.os }}
-
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: Install Tauri Linux build deps
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-dev \
-            libsoup-3.0-dev libgtk-3-dev librsvg2-dev \
-            libayatana-appindicator3-dev libxdo-dev libssl-dev \
-            pkg-config file curl unzip jq
-
-      - name: Setup SBCL
-        uses: coalton-lang/coalton-runners/setup-sbcl@main
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v5
-        with:
-          node-version: 20
-
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Fetch Lisp dependencies
-        env:
-          CL_SOURCE_REGISTRY: "${{ github.workspace }}//"
-        run: sbcl --non-interactive --load mine/coalton-config.lisp --load scripts/fetch-dependencies.lisp --eval '(cl-user::fetch-dependencies "mine")'
-
-      - name: Build mine.core
-        env:
-          MINE_AS_CORE: "1"
-        run: bash mine/ci/build-mine.sh
-
-      - name: Build AppImage
-        env:
-          MINE_CORE_SOURCE: ${{ github.workspace }}/mine/mine.core
-        run: bash mine/ci/build-mine-app-linux.sh
-
-      - name: Upload app artifact
-        uses: actions/upload-artifact@v6
-        with:
-          name: mine-app-${{ matrix.name }}
-          path: mine/mine.AppImage

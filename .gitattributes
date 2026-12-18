@@ -10,3 +10,4 @@
 *.coal text eol=lf
 *.ct text eol=lf
 tests/test-files/*.txt text eol=lf
+mine/ci/patches/*.patch text eol=lf
