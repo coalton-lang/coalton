@@ -47,9 +47,9 @@
 
 (defun fetch-mine-releases-json ()
   (with-output-to-string (out)
-    (let* ((proc (sb-ext:run-program
-                  #+win32 "curl.exe" #-win32 "curl"
-                  (list "-fsSL"
+    (let* ((proc (miser-sys:run-program
+                  (list #+win32 "curl.exe" #-win32 "curl"
+                        "-fsSL"
                         "--max-time" "5"
                         "--connect-timeout" "3"
                         "-H" "Accept: application/vnd.github+json"
@@ -59,7 +59,7 @@
                   :output out
                   :error nil
                   :wait t))
-           (exit-code (sb-ext:process-exit-code proc)))
+           (exit-code (miser-sys:process-exit-code proc)))
       (unless (and exit-code (zerop exit-code))
         (error "GitHub releases request failed")))))
 

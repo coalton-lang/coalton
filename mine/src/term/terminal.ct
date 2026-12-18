@@ -8,6 +8,7 @@
    (#:vec #:coalton/vector)
    (#:cell #:coalton/cell))
   (:export
+   #:terminal-eof
    #:Terminal
    #:best-effort? #:set-best-effort!
    #:probe-kitty-keyboard
@@ -24,13 +25,11 @@
 
 (in-package #:mine/term/terminal)
 
-(cl:eval-when (:compile-toplevel :load-toplevel :execute)
-  (cl:require ':sb-concurrency))
-
 (cl:defstruct %terminal-input-runtime
-  (mailbox   (sb-concurrency:make-mailbox :name "mine-terminal-input") :type cl:t)
+  (mailbox   (miser-concurrency:make-mailbox :name "mine-terminal-input") :type cl:t)
   (thread    cl:nil :type cl:t)
-  (running-p cl:t :type cl:boolean))
+  (running-p cl:t :type cl:boolean)
+  (closed-p  cl:nil :type cl:boolean))
 
 (cl:defvar *terminal-input-mailbox* cl:nil
   "Mailbox for waking the main UI loop from non-terminal threads.")
@@ -38,38 +37,33 @@
 (cl:defvar *terminal-wakeup-message* (cl:gensym "TERMINAL-WAKEUP-")
   "Internal sentinel used to wake the main UI loop without a terminal event.")
 
+(cl:defvar *terminal-eof-message* (cl:gensym "TERMINAL-EOF-")
+  "Internal sentinel queued when terminal stdin permanently reaches EOF.")
+
+(cl:defvar *terminal-stop-on-eof* cl:nil
+  "When true inside the input reader thread, EOF stops the reader cleanly.")
+
+(cl:define-condition terminal-eof (cl:serious-condition) ()
+  (:report (cl:lambda (c s)
+             (cl:declare (cl:ignore c))
+             (cl:write-string "Terminal input closed (EOF)." s))))
+
 (cl:define-condition %terminal-input-stop () ())
+
+(cl:define-condition %terminal-input-eof () ())
 
 (cl:defun %terminal-post-wakeup ()
   "Wake the main UI loop without adding a user-visible input event."
   (cl:let ((mailbox *terminal-input-mailbox*))
     (cl:when mailbox
-      (sb-concurrency:send-message mailbox *terminal-wakeup-message*))))
-
-(cl:defun %terminal-post-resize (cl:&optional (mailbox *terminal-input-mailbox*))
-  "Post a resize event using the current terminal dimensions."
-  (cl:when mailbox
-    (cl:multiple-value-bind (rows cols)
-        (mine/bindings/terminal:terminal-get-size)
-      (sb-concurrency:send-message
-       mailbox
-       (mine/term/input:IEvResize cols rows)))))
-
-(cl:defun %terminal-install-resize-handler ()
-  #-win32
-  (sb-sys:enable-interrupt
-   sb-posix:sigwinch
-   (cl:lambda (cl:&rest _)
-     (cl:declare (cl:ignore _))
-     (%terminal-post-resize)))
-  #+win32
-  cl:nil)
+      (miser-concurrency:send-message mailbox *terminal-wakeup-message*))))
 
 (cl:defun %terminal-input-runtime-start (runtime term)
   (cl:let ((thread (%terminal-input-runtime-thread runtime)))
     (cl:when (cl:or (cl:null thread)
-                    (cl:not (sb-thread:thread-alive-p thread)))
-      (cl:setf (%terminal-input-runtime-running-p runtime) cl:t)
+                    (cl:not (miser-thread:thread-alive-p thread)))
+      (cl:setf (%terminal-input-runtime-running-p runtime) cl:t
+               (%terminal-input-runtime-closed-p runtime) cl:nil)
       (cl:setf *terminal-input-mailbox*
                (%terminal-input-runtime-mailbox runtime))
       (cl:setf (%terminal-input-runtime-thread runtime)
@@ -77,30 +71,36 @@
                 "mine-input"
                 (cl:lambda ()
                   (cl:handler-case
-                      (cl:let ((mailbox (%terminal-input-runtime-mailbox runtime)))
-                        (%terminal-install-resize-handler)
+                      (cl:let ((mailbox (%terminal-input-runtime-mailbox runtime))
+                               (*terminal-stop-on-eof* cl:t))
                         (cl:loop
                           :while (%terminal-input-runtime-running-p runtime)
                           :do
                           (cl:let ((events (mine/term/terminal::%poll-raw-input! term)))
                             (cl:dolist (event events)
-                              (sb-concurrency:send-message mailbox event)))))
-                    (%terminal-input-stop () cl:nil)))))))
+                              (miser-concurrency:send-message mailbox event)))))
+                    (%terminal-input-stop () cl:nil)
+                    (%terminal-input-eof ()
+                      (cl:setf (%terminal-input-runtime-running-p runtime) cl:nil
+                               (%terminal-input-runtime-closed-p runtime) cl:t)
+                      (miser-concurrency:send-message
+                       (%terminal-input-runtime-mailbox runtime)
+                       *terminal-eof-message*))))))))
   (cl:values))
 
 (cl:defun %terminal-input-runtime-stop (runtime)
   (cl:setf (%terminal-input-runtime-running-p runtime) cl:nil)
   (cl:let ((thread (%terminal-input-runtime-thread runtime)))
     (cl:when thread
-      (cl:when (sb-thread:thread-alive-p thread)
+      (cl:when (miser-thread:thread-alive-p thread)
         (cl:ignore-errors
-          (sb-thread:interrupt-thread
+          (miser-thread:interrupt-thread
            thread
            (cl:lambda ()
              (cl:error '%terminal-input-stop)))))
       (cl:ignore-errors
-        (sb-thread:join-thread thread :timeout 0.25d0 :default cl:nil))
-      (cl:unless (sb-thread:thread-alive-p thread)
+        (miser-thread:join-thread thread :timeout 0.25d0 :default cl:nil))
+      (cl:unless (miser-thread:thread-alive-p thread)
         (cl:setf (%terminal-input-runtime-thread runtime) cl:nil))))
   (cl:when (cl:eq *terminal-input-mailbox*
                   (%terminal-input-runtime-mailbox runtime))
@@ -112,47 +112,64 @@
     (coalton-impl/runtime/optional:unwrap-cl-some timeout)))
 
 (cl:defun %terminal-input-runtime-dispatch (runtime timeout-ms handler)
-  (cl:let* ((mailbox (%terminal-input-runtime-mailbox runtime))
-            (first (cl:if (cl:eql timeout-ms 0)
-                          (sb-concurrency:receive-message-no-hang mailbox)
-                          (sb-concurrency:receive-message
-                           mailbox :timeout (cl:when timeout-ms (cl:/ timeout-ms 1000))))))
-    ;; Snapshot the batch size, not the events: a dialog opened by HANDLER
-    ;; must be able to take the next event before dispatch resumes.
-    (cl:dotimes (i (cl:1+ (sb-concurrency:mailbox-count mailbox)))
-      (cl:let ((message (cl:if (cl:zerop i) first
-                               (sb-concurrency:receive-message-no-hang mailbox))))
-        (cl:unless message (cl:return))
-        (cl:unless (cl:eq message *terminal-wakeup-message*)
-          (call-coalton-function handler message)))))
+  (cl:let ((mailbox (%terminal-input-runtime-mailbox runtime)))
+    (cl:when (cl:and (%terminal-input-runtime-closed-p runtime)
+                     (miser-concurrency:mailbox-empty-p mailbox))
+      (cl:error 'terminal-eof))
+    (cl:let ((first (cl:if (cl:eql timeout-ms 0)
+                           (miser-concurrency:receive-message-no-hang mailbox)
+                           (miser-concurrency:receive-message
+                            mailbox :timeout (cl:when timeout-ms (cl:/ timeout-ms 1000))))))
+      ;; Snapshot the batch size, not the events: a dialog opened by HANDLER
+      ;; must be able to take the next event before dispatch resumes.
+      (cl:dotimes (i (cl:1+ (miser-concurrency:mailbox-count mailbox)))
+        (cl:let ((message (cl:if (cl:zerop i) first
+                                 (miser-concurrency:receive-message-no-hang mailbox))))
+          (cl:unless message (cl:return))
+          (cl:cond
+            ((cl:eq message *terminal-eof-message*)
+             (cl:error 'terminal-eof))
+            ((cl:not (cl:eq message *terminal-wakeup-message*))
+             (call-coalton-function handler message)))))))
   (cl:values))
 
 (cl:defun %terminal-input-runtime-read-one (runtime)
   (cl:let ((mailbox (%terminal-input-runtime-mailbox runtime)))
     (cl:loop
+      (cl:when (cl:and (%terminal-input-runtime-closed-p runtime)
+                       (miser-concurrency:mailbox-empty-p mailbox))
+        (cl:error 'terminal-eof))
       (cl:multiple-value-bind (message ok)
-          (sb-concurrency:receive-message mailbox)
-        (cl:when (cl:and ok (cl:not (cl:eq message *terminal-wakeup-message*)))
-          (cl:return message))))))
+          (miser-concurrency:receive-message mailbox)
+        (cl:when ok
+          (cl:cond
+            ((cl:eq message *terminal-eof-message*)
+             (cl:error 'terminal-eof))
+            ((cl:not (cl:eq message *terminal-wakeup-message*))
+             (cl:return message))))))))
 
 (cl:defun %read-terminal-bytes (timeout-ms)
-  "Read available bytes from stdin via the platform layer.
-Returns a Coalton-compatible (Vector UFix)."
-  (cl:multiple-value-bind (byte-vec count)
+  "Read available bytes from stdin via the terminal binding.
+Returns (VALUES byte-vector event) where BYTE-VECTOR is a Coalton (Vector UFix)."
+  (cl:multiple-value-bind (byte-vec count event)
       (mine/bindings/terminal:terminal-read-bytes timeout-ms)
     (cl:declare (cl:ignore count))
-    (cl:if (cl:and byte-vec (cl:plusp (cl:length byte-vec)))
-        ;; Convert (unsigned-byte 8) vector to Coalton (Vector UFix)
-        (cl:let* ((len (cl:length byte-vec))
-                  (result (cl:make-array len :fill-pointer len
-                                             :adjustable cl:t
-                                             :element-type cl:t)))
-          (cl:dotimes (i len)
-            (cl:setf (cl:aref result i) (cl:aref byte-vec i)))
-          result)
-        ;; No data — empty vector
-        (cl:make-array 0 :fill-pointer 0 :adjustable cl:t
-                         :element-type cl:t))))
+    (cl:when (cl:and *terminal-stop-on-eof* (cl:eq event ':eof))
+      (cl:error '%terminal-input-eof))
+    (cl:values
+     (cl:if (cl:and byte-vec (cl:plusp (cl:length byte-vec)))
+            ;; Convert (unsigned-byte 8) vector to Coalton (Vector UFix)
+            (cl:let* ((len (cl:length byte-vec))
+                      (result (cl:make-array len :fill-pointer len
+                                                 :adjustable cl:t
+                                                 :element-type cl:t)))
+              (cl:dotimes (i len)
+                (cl:setf (cl:aref result i) (cl:aref byte-vec i)))
+              result)
+            ;; No data — empty vector
+            (cl:make-array 0 :fill-pointer 0 :adjustable cl:t
+                             :element-type cl:t))
+     event)))
 
 (cl:defun %digit-byte-p (b)
   (cl:and (cl:>= b 48) (cl:<= b 57)))
@@ -226,9 +243,9 @@ Returns NIL if no query response is present."
 reliable keyboard protocol support.  Kitty 0.20.0 introduced the
 protocol but had a regression that sent incorrect bytes for F1-F4
 \(kovidgoyal/kitty#3586, fixed in 0.21.0\)."
-  (cl:let ((term-program (sb-ext:posix-getenv "TERM_PROGRAM")))
+  (cl:let ((term-program (miser-sys:getenv "TERM_PROGRAM")))
     (cl:when (cl:and term-program (cl:string-equal term-program "kitty"))
-      (cl:let ((version-str (sb-ext:posix-getenv "TERM_PROGRAM_VERSION")))
+      (cl:let ((version-str (miser-sys:getenv "TERM_PROGRAM_VERSION")))
         (cl:or (cl:null version-str)
                (cl:not (%version>= version-str 0 21 0)))))))
 
@@ -451,17 +468,24 @@ For the input thread or, while that thread is paused, the keyboard debugger."
     ;; In legacy mode ESC can also introduce Alt, CSI or SS3. Only time out
     ;; undecided escapes, never an in-progress sequence or paste.
     (let escape? = (and (best-effort?) (or (== pending [27]) (== pending [27 27]))))
-    (let bytes = (lisp (-> (Vector UFix)) (escape? timeout-ms)
-                   (%read-terminal-bytes (cl:if escape? 30 (%timeout-ms timeout-ms)))))
-    (cond
-      ((and escape? (vec:empty? bytes))
-       (cell:write! (.terminal-input-buf term) (vec:new))
-       (Tuple bytes [(input:IEvKey input:KeyEscape input:ModNone) :for _ :in pending]))
-      (True
-       (match (input:parse-input-chunk! pending bytes)
-         ((Tuple events remainder)
-          (cell:write! (.terminal-input-buf term) remainder)
-          (Tuple bytes events))))))
+    (match (lisp (-> (Tuple (Vector UFix) Boolean)) (escape? timeout-ms)
+             (cl:multiple-value-bind (bytes event)
+                 (%read-terminal-bytes (cl:if escape? 30 (%timeout-ms timeout-ms)))
+               (Tuple bytes (cl:if (cl:eq event ':resize) True False))))
+      ((Tuple bytes resize?)
+       (cond
+         (resize?
+          (match (%terminal-current-size)
+            ((Tuple cols rows)
+             (Tuple bytes [(input:IEvResize cols rows)]))))
+         ((and escape? (vec:empty? bytes))
+          (cell:write! (.terminal-input-buf term) (vec:new))
+          (Tuple bytes [(input:IEvKey input:KeyEscape input:ModNone) :for _ :in pending]))
+         (True
+          (match (input:parse-input-chunk! pending bytes)
+            ((Tuple events remainder)
+             (cell:write! (.terminal-input-buf term) remainder)
+             (Tuple bytes events))))))))
 
   (declare %poll-raw-input! (Terminal -> (List input:InputEvent)))
   (define (%poll-raw-input! term)

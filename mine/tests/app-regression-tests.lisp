@@ -212,10 +212,10 @@
              (gb (buf:buffer-gap buffer)))
         (flet ((paste (s)
                  (let ((bytes (concatenate 'vector #(27 91 50 48 48 126)
-                                           (sb-ext:string-to-octets s :external-format ':utf-8)
+                                           (miser-ext:string-to-octets s :external-format ':utf-8)
                                            #(27 91 50 48 49 126))))
                    (dolist (event (coalton-prelude:fst (input:parse-input bytes)))
-                     (sb-concurrency:send-message (term::%terminal-input-runtime-mailbox runtime) event)))
+                     (miser-concurrency:send-message (term::%terminal-input-runtime-mailbox runtime) event)))
                  (app::dispatch-input-events terminal (coalton:Some 0) handler)))
           (ops:insert-string! buffer (buf:buffer-undo buffer) cs "old")
           (cursor:cursor-start-selection! cs)
@@ -251,12 +251,12 @@
       (app::open-loose-file! state (namestring (merge-pathnames "draft.txt" directory)))
       (let ((buffer (%test-current-buffer state)))
         (ops:insert-string! buffer (buf:buffer-undo buffer) (mine/app/state:get-cursor-state state) "draft")
-        (flet ((send (key) (sb-concurrency:send-message mailbox (input:IEvKey key input:ModNone))))
+        (flet ((send (key) (miser-concurrency:send-message mailbox (input:IEvKey key input:ModNone))))
           (send (input:KeyCtrl #\w))
           (send (input:KeyChar #\n))
           ;; More input arrives after the first batch starts but before the dialog reads.
           (let ((first t))
-            (sb-ext:with-timeout 5
+            (miser-thread:with-timeout 5
               (app::dispatch-input-events
                terminal coalton:None
                (lambda (event)
@@ -326,7 +326,7 @@
                     '(progn (read-line *standard-input* nil)
                             (write-line "partial")
                             (finish-output)
-                            (sb-ext:exit :code 7))))
+                            (miser-sys:exit :code 7))))
            (missing (list (namestring (merge-pathnames "no-clipboard.exe" directory)) nil))
            (mine/app/find-clipboard:*clipboard-paste* failed))
       (%write-utf8-file path "abc")
@@ -374,8 +374,8 @@
       (%check (null (%test-current-buffer state)) "Closing B should leave no current buffer")
       ;; Cancel Setup, cancel Quit, then explicitly accept Setup.
       (dolist (key '(#\n #\n #\y))
-        (sb-concurrency:send-message (mine/term/terminal::%terminal-input-runtime-mailbox input)
-                                     (input:IEvKey (input:KeyChar key) input:ModNone)))
+        (miser-concurrency:send-message (mine/term/terminal::%terminal-input-runtime-mailbox input)
+                                        (input:IEvKey (input:KeyChar key) input:ModNone)))
       (app::dispatch-menu-action! state term mine/pane/menubar:ActionSetupWizard)
       (%check (not app::*restart-into-setup*) "Setup discarded background edits")
       (funcall handler mine/event/types:EvQuit)
@@ -410,7 +410,7 @@
           (ops:insert-string! other (buf:buffer-undo other) cs "unsaved ")
           (flet ((beam (&rest answers)
                    (dolist (answer answers)
-                     (sb-concurrency:send-message
+                     (miser-concurrency:send-message
                       (mine/term/terminal::%terminal-input-runtime-mailbox input)
                       (input:IEvKey (input:KeyChar answer) input:ModNone)))
                    (let ((*standard-output* (make-broadcast-stream)))
@@ -469,35 +469,35 @@
         (app::open-loose-file! state (namestring source))
         (let ((buffer (%test-current-buffer state)))
           (ops:insert-string! buffer (buf:buffer-undo buffer) (mine/app/state:get-cursor-state state) "edited "))
-        (labels ((key (key) (sb-concurrency:send-message mailbox (input:IEvKey key input:ModNone)))
+        (labels ((key (key) (miser-concurrency:send-message mailbox (input:IEvKey key input:ModNone)))
                  (build (answer)
                    (dotimes (i (length current)) (key input:KeyBackspace))
-                   (sb-concurrency:send-message mailbox (input:IEvPaste selected))
+                   (miser-concurrency:send-message mailbox (input:IEvPaste selected))
                    (key input:KeyEnter)
                    (key (input:KeyChar answer))
                    (app::build-executable! state terminal)))
           (%call-with-replaced-runtime-function
            'mine/app/build::%run-build
-           (lambda (path output log entry heap progress)
-             (declare (ignore output log entry heap))
+           (lambda (path output log entry progress)
+             (declare (ignore output log entry))
              (setf built (list (truename path) (uiop:read-file-string source)))
              (key input:KeyEnter)
-             (sb-concurrency:send-message mailbox later)
+             (miser-concurrency:send-message mailbox later)
              (funcall progress nil)
              (values 1 nil))
            (lambda ()
-             (sb-ext:with-timeout 10
+             (miser-thread:with-timeout 10
                (build #\n)
                (%check (and (null built) (string= "target" (uiop:read-file-string source)))
                        "Cancelling Save and Build still saved or launched")
                (build #\y)
                (%check (and (buf:buffer-dirty? other) (equal built (list (truename target) "edited target")))
                        "Build did not save just the selected project before starting")
-               (%check (eq later (sb-concurrency:receive-message-no-hang mailbox))
+               (%check (eq later (miser-concurrency:receive-message-no-hang mailbox))
                        "Build progress consumed input after its dismissal key")))))))))
 
 (defun %call-with-build-worker (expression function)
-  "Substitute a controlled SBCL child for the saved Mine image."
+  "Substitute a controlled Miser child for the saved Mine image."
   (let ((spawn #'proc:spawn-subprocess) (script nil) (child nil))
     (unwind-protect
          (progn
@@ -507,18 +507,17 @@
               (declare (ignore program))
               (setf script (car (last args)))
               (%check (probe-file script) "Missing worker script at launch")
-              (setf child (funcall spawn (namestring sb-ext:*runtime-pathname*)
-                                   (list "--noinform" "--no-userinit" "--no-sysinit"
-                                         "--non-interactive" "--eval" expression)
+              (setf child (funcall spawn (namestring (miser-sys:executable-pathname))
+                                   (list "-e" expression)
                                    :merge-stderr merge-stderr)))
-            (lambda () (sb-ext:with-timeout 15 (funcall function))))
+            (lambda () (miser-thread:with-timeout 15 (funcall function))))
            (%check (and child (not (proc:process-alive-p child))
-                        (not (open-stream-p (sb-ext:process-output child)))
+                        (not (open-stream-p (miser-sys:process-output child)))
                         (not (probe-file script)))
                    "Build leaked its worker, pipe or script"))
       (when (and child (proc:process-alive-p child))
         (proc:process-kill child)
-        (sb-ext:process-close child))
+        (miser-sys:process-close child))
       (when (and script (probe-file script)) (delete-file script)))))
 
 (defun check-build-drains-worker-output ()
@@ -531,13 +530,13 @@
                       (terpri) (write-line (make-string 65536 :initial-element #\\z))
                       (write-string \"part\") (finish-output)
                       (unless (loop repeat 500 thereis (probe-file ~S) do (sleep 0.01))
-                        (sb-ext:exit :code 1))
+                        (miser-sys:exit :code 1))
                       (write-line \"ial\") (finish-output)
                       (write-string \"end\" *error-output*) (finish-output *error-output*))"
                (namestring resume))
        (lambda ()
          (multiple-value-bind (code rows)
-             (mine/app/build::%run-build "demo.asd" "demo" log "demo::main" "2048"
+             (mine/app/build::%run-build "demo.asd" "demo" log "demo::main"
                                          (lambda (lines)
                                            (when (equal (first lines) "part")
                                              (%write-utf8-file resume ""))))
@@ -560,7 +559,7 @@
   (with-test-directory (directory)
     (flet ((build (log)
              (mine/app/build::%run-build "demo.asd" "demo" (namestring (merge-pathnames log directory))
-                                         "demo::main" "" #'identity)))
+                                         "demo::main" #'identity)))
       (%call-with-replaced-runtime-function
        'proc:spawn-subprocess
        (lambda (&rest args) (declare (ignore args)) (error "Launched before opening the log"))

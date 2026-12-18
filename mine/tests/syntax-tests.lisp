@@ -147,7 +147,7 @@
 (defun check-bracketed-paste-across-reads ()
   (let* ((text (format nil "λ~C~C~%~C[201x~C" #\Tab #\Return (code-char 27) (code-char 17)))
          (bytes (concatenate 'vector #(27 91 50 48 48 126)
-                             (sb-ext:string-to-octets text :external-format ':utf-8)
+                             (miser-ext:string-to-octets text :external-format ':utf-8)
                              #(#xe2 27 91 50 48 49)))
          (pending (coalton/vector:new)))
     (loop :for byte :across bytes
@@ -194,7 +194,35 @@
                                             (lambda (event) (push event events) (values)))))
       (dispatch)
       (%check (null events) "Empty poll dispatched input")
-      (sb-concurrency:send-message mailbox term::*terminal-wakeup-message*)
-      (sb-concurrency:send-message mailbox key)
+      (miser-concurrency:send-message mailbox term::*terminal-wakeup-message*)
+      (miser-concurrency:send-message mailbox key)
       (dispatch)
       (%check (equal (list key) events) "Poll lost a pending key or dispatched a wakeup"))))
+
+(defun check-terminal-input-eof-signals-terminal-eof ()
+  (let* ((runtime (term::make-%terminal-input-runtime))
+         (terminal (%test-terminal 80 24 runtime)))
+    (unwind-protect
+         (%call-with-replaced-runtime-function
+          'mine/bindings/terminal:terminal-read-bytes
+          (lambda (timeout-ms)
+            (declare (ignore timeout-ms))
+            (values #() 0 ':eof))
+          (lambda ()
+            (term::%terminal-input-runtime-start runtime terminal)
+            (let ((dispatch-eof nil)
+                  (modal-eof nil))
+              (handler-case
+                  (miser-thread:with-timeout 2
+                    (term:terminal-dispatch-input!
+                     terminal coalton:None (lambda (event) (declare (ignore event)) (values))))
+                (term:terminal-eof ()
+                  (setf dispatch-eof t)))
+              (%check dispatch-eof "Terminal EOF did not unwind terminal-dispatch-input!")
+              (handler-case
+                  (miser-thread:with-timeout 2
+                    (term:terminal-wait-for-key terminal))
+                (term:terminal-eof ()
+                  (setf modal-eof t)))
+              (%check modal-eof "Terminal EOF did not unwind terminal-wait-for-key"))))
+      (term::%terminal-input-runtime-stop runtime))))

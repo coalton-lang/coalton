@@ -39,34 +39,37 @@
 
   (declare prompt
            (term:Terminal * String * String
-            -> Optional (Tuple (Tuple String String) (Tuple String (Tuple String String)))))
+            -> Optional (Tuple (Tuple String String) (Tuple String String))))
   (define (prompt term asd-path system-name)
     (let output =
       (if (== asd-path "")
           system-name
           (lisp (-> String) (asd-path system-name)
-            (cl:concatenate 'cl:string (cl:directory-namestring asd-path) system-name
+            (cl:concatenate 'cl:string
+                            (cl:namestring
+                             (uiop:pathname-directory-pathname (cl:pathname asd-path)))
+                            system-name
                             #+win32 ".exe" #-win32 ""))))
     (let log-path = (lisp (-> String) ()
                       (cl:format cl:nil "~Amine-build.log" (uiop:temporary-directory))))
     (dialogs:build-form-dialog term asd-path output log-path
-                               (guess-entry-point asd-path system-name) "2048")))
+                               (guess-entry-point asd-path system-name))))
 
 ;;; CL-side: run a Lisp script (used for build worker and general scripting)
 
 (cl:defun run-lisp-script ()
   "Load and execute a Lisp script from the --run-lisp-script argument."
-  (cl:let* ((args sb-ext:*posix-argv*)
+  (cl:let* ((args miser-sys:*command-line*)
             (pos (cl:position "--run-lisp-script" args :test #'cl:string=))
             (script-path (cl:and pos (cl:nth (cl:1+ pos) args))))
     (cl:unless script-path
       (cl:format cl:*error-output* "Usage: mine --run-lisp-script <script.lisp>~%")
-      (sb-ext:exit :code 1))
+      (miser-sys:exit :code 1))
     (cl:handler-case
         (cl:load script-path)
       (cl:error (c)
         (cl:format cl:*error-output* "~&;; Error: ~A~%" c)
-        (sb-ext:exit :code 2)))))
+        (miser-sys:exit :code 2)))))
 
 ;;; CL-side: check if project defines main in the system's package
 
@@ -101,144 +104,6 @@ in a package matching SYSTEM-NAME."
               (cl:error () cl:nil))))
         coalton:False)
     (cl:error () coalton:False)))
-
-;;; Code signature patching (macOS + Windows)
-;;;
-;;; When Build Executable runs from the mine-app sidecar, save-lisp-and-die
-;;; copies the sidecar's runtime — including its code signature.  The
-;;; appended core data invalidates the signature.
-;;;
-;;; macOS: Tauri signs with a developer certificate + hardened runtime.
-;;; The invalid signature causes SIGKILL on ARM64.  We patch CodeDirectory
-;;; flags to CS_ADHOC and zero the CMS blob.  Page hashes remain valid
-;;; because they cover only the runtime (unchanged by the appended core).
-;;;
-;;; Windows: Tauri signs with Authenticode.  The invalid signature causes
-;;; "not a valid Win32 application" errors.  We zero the PE Security
-;;; Directory entry and CheckSum to strip the signature entirely.
-
-(cl:defun %read-u32-le (stream offset)
-  (cl:file-position stream offset)
-  (cl:logior (cl:read-byte stream)
-             (cl:ash (cl:read-byte stream) 8)
-             (cl:ash (cl:read-byte stream) 16)
-             (cl:ash (cl:read-byte stream) 24)))
-
-(cl:defun %read-u32-be (stream offset)
-  (cl:file-position stream offset)
-  (cl:logior (cl:ash (cl:read-byte stream) 24)
-             (cl:ash (cl:read-byte stream) 16)
-             (cl:ash (cl:read-byte stream) 8)
-             (cl:read-byte stream)))
-
-(cl:defun %write-u32-le (stream offset value)
-  (cl:file-position stream offset)
-  (cl:write-byte (cl:logand value #xFF) stream)
-  (cl:write-byte (cl:logand (cl:ash value -8) #xFF) stream)
-  (cl:write-byte (cl:logand (cl:ash value -16) #xFF) stream)
-  (cl:write-byte (cl:logand (cl:ash value -24) #xFF) stream))
-
-(cl:defun %write-u32-be (stream offset value)
-  (cl:file-position stream offset)
-  (cl:write-byte (cl:logand (cl:ash value -24) #xFF) stream)
-  (cl:write-byte (cl:logand (cl:ash value -16) #xFF) stream)
-  (cl:write-byte (cl:logand (cl:ash value -8) #xFF) stream)
-  (cl:write-byte (cl:logand value #xFF) stream))
-
-(cl:defun %patch-thin-macho-codesig (f base-offset)
-  "Patch code signature in a thin 64-bit Mach-O at BASE-OFFSET in stream F."
-  (cl:let* ((ncmds (%read-u32-le f (cl:+ base-offset 16)))
-            (cmd-offset (cl:+ base-offset 32)))
-    (cl:dotimes (i ncmds)
-      (cl:let* ((cmd (%read-u32-le f cmd-offset))
-                (cmdsize (%read-u32-le f (cl:+ cmd-offset 4))))
-        (cl:when (cl:= cmd #x1D)
-          (cl:let* ((dataoff (%read-u32-le f (cl:+ cmd-offset 8)))
-                    (sig-start (cl:+ base-offset dataoff))
-                    (sb-magic (%read-u32-be f sig-start)))
-            (cl:when (cl:= sb-magic #xFADE0CC0)
-              (cl:let ((sb-count (%read-u32-be f (cl:+ sig-start 8))))
-                (cl:dotimes (j sb-count)
-                  (cl:let* ((entry-base (cl:+ sig-start 12 (cl:* j 8)))
-                            (entry-type (%read-u32-be f entry-base))
-                            (entry-offset (%read-u32-be f (cl:+ entry-base 4)))
-                            (blob-start (cl:+ sig-start entry-offset)))
-                    (cl:cond
-                      ;; CodeDirectory: primary (0) or alternate (0x1000-0x1005)
-                      ((cl:or (cl:= entry-type 0)
-                              (cl:and (cl:>= entry-type #x1000)
-                                      (cl:<= entry-type #x1005)))
-                       (cl:when (cl:= (%read-u32-be f blob-start) #xFADE0C02)
-                         (%write-u32-be f (cl:+ blob-start 12) #x00000002)))
-                      ;; CMS signature (0x10000) — zero it out
-                      ((cl:= entry-type #x10000)
-                       (cl:let ((blob-len (%read-u32-be f (cl:+ blob-start 4))))
-                         (cl:when (cl:plusp blob-len)
-                           (cl:file-position f blob-start)
-                           (cl:let* ((zeros (cl:make-array (cl:min blob-len 8192)
-                                                           :element-type '(cl:unsigned-byte 8)
-                                                           :initial-element 0))
-                                     (remaining blob-len))
-                             (cl:loop :while (cl:plusp remaining)
-                                      :for n = (cl:min remaining (cl:length zeros))
-                                      :do (cl:write-sequence zeros f :end n)
-                                          (cl:decf remaining n))))))))))))
-          (cl:return-from %patch-thin-macho-codesig cl:t))
-        (cl:incf cmd-offset cmdsize)))
-    cl:nil))
-
-(cl:defun %patch-pe-codesig (f)
-  "Strip the Authenticode signature from a PE binary in stream F."
-  (cl:let* ((e-lfanew (%read-u32-le f #x3C))
-            (pe-sig (%read-u32-le f e-lfanew)))
-    (cl:unless (cl:= pe-sig #x00004550) ; "PE\0\0"
-      (cl:return-from %patch-pe-codesig cl:nil))
-    (cl:let* ((opt-hdr (cl:+ e-lfanew 24))
-              (opt-magic (cl:logand (%read-u32-le f opt-hdr) #xFFFF))
-              (dd-offset (cl:cond
-                           ((cl:= opt-magic #x020B) (cl:+ opt-hdr 112)) ; PE32+
-                           ((cl:= opt-magic #x010B) (cl:+ opt-hdr 96))  ; PE32
-                           (cl:t (cl:return-from %patch-pe-codesig cl:nil))))
-              (sec-dir (cl:+ dd-offset 32))) ; Data Directory index 4
-      ;; Zero Security Directory entry (VirtualAddress + Size)
-      (%write-u32-le f sec-dir 0)
-      (%write-u32-le f (cl:+ sec-dir 4) 0)
-      ;; Zero PE CheckSum (offset 64 in Optional Header)
-      (%write-u32-le f (cl:+ opt-hdr 64) 0)
-      cl:t)))
-
-(cl:defun %patch-macho-codesig (path)
-  "Patch the code signature in the executable at PATH.
-On macOS, rewrites CodeDirectory flags to CS_ADHOC and zeros the CMS blob.
-On Windows, strips the Authenticode signature by zeroing the PE Security
-Directory entry and CheckSum."
-  (cl:declare (cl:ignorable path))
-  #+(or darwin win32)
-  (cl:handler-case
-      (cl:with-open-file (f path :direction ':io
-                                 :element-type '(cl:unsigned-byte 8)
-                                 :if-exists ':overwrite)
-        (cl:let ((magic (%read-u32-le f 0)))
-          (cl:cond
-            #+darwin
-            ((cl:= magic #xFEEDFACF)
-             (%patch-thin-macho-codesig f 0))
-            #+darwin
-            ((cl:= magic #xBEBAFECA)
-             (cl:let ((nfat (%read-u32-be f 4)))
-               (cl:dotimes (i nfat)
-                 (cl:let* ((fa-base (cl:+ 8 (cl:* i 20)))
-                           (arch-offset (%read-u32-be f (cl:+ fa-base 8)))
-                           (slice-magic (%read-u32-le f arch-offset)))
-                   (cl:when (cl:= slice-magic #xFEEDFACF)
-                     (%patch-thin-macho-codesig f arch-offset))))))
-            #+win32
-            ((cl:= (cl:logand magic #xFFFF) #x5A4D)
-             (%patch-pe-codesig f)))))
-    (cl:error (c)
-      (cl:format cl:*error-output*
-                 "~&;; Warning: could not patch code signature: ~A~%" c)
-      cl:nil)))
 
 ;;; Build worker
 
@@ -289,10 +154,8 @@ Directory entry and CheckSum."
                  (cl:setf (%build-tail-lines display) rows)))
   (cl:finish-output log-stream))
 
-(cl:defun %run-worker (script-path heap-size log-stream progress)
-  (cl:let* ((args (cl:append (cl:when (cl:plusp (cl:length heap-size))
-                               (cl:list "--dynamic-space-size" heap-size))
-                             (cl:list "--run-lisp-script" script-path)))
+(cl:defun %run-worker (script-path log-stream progress)
+  (cl:let* ((args (cl:list "--run-lisp-script" script-path))
             (display (make-%build-tail))
             (reader cl:nil)
             (child (proc:spawn-subprocess (proc:reexec-program) args :merge-stderr cl:t)))
@@ -304,14 +167,14 @@ Directory entry and CheckSum."
                      "mine-build-log"
                      (cl:lambda ()
                        (cl:handler-case
-                           (%drain-output (sb-ext:process-output child) log-stream display)
+                           (%drain-output (miser-sys:process-output child) log-stream display)
                          (cl:error (condition) condition)))))
            ;; EOF and process exit can arrive in either order.
            (cl:loop :while (cl:or reader (proc:process-alive-p child))
                     :do (cl:funcall progress (%snapshot display))
                         (cl:sleep 0.1)
                         (cl:when (cl:and reader (cl:not (thread:thread-alive-p reader)))
-                          (cl:let ((failure (sb-thread:join-thread reader)))
+                          (cl:let ((failure (miser-thread:join-thread reader)))
                             (cl:setf reader cl:nil)
                             (cl:when failure (cl:error failure)))))
            (cl:values (proc:process-exit-code child) (%snapshot display)))
@@ -319,74 +182,74 @@ Directory entry and CheckSum."
            (cl:progn
              ;; On unwind, stop a still-running child before joining a blocked reader.
              (proc:process-kill child)
-             (sb-ext:process-wait child)
-             (cl:when reader (sb-thread:join-thread reader)))
-        (sb-ext:process-close child)))))
+             (miser-sys:process-wait child)
+             (cl:when reader (miser-thread:join-thread reader)))
+        (miser-sys:process-close child)))))
 
-(cl:defun %run-build (asd-path output-path log-path entry-point heap-size progress)
+(cl:defvar *build-project-roots* cl:nil
+  "Configured :project-roots forwarded to the Build Executable worker.")
+
+(cl:defun %normalize-output-path (output-path)
+  "Match Miser's Windows .exe defaulting so Mine builds and reports the exact file."
+  (cl:let ((p (cl:pathname output-path)))
+    (cl:cond
+      ((cl:and (cl:member ':windows cl:*features*)
+               (cl:null (cl:pathname-type p)))
+       (cl:namestring (cl:make-pathname :type "exe" :defaults p)))
+      (cl:t
+       output-path))))
+
+(cl:defun %run-build (asd-path output-path log-path entry-point progress)
   "Keep the script until the worker exits and close the log before dismissal."
-  (cl:let ((pkg-names '("MINE/APP/MINE" "MINE/APP/STATE"
-                         "MINE/APP/LAYOUT" "MINE/APP/NAVIGATION"
-                         "MINE/PANE/EDITOR" "MINE/PANE/MENUBAR"
-                         "MINE/PANE/MINIBUFFER" "MINE/PANE/REPL" "MINE/PANE/TREE"
-                         "MINE/PANE/STATUS" "MINE/TERM/TERMINAL" "MINE/TERM/SCREEN"
-                         "MINE/TERM/INPUT" "MINE/TERM/COLOR"
-                         "MINE/WIDGET/TYPES" "MINE/WIDGET/RENDER" "MINE/WIDGET/FOCUS"
-                         "MINE/WIDGET/INPUT"
-                         "MINE/EDIT/CURSOR" "MINE/EDIT/OPERATIONS" "MINE/EDIT/UNDO"
-                         "MINE/EDIT/PAREDIT"
-                         "MINE/SYNTAX/TOKEN" "MINE/SYNTAX/LEXER" "MINE/SYNTAX/HIGHLIGHT"
-                         "MINE/SYNTAX/INDENT"
-                         "MINE/BUFFER/BUFFER" "MINE/BUFFER/GAP" "MINE/BUFFER/MANAGER"
-                         "MINE/PROTOCOL/CLIENT" "MINE/PROTOCOL/SERVER"
-                         "MINE/PROTOCOL/MESSAGE" "MINE/PROTOCOL/LIFECYCLE"
-                         "MINE/RUNTIME/SERVER-MAIN"
-                         "MINE/BINDINGS/PROCESS" "MINE/BINDINGS/SOCKET"
-                         "MINE/BINDINGS/TERMINAL"
-                         "MINE/EVENT/TYPES")))
-    (uiop:with-temporary-file (:stream out :pathname path :direction ':output
-                               :prefix "mine-build-" :type "lisp")
-      (cl:write-line "(in-package :cl-user)" out)
-      (cl:terpri out)
-      (cl:format out "(let* ((asd-path ~S)~%" asd-path)
-      (cl:format out "       (output-path ~S)~%" output-path)
-      (cl:format out "       (entry-point ~S)~%" entry-point)
-      (cl:write-line "       (project-root (namestring" out)
-      (cl:write-line "                       (make-pathname :name nil :type nil" out)
-      (cl:write-line "                                      :defaults (truename asd-path))))" out)
-      (cl:write-line "       (system-name (pathname-name asd-path)))" out)
-      (cl:write-line "  (format t \"~&;; Build worker starting~%\")" out)
-      (cl:write-line "  (format t \";; Project: ~A~%\" asd-path)" out)
-      (cl:write-line "  (format t \";; System:  ~A~%\" system-name)" out)
-      (cl:write-line "  (format t \";; Output:  ~A~%\" output-path)" out)
-      (cl:write-line "  (format t \";; Entry:   ~A~%\" entry-point)" out)
-      (cl:write-line "  (force-output)" out)
-      (cl:write-line "  (asdf:initialize-source-registry" out)
-      (cl:write-line "    `(:source-registry (:tree ,project-root) :inherit-configuration))" out)
-      (cl:write-line "  (format t \";; Deleting editor packages...~%\")" out)
-      (cl:write-line "  (force-output)" out)
-      (cl:format out "  (dolist (pkg-name '~S)~%" pkg-names)
-      (cl:write-line "    (let ((pkg (find-package pkg-name)))" out)
-      (cl:write-line "      (when pkg (handler-case (delete-package pkg) (error () nil)))))" out)
-      (cl:write-line "  ;; Mark all pre-loaded systems as immutable so ASDF won't recompile them" out)
-      (cl:write-line "  (dolist (name (asdf:registered-systems))" out)
-      (cl:write-line "    (asdf:register-immutable-system name))" out)
-      (cl:write-line "  (format t \";; Loading system ~A...~%\" system-name)" out)
-      (cl:write-line "  (force-output)" out)
-      (cl:write-line "  (asdf:load-system system-name :verbose t)" out)
-      (cl:write-line "  (format t \";; Saving executable to ~A...~%\" output-path)" out)
-      (cl:write-line "  (force-output)" out)
-      (cl:write-line "  (sb-ext:save-lisp-and-die output-path" out)
-      (cl:write-line "    :toplevel (fdefinition (read-from-string entry-point))" out)
-      (cl:write-line "    :executable t" out)
-      (cl:write-line "    :save-runtime-options t" out)
-      (cl:write-line "    :compression nil))" out)
-      (cl:finish-output out)
-      :close-stream
-      (cl:with-open-file (log-stream log-path :direction ':output
-                                              :if-exists ':supersede
-                                              :if-does-not-exist ':create)
-        (%run-worker (cl:namestring path) heap-size log-stream progress)))))
+  (uiop:with-temporary-file (:stream out :pathname path :direction ':output
+                             :prefix "mine-build-" :type "lisp")
+    (cl:write-line "(in-package :cl-user)" out)
+    (cl:terpri out)
+    (cl:with-standard-io-syntax
+      (cl:let ((cl:*print-readably* cl:nil))
+        (cl:format out "(let* ((asd-path ~S)~%" asd-path)
+        (cl:format out "       (output-path ~S)~%" output-path)
+        (cl:format out "       (entry-point ~S)~%" entry-point)
+        (cl:format out "       (project-roots '~S)~%" *build-project-roots*)))
+    (cl:write-line "       (project-root (namestring" out)
+    (cl:write-line "                       (uiop:pathname-directory-pathname (truename asd-path))))" out)
+    (cl:write-line "       (system-name (pathname-name asd-path))" out)
+    (cl:write-line "       ;; Snapshot IDE packages before loading user code so user packages" out)
+    (cl:write-line "       ;; (including any with MINE/ nicknames) are never stripped." out)
+    (cl:write-line "       (ide-packages" out)
+    (cl:write-line "         (loop :for pkg :in (list-all-packages)" out)
+    (cl:write-line "               :for name := (package-name pkg)" out)
+    (cl:write-line "               :when (or (string= name \"MINE\")" out)
+    (cl:write-line "                         (and (>= (length name) 5)" out)
+    (cl:write-line "                              (string= \"MINE/\" name :end2 5)))" out)
+    (cl:write-line "                 :collect name)))" out)
+    (cl:write-line "  (format t \"~&;; Build worker starting~%\")" out)
+    (cl:write-line "  (format t \";; Project: ~A~%\" asd-path)" out)
+    (cl:write-line "  (format t \";; System:  ~A~%\" system-name)" out)
+    (cl:write-line "  (format t \";; Output:  ~A~%\" output-path)" out)
+    (cl:write-line "  (format t \";; Entry:   ~A~%\" entry-point)" out)
+    (cl:write-line "  (force-output)" out)
+    (cl:write-line "  ;; Mark all pre-loaded systems as immutable and register project roots" out)
+    (cl:write-line "  ;; using the same ASDF setup as the REPL runtime." out)
+    (cl:write-line "  (dolist (name (asdf:registered-systems))" out)
+    (cl:write-line "    (asdf:register-immutable-system name))" out)
+    (cl:write-line "  (mine/runtime/asdf:register-project-roots (cons project-root project-roots))" out)
+    (cl:write-line "  (asdf:load-asd (truename asd-path))" out)
+    (cl:write-line "  (format t \";; Loading system ~A...~%\" system-name)" out)
+    (cl:write-line "  (force-output)" out)
+    (cl:write-line "  (asdf:load-system system-name :verbose t)" out)
+    (cl:write-line "  (format t \";; Stripping IDE & compiler metadata and saving executable to ~A...~%\" output-path)" out)
+    (cl:write-line "  (force-output)" out)
+    (cl:write-line "  (miser-exe:save-executable output-path" out)
+    (cl:write-line "    :toplevel (fdefinition (read-from-string entry-point))" out)
+    (cl:write-line "    :level 3" out)
+    (cl:write-line "    :drop-packages ide-packages))" out)
+    (cl:finish-output out)
+    :close-stream
+    (cl:with-open-file (log-stream log-path :direction ':output
+                                            :if-exists ':supersede
+                                            :if-does-not-exist ':create)
+      (%run-worker (cl:namestring path) log-stream progress))))
 
 ;;; Build progress dialog
 
@@ -432,19 +295,20 @@ Directory entry and CheckSum."
     (when done?
       (dialogs:wait-for-dismiss term (fn (t) (%draw-progress t lines True)))))
 
-  (declare run! (term:Terminal * String * String * String * String * String -> Result String String))
-  (define (run! term asd output log-path entry heap)
+  (declare run! (term:Terminal * String * String * String * String * (List String) -> Result String String))
+  (define (run! term asd output log-path entry project-roots)
     "Run a confirmed build and return its output path or a user-facing error."
-    (lisp (-> (Result String String)) (term asd output log-path entry heap)
+    (lisp (-> (Result String String)) (term asd output log-path entry project-roots)
       (cl:handler-case
-          (cl:multiple-value-bind (code lines)
-              (%run-build asd output log-path entry heap
-                          (cl:lambda (lines) (%show-progress! term lines False)))
-            (cl:let ((success (cl:eql code 0)))
-              (cl:when success (%patch-macho-codesig output))
-              (%show-progress! term lines True)
-              (cl:if success
-                     (Ok output)
-                     (Err (cl:format cl:nil "Build failed (exit ~A). See log: ~A" code log-path)))))
+          (cl:let ((resolved-output (%normalize-output-path output))
+                   (*build-project-roots* project-roots))
+            (cl:multiple-value-bind (code lines)
+                (%run-build asd resolved-output log-path entry
+                            (cl:lambda (lines) (%show-progress! term lines False)))
+              (cl:let ((success (cl:eql code 0)))
+                (%show-progress! term lines True)
+                (cl:if success
+                       (Ok resolved-output)
+                       (Err (cl:format cl:nil "Build failed (exit ~A). See log: ~A" code log-path))))))
         (cl:error (condition)
           (Err (cl:format cl:nil "Build failed: ~A" condition)))))))

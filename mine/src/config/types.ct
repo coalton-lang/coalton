@@ -14,7 +14,6 @@
     (config-repl-language      String)
     (config-default-package    String)
     (config-repl-init          (Optional String))
-    (config-repl-heap-size     UFix)
     (config-project-roots      (List String))
     (config-check-for-updates  Boolean)
     (config-app-font-family    String)

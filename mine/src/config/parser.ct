@@ -34,11 +34,6 @@
                  (:default-package
                   (cl:unless (%nonempty-string-p value)
                     (cl:error "~S must be a nonempty string" key)))
-                 (:repl-heap-size-megabytes
-                  ;; The manager stores MiB in a UFix; SBCL needs the byte count in a word.
-                  (cl:let ((limit (cl:ash sb-ext:most-positive-word -20)))
-                    (cl:unless (cl:and (cl:typep value 'cl:fixnum) (cl:<= 256 value limit))
-                      (cl:error "~S must be an integer from 256 to ~D" key limit))))
                  (:project-roots
                   (cl:unless (cl:or (%nonempty-string-p value)
                                     (cl:and (alexandria:proper-list-p value)
@@ -62,7 +57,6 @@
                     (cl:string-downcase (cl:getf options ':repl-language "coalton"))
                     (cl:string-upcase (cl:getf options ':default-package "COALTON-USER"))
                     (cl:if init (Some (cl:write-to-string init)) None)
-                    (cl:getf options ':repl-heap-size-megabytes 4096)
                     (uiop:ensure-list (cl:getf options ':project-roots))
                     (cl:getf options ':check-for-updates cl:nil)
                     (cl:getf options ':app-font-family "Iosevka Fixed Slab Extended")
@@ -80,8 +74,8 @@
   (cl:with-output-to-string (out)
     (cl:write-char #\( out)
     (cl:loop :for (key value) :on options :by #'cl:cddr
-             ;; SBCL prints base-string namestrings as #A. Keep readable printing
-             ;; for arbitrary Lisp data, including the user's :repl-init.
+             ;; Print path strings plainly without #A base-string syntax. Keep
+             ;; readable printing for arbitrary Lisp data, including :repl-init.
              :do (cl:let ((cl:*print-readably* (cl:not (cl:eq key ':project-roots))))
                    (cl:format out "~%  ~S ~S" key value)))
     (cl:format out "~%)~%")))

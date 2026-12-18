@@ -6,53 +6,6 @@
 
 (in-package #:mine/utils/file-system)
 
-#+win32
-(sb-alien:define-alien-routine ("ReplaceFileW" %replace-file) sb-alien:int
-  (target (sb-alien:c-string :external-format :utf-16le))
-  (source (sb-alien:c-string :external-format :utf-16le))
-  (backup (sb-alien:c-string :external-format :utf-16le))
-  (flags sb-alien:unsigned-int)
-  (exclude (cl:* cl:t))
-  (reserved (cl:* cl:t)))
-
-#+win32
-(sb-alien:define-alien-routine ("MoveFileW" %move-file) sb-alien:int
-  (source (sb-alien:c-string :external-format :utf-16le))
-  (target (sb-alien:c-string :external-format :utf-16le)))
-
-#+win32
-(cl:defun %install-file (temporary target replace-p)
-  (cl:let ((from (sb-ext:native-namestring temporary))
-           (to (sb-ext:native-namestring target))
-           (keep-backup cl:nil))
-    (cl:flet ((failed (code)
-                (cl:error "Cannot save ~A: ~A" target
-                          (cl:or (sb-win32:format-system-message code) code))))
-      (cl:unless replace-p
-        (cl:when (cl:zerop (%move-file from to))
-          (failed (sb-win32:get-last-error)))
-        (cl:return-from %install-file))
-      ;; ReplaceFile preserves the target's ACL, but without a backup error
-      ;; 1176 can lose the original. On 1177 it survives under the backup name.
-      (uiop:with-temporary-file (:pathname backup :prefix ".mine-old-"
-                                 :directory (uiop:pathname-directory-pathname temporary)
-                                 :keep (cl:lambda () keep-backup))
-        (cl:let ((old (sb-ext:native-namestring backup)))
-          (cl:when (cl:zerop (%replace-file to from old 0 cl:nil cl:nil))
-            (cl:let ((code (sb-win32:get-last-error)))
-              (cl:when (cl:= code 1177)
-                (cl:setf keep-backup cl:t)
-                (cl:when (cl:zerop (%move-file old to))
-                  (cl:error "Could not restore ~A. Original kept at ~A" target backup)))
-              (failed code))))))))
-
-#-win32
-(cl:defun %install-file (temporary target replace-p)
-  ;; link, like MoveFile, fails if a new file appeared after the final check.
-  (cl:if replace-p
-         (sb-posix:rename temporary target)
-         (sb-posix:link temporary target)))
-
 (cl:defun write-file-atomically (path text cl:&key (external-format ':default)
                                                   (expected cl:nil check-p))
   "Write TEXT beside PATH and install the closed file. Return T or signal an I/O error.
@@ -63,22 +16,30 @@ a different version. NIL denotes a missing file, distinct from an empty one."
             (directory (cl:truename (uiop:pathname-directory-pathname target))))
     (cl:when (uiop:directory-pathname-p target)
       (cl:error "Not a file: ~A" target))
+    ;; On POSIX, rename(2) can replace a read-only file inside a writable
+    ;; directory; verify write access to an existing target without truncating it.
+    #-win32
+    (cl:when existing
+      (cl:with-open-file (probe existing :direction ':output
+                                         :if-exists ':append
+                                         :if-does-not-exist ':error)
+        (cl:declare (cl:ignore probe))))
     (uiop:with-temporary-file (:stream out :pathname temporary :directory directory
-                               :prefix ".mine-" :direction ':output :external-format external-format)
-      #-win32
-      (cl:when existing
-        (sb-posix:access existing sb-posix:w-ok)
-        (sb-posix:chmod temporary (cl:logand #o777 (sb-posix:stat-mode (sb-posix:stat existing)))))
+                               :prefix ".mine-" :direction ':output
+                               :external-format external-format)
       (cl:write-string text out)
       (cl:finish-output out)
       :close-stream
       (cl:when check-p
         (cl:let ((current (cl:with-open-file (in target :if-does-not-exist cl:nil
-                                                         :external-format external-format)
+                                                        :external-format external-format)
                             (cl:when in (uiop:slurp-stream-string in)))))
           (cl:unless (cl:equal current expected)
             (cl:return-from write-file-atomically (cl:values cl:nil current)))))
-      (%install-file temporary target (cl:if check-p expected existing))
+      (miser-sys:replace-file temporary target
+                              :if-exists (cl:if (cl:if check-p expected existing)
+                                                ':supersede
+                                                ':error))
       cl:t)))
 
 (coalton-toplevel

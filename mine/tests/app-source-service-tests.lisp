@@ -2,8 +2,8 @@
 
 (defun %wait-for-background-eof (state connection)
   (let ((thread (session:start-reader state connection :background t)))
-    (sb-thread:join-thread thread :timeout 2 :default ':timeout)
-    (%check (not (sb-thread:thread-alive-p thread)) "EOF reader did not stop")))
+    (miser-thread:join-thread thread :timeout 2 :default ':timeout)
+    (%check (not (miser-thread:thread-alive-p thread)) "EOF reader did not stop")))
 
 (defun check-background-reader-loss-keeps-its-connection ()
   (let* ((state (%test-state))

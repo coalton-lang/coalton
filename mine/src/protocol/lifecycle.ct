@@ -10,7 +10,6 @@
    #:runtime-stop!
    #:runtime-interrupt!
    #:runtime-connection
-   #:runtime-set-heap-size!
    #:runtime-process-alive?))
 
 (in-package #:mine/protocol/lifecycle)
@@ -22,8 +21,7 @@
   (background-connection (cl:the cl:t (cl:or)) :type cl:t)
   (process    (cl:the cl:t (cl:or)) :type cl:t)
   (port       0      :type cl:fixnum)
-  (running    (cl:the cl:t (cl:or))  :type cl:t)
-  (heap-size  4096   :type cl:fixnum))
+  (running    (cl:the cl:t (cl:or))  :type cl:t))
 
 ;;; CL-side functions for subprocess management.
 ;;; These need cl:nil which the Coalton reader rejects inside coalton-toplevel.
@@ -37,6 +35,9 @@
      :port port
      :active cl:t)))
 
+(cl:defvar *runtime-start-timeout-seconds* 5
+  "Maximum seconds to wait for the runtime child to print its listen port.")
+
 (cl:defun %runtime-do-start (mgr)
   "Start a runtime subprocess and connect. Returns T on success, NIL on failure."
   ;; A disconnected child may still be alive. Retire every resource owned by
@@ -44,18 +45,14 @@
   (%runtime-do-stop mgr)
   (cl:handler-case
       (cl:let* ((abspath (mine/bindings/process:reexec-program))
-                (heap-mb (%runtime-manager-heap-size mgr))
                 (proc (mine/bindings/process:spawn-subprocess
                        abspath
-                       (cl:list "--disable-ldb"
-                                "--dynamic-space-size"
-                                (cl:write-to-string heap-mb)
-                                "--runtime-server")))
-                (stdout (sb-ext:process-output proc)))
+                       (cl:list "--runtime-server")))
+                (stdout (miser-sys:process-output proc)))
         (cl:setf (%runtime-manager-process mgr) proc)
         (cl:setf (%runtime-manager-running mgr) cl:t)
         ;; Read port with timeout
-        (cl:let* ((port-line (sb-ext:with-timeout 5
+        (cl:let* ((port-line (miser-thread:with-timeout *runtime-start-timeout-seconds*
                                (cl:read-line stdout cl:nil cl:nil)))
                   (port (cl:if port-line
                                (cl:parse-integer port-line :junk-allowed cl:t)
@@ -102,7 +99,9 @@
     (cl:when proc
       (cl:handler-case (mine/bindings/process:process-kill proc)
         (cl:error () cl:nil))
-      (cl:handler-case (sb-ext:process-close proc)
+      (cl:handler-case (miser-sys:process-wait proc)
+        (cl:error () cl:nil))
+      (cl:handler-case (miser-sys:process-close proc)
         (cl:error () cl:nil))))
   (cl:setf (%runtime-manager-connection mgr) cl:nil)
   (cl:setf (%runtime-manager-background-connection mgr) cl:nil)
@@ -119,7 +118,7 @@
                             (mine/protocol/client::%connection-foreground-request-id conn))))
     (cl:when target
       (cl:handler-case
-          (sb-ext:with-timeout 2
+          (miser-thread:with-timeout 2
             (cl:let* ((control (%runtime-open-connection (%runtime-manager-port mgr)))
                       (stream (mine/protocol/client::%connection-stream control)))
               (cl:unwind-protect
@@ -146,7 +145,7 @@
        conn)
       ((cl:and (cl:plusp (%runtime-manager-port mgr))
                (cl:let ((proc (%runtime-manager-process mgr)))
-                 (cl:and proc (sb-ext:process-alive-p proc))))
+                 (cl:and proc (miser-sys:process-alive-p proc))))
        (cl:handler-case
            (cl:let ((new-conn (%runtime-open-connection (%runtime-manager-port mgr))))
              (cl:setf (%runtime-manager-background-connection mgr) new-conn)
@@ -203,15 +202,6 @@
     (lisp (-> (Optional client:Connection)) (mgr)
       (%runtime-get-connection mgr)))
 
-  ;;; Heap size
-
-  (declare runtime-set-heap-size! (RuntimeManager * UFix -> Void))
-  (define (runtime-set-heap-size! mgr mb)
-    "Set the dynamic space size (in megabytes) for the next subprocess start."
-    (lisp (-> Void) (mgr mb)
-      (cl:setf (%runtime-manager-heap-size mgr) mb)
-      (cl:values)))
-
   ;;; Process liveness
 
   (declare runtime-process-alive? (RuntimeManager -> Boolean))
@@ -219,7 +209,7 @@
     "True if the runtime subprocess exists and is still running."
     (lisp (-> Boolean) (mgr)
       (cl:let ((proc (%runtime-manager-process mgr)))
-        (cl:if (cl:and proc (sb-ext:process-alive-p proc))
+        (cl:if (cl:and proc (miser-sys:process-alive-p proc))
                cl:t cl:nil))))
 
 )

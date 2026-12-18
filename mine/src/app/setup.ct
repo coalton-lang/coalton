@@ -19,27 +19,19 @@
 
 (in-package #:mine/app/setup)
 
-(cl:defparameter *quicklisp-init*
-  '(cl:load (cl:merge-pathnames "quicklisp/setup.lisp" (cl:user-homedir-pathname))))
-
 (cl:defun %default-package (language)
   (cl:if (cl:string-equal language "lisp") "CL-USER" "COALTON-USER"))
 
-(cl:defun %apply-answers (options editing language updates quicklisp project)
+(cl:defun %apply-answers (options editing language updates project)
   "Change only wizard-managed options. Skip leaves all project roots in place."
   (cl:let ((old-language (cl:getf options ':repl-language "coalton"))
-           (package (cl:getf options ':default-package))
-           (init (cl:getf options ':repl-init)))
+           (package (cl:getf options ':default-package)))
     (cl:when (cl:or (cl:null package)
                     (cl:string-equal package (%default-package old-language)))
       (cl:setf (cl:getf options ':default-package) (%default-package language)))
     (cl:setf (cl:getf options ':structural-editing) editing
              (cl:getf options ':repl-language) language
              (cl:getf options ':check-for-updates) updates)
-    (cl:when (cl:or (cl:null init) (cl:equal init *quicklisp-init*))
-      (cl:cond
-        (quicklisp (cl:setf (cl:getf options ':repl-init) *quicklisp-init*))
-        (cl:t (cl:remf options ':repl-init))))
     (cl:when (cl:plusp (cl:length project))
       (cl:let* ((roots (uiop:ensure-list (cl:getf options ':project-roots)))
                 (directory (mine/runtime/asdf:project-directory project)))
@@ -214,8 +206,8 @@
     (cond
       ((%exit-key? ev)
        (term:terminal-shutdown terminal)
-       ;; Return type is a fiction — sb-ext:exit never returns
-       (lisp (-> UFix) () (sb-ext:exit :code 0)))
+       ;; Return type is a fiction — miser-sys:exit never returns
+       (lisp (-> UFix) () (miser-sys:exit :code 0)))
       (True
        (match ev
          ((input:IEvResize _ _)
@@ -448,8 +440,8 @@
     (cond
       ((%exit-key? ev)
        (term:terminal-shutdown terminal)
-       ;; Return type is a fiction — sb-ext:exit never returns
-       (lisp (-> String) () (sb-ext:exit :code 0)))
+       ;; Return type is a fiction — miser-sys:exit never returns
+       (lisp (-> String) () (miser-sys:exit :code 0)))
       (in-buttons
        ;; Button navigation
        (match ev
@@ -533,17 +525,7 @@
     (term:terminal-flush terminal)
     (select-loop terminal scr title description options opt-row opt-col default n))
 
-  ;;; Quicklisp
-
-  (declare quicklisp-installed-p (Void -> Boolean))
-  (define (quicklisp-installed-p)
-    "Check if Quicklisp is available via *features* or on disk."
-    (lisp (-> Boolean) ()
-      (cl:if (cl:or (cl:member ':quicklisp cl:*features*)
-                    (cl:probe-file
-                     (cl:merge-pathnames "quicklisp/setup.lisp"
-                                         (cl:user-homedir-pathname))))
-             cl:t cl:nil)))
+  ;;; Output rendering helper
 
   (declare %draw-output (screen:Screen * UFix * UFix * String -> Void))
   (define (%draw-output scr start-row margin text)
@@ -568,80 +550,16 @@
                          (cl:incf row)))))
       (cl:values)))
 
-  (declare install-quicklisp! (term:Terminal -> Boolean))
-  (define (install-quicklisp! terminal)
-    "Download and install Quicklisp, showing progress on screen."
-    (let scr = (.terminal-screen terminal))
-    (let cols = (cell:read (.screen-width scr)))
-    (let margin = (if (> cols 6) 3 0))
-
-    ;; Step 1: Download
-    (screen:screen-clear scr)
-    (draw-centered scr 2 "Installing Quicklisp" style-bold)
-    (screen:screen-set-string scr 4 margin "Downloading quicklisp.lisp..." style-normal)
-    (screen:screen-hide-cursor scr)
-    (term:terminal-flush terminal)
-
-    (let download-ok = (lisp (-> Boolean) ()
-      (cl:let* ((ql-path (cl:merge-pathnames "quicklisp.lisp"
-                                              (cl:user-homedir-pathname)))
-                (exit-code
-                  (sb-ext:process-exit-code
-                   (sb-ext:run-program
-                    #+win32 "curl.exe" #-win32 "curl"
-                    (cl:list "-sS" "-o" (cl:namestring ql-path)
-                             "https://beta.quicklisp.org/quicklisp.lisp")
-                    :search cl:t
-                    :output cl:nil
-                    :error cl:nil
-                    :wait cl:t))))
-        (cl:zerop exit-code))))
-
-    (cond
-      ((not download-ok)
-       (screen:screen-set-string scr 4 margin "Download failed." style-bold)
-       (term:terminal-flush terminal)
-       False)
-      (True
-       ;; Step 2: Install
-       (screen:screen-set-string scr 4 margin
-                                 "Running Quicklisp installer..." style-normal)
-       (term:terminal-flush terminal)
-
-       (let output =
-         (lisp (-> String) ()
-           (cl:let ((capture (cl:make-string-output-stream)))
-             (cl:handler-case
-                 (cl:let* ((ql-path (cl:merge-pathnames "quicklisp.lisp"
-                                                      (cl:user-homedir-pathname)))
-                           (cl:*standard-output* capture)
-                           (cl:*trace-output* capture)
-                           (cl:*error-output* capture))
-                   (cl:load ql-path :verbose cl:nil :print cl:nil)
-                   (cl:funcall (cl:find-symbol "INSTALL" "QUICKLISP-QUICKSTART"))
-                   (cl:delete-file ql-path))
-               (cl:error (c)
-                 (cl:format capture "~%Error: ~A" c)))
-             (cl:get-output-stream-string capture))))
-
-       ;; Show output on screen
-       (screen:screen-clear scr)
-       (draw-centered scr 2 "Installing Quicklisp" style-bold)
-       (%draw-output scr 4 margin output)
-       (screen:screen-hide-cursor scr)
-       (term:terminal-flush terminal)
-       True)))
-
   ;;; Config file writing
 
   (declare write-config!
-           (String * Boolean * String * Boolean * Boolean * String -> Result String cfg:MineConfig))
-  (define (write-config! path editing language updates quicklisp project)
+           (String * Boolean * String * Boolean * String -> Result String cfg:MineConfig))
+  (define (write-config! path editing language updates project)
     "Merge the answers with the current settings, preserving unedited options."
-    (lisp (-> (Result String cfg:MineConfig)) (path editing language updates quicklisp project)
+    (lisp (-> (Result String cfg:MineConfig)) (path editing language updates project)
       (config:update-config-file path
         (cl:lambda (options)
-          (%apply-answers options editing language updates quicklisp project)))))
+          (%apply-answers options editing language updates project)))))
 
   (declare %show-save-error (term:Terminal * String -> Void))
   (define (%show-save-error terminal message)
@@ -778,8 +696,8 @@
     (cond
       ((%exit-key? ev)
        (term:terminal-shutdown terminal)
-       ;; Return type is a fiction — sb-ext:exit never returns
-       (lisp (-> Void) () (sb-ext:exit :code 0)))
+       ;; Return type is a fiction — miser-sys:exit never returns
+       (lisp (-> Void) () (miser-sys:exit :code 0)))
       (True
        (match ev
          ((input:IEvResize _ _)
@@ -848,48 +766,17 @@
                             (if (.config-check-for-updates previous) 0 1)))
     (let check-updates = (== updates-idx 0))
 
-    ;; 4. Quicklisp. A custom init owns its own dependency setup.
-    (let custom-init = (match (.config-repl-init previous)
-                         ((None) False)
-                         ((Some source)
-                          (lisp (-> Boolean) (source)
-                            (cl:with-standard-io-syntax
-                              (cl:not (cl:string= source (cl:write-to-string *quicklisp-init* :case ':downcase))))))))
-    (let load-ql =
-      (cond
-        (custom-init False)
-        ((quicklisp-installed-p)
-         (== 0 (ask terminal
-                    "Would you like Quicklisp loaded automatically?"
-                    ["mine does not use any existing Lisp configs."
-                     "It appears you have Quicklisp installed."]
-                    ["Yes" "No"] 0)))
-        (True
-         (let ql-idx = (ask terminal
-                            "Do you want to install Quicklisp?"
-                            ["Quicklisp is a package manager that allows"
-                             "downloading dependencies from the internet."
-                             "This will download the Quicklisp setup script"
-                             "from the internet, run it, and create a new"
-                             "folder called 'quicklisp' in your home directory."]
-                            ["Yes" "No"] 0))
-         (and (== ql-idx 0) (install-quicklisp! terminal)))))
-
-    ;; 5. Project directory (ASDF path)
-    (let ql-desc = (if load-ql
-                       ["ASDF will search this directory for systems."
-                        "The directory will be created if it doesn't exist."
-                        "~/quicklisp/local-projects/ is also searched."]
-                       ["ASDF will search this directory for systems."
-                        "The directory will be created if it doesn't exist."]))
+    ;; 4. Project directory (ASDF path)
     (let proj-input = (ask-text terminal
                                 "Where do you want to keep your projects?"
-                                ql-desc
+                                ["ASDF will search this directory for systems."
+                                 "The directory will be created if it doesn't exist."
+                                 "Add extra library trees to :project-roots in ~/.mine."]
                                 (match (.config-project-roots previous)
                                   ((Cons root _) root)
                                   ((Nil) "~/common-lisp/"))))
 
-    (match (write-config! path se lang check-updates load-ql proj-input)
+    (match (write-config! path se lang check-updates proj-input)
       ((Err message)
        (%show-save-error terminal message)
        previous)

@@ -174,7 +174,6 @@
   (define (mine-state-new config)
     "Create application state without opening a terminal or starting the runtime."
     (let runtime = (lifecycle:runtime-manager-new))
-    (lifecycle:runtime-set-heap-size! runtime (.config-repl-heap-size config))
     (MineState (menubar:menubar-new) (status:statusbar-new)
                (cell:new None)
                (editor:editor-pane-new) (mgr:bufmgr-new) (cursor:cursor-new)

@@ -14,12 +14,9 @@
 ;;; on Unix).
 ;;;
 ;;; OS dispatch is done at runtime via UIOP, not via #+ reader
-;;; conditionals.  Two reasons: (1) SBCL on Windows ships only :win32
-;;; (not :windows), so #+windows is unreliable, and (2) the Linux
-;;; release is cross-built on a non-WSL CI runner, so a compile-time
-;;; #+wsl check would never fire and we'd fall through to xclip/xsel,
-;;; which aren't installed on stock WSL Ubuntu, leaving copy/paste a
-;;; silent no-op.
+;;; conditionals, so a Linux release built on a non-WSL runner still
+;;; detects WSL at runtime and falls through to clip.exe/powershell.exe
+;;; rather than xclip/xsel.
 
 (defvar *clipboard-copy* nil)
 (defvar *clipboard-paste* nil)
@@ -32,14 +29,13 @@ interpret UTF-8 input bytes as MacRoman.")
 
 (defun %program-available-p (program)
   (handler-case
-      (let ((proc (sb-ext:run-program
-                   "sh"
-                   (list "-c" (format nil "command -v ~A >/dev/null 2>&1" program))
+      (let ((proc (miser-sys:run-program
+                   (list "sh" "-c" (format nil "command -v ~A >/dev/null 2>&1" program))
                    :output nil
                    :error nil
                    :wait t
                    :search t)))
-        (eql 0 (sb-ext:process-exit-code proc)))
+        (eql 0 (miser-sys:process-exit-code proc)))
     (error () nil)))
 
 (defun %non-empty-env-p (name)

@@ -46,9 +46,6 @@
                       "(:project-roots 1)" "(:project-roots (\"root\" 1))"
                       "(:project-roots (\"root\" . \"tail\"))"
                       "(:project-roots #1=(\"root\" . #1#))"
-                      "(:repl-heap-size-megabytes 255)" "(:repl-heap-size-megabytes 1024.5)"
-                      "(:repl-heap-size-megabytes 17592186044416)"
-                      "(:repl-heap-size-megabytes 18446744073709551616)"
                       "(:app-font-family nil)" "(:app-font-size 0)" "(:app-font-size 65536)"
                       "(:repl-init #.(setf mine-tests::*source-read-marker* t))"))
         (%write-utf8-file path text)
@@ -67,7 +64,7 @@
           :default-package \"MY-PACKAGE\" :repl-init (values 42) :repl-heap-size-megabytes 8192
           :app-font-family \"Mine \\\"Wide\\\"\" :app-font-size 17 :other-option (:a 1))")
       (flet ((save (input)
-               (%editor-result-ok (mine/app/setup::write-config! path nil "lisp" t t input))
+               (%editor-result-ok (mine/app/setup::write-config! path nil "lisp" t input))
                (let ((*readtable* (copy-readtable nil)))
                  (set-dispatch-macro-character #\# #\A
                    (lambda (&rest args)
@@ -86,10 +83,9 @@
                   "Setup did not apply the chosen settings")
           (%check (and (not (getf options ':auto-hide-tree-pane t))
                        (equal '(values 42) (getf options ':repl-init))
+                       (eql 8192 (getf options ':repl-heap-size-megabytes))
                        (equal '(:a 1) (getf options ':other-option))
                        (string= "MY-PACKAGE" (coalton/cell:read (mine/app/state:get-repl-package-cell state)))
-                       (= 8192 (mine/protocol/lifecycle::%runtime-manager-heap-size
-                                (mine/app/state:get-runtime-mgr state)))
                        (string= (format nil "17~%Mine \"Wide\"~%") (mine/config/parser:font-config config)))
                   "Setup changed options outside the wizard"))))))
 
@@ -106,7 +102,7 @@
       ;; Welcome, three defaults, skip the root, then dismiss the error.
       (dolist (key (list input:KeyEnter input:KeyEnter input:KeyEnter input:KeyEnter
                          input:KeyEscape input:KeyEscape))
-        (sb-concurrency:send-message mailbox (input:IEvKey key input:ModNone)))
+        (miser-concurrency:send-message mailbox (input:IEvKey key input:ModNone)))
       (%call-with-replaced-runtime-function
        'mine/utils/file-system:write-file-atomically
        (lambda (file text &key external-format)
@@ -115,10 +111,10 @@
          (error 'file-error :pathname file))
        (lambda ()
          (let ((previous (%editor-result-ok (mine/config/parser:load-config path))))
-           (sb-ext:with-timeout 5
+           (miser-thread:with-timeout 5
              (%check (eq previous (mine/app/setup::%run-setup terminal path previous))
                      "Setup applied unsaved settings")))))
-      (%check (zerop (sb-concurrency:mailbox-count mailbox)) "Setup left queued keys unused")
+      (%check (zerop (miser-concurrency:mailbox-count mailbox)) "Setup left queued keys unused")
       (%check (and attempted (string= original (%read-utf8-file path)))
               "Failed setup did not retain the old configuration"))))
 
@@ -225,7 +221,7 @@
                    "The acknowledged initialization package was not retained")))))))
 
 (defun check-initialization-prints-runtime-package-as-plain-string ()
-  ;; The runtime reports SBCL package names, which are base strings.
+  ;; Package names must be printed as plain strings without host-specific syntax.
   (%call-with-app-connection
    (lambda (state connection output)
      (coalton/cell:write! (mine/app/state:get-repl-package-cell state)
