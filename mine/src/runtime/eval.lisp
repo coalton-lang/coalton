@@ -186,6 +186,16 @@ errors, and deliberately does not enter the interactive debugger."
       (error (c)
         (values nil (format nil "~A" c))))))
 
+(defun compile-file-for-beam (path)
+  "Return a loadable FASL or NIL, leaving any previous FASL intact on failure."
+  ;; SBCL can write a FASL even when FAILURE-P is true. Let UIOP publish
+  ;; only successful output, independently of the user's ASDF settings.
+  (let ((uiop:*compile-file-failure-behaviour* ':error)
+        (uiop:*compile-file-warnings-behaviour* ':warn))
+    (uiop:compile-file* path
+                        :output-file (compile-file-pathname path)
+                        :external-format (coalton-impl/source:source-external-format))))
+
 (defun compile-string-source-prefix (package-name)
   "Return the exact source prefix written ahead of debug-compile-string input."
   (let ((pkg (find-evaluation-package package-name)))
@@ -210,7 +220,7 @@ Lets errors propagate to the caller's handler-bind (for debugger support).
 When WIRE-STREAM and MSG-ID are provided, binds *standard-input*, *query-io*,
 and *terminal-io* to a TUI input stream so interactive reads work.
 When COALTON-P is true, binds the Coalton readtable during compilation.
-Returns (values result-string output-string) on success.
+Returns (values result-string output-string), with a NIL result on compilation failure.
 Unlike debug-eval, this preserves toplevel form semantics but does not
 return expression values (load returns T)."
   (let* ((pkg (find-evaluation-package package-name))
@@ -249,16 +259,15 @@ return expression values (load returns T)."
                                *terminal-io*))
              (*package* pkg)
              (*readtable* (if coalton-p (%coalton-readtable) *readtable*)))
-        (let ((fasl (compile-file tmp-path
-                                 :external-format (coalton-impl/source:source-external-format))))
+        (let ((fasl (compile-file-for-beam tmp-path)))
           (when fasl
             (unwind-protect
                  (setf result-values (multiple-value-list (load fasl)))
-              (ignore-errors (delete-file fasl)))))))
+              (uiop:delete-file-if-exists fasl))))))
     (let ((all-output (concatenate 'string
                                    (mine/protocol/server::%drain-runtime-output stdout-capture)
                                    (mine/protocol/server::%drain-runtime-output stderr-capture))))
-      (values (%encode-result-values result-values pkg)
+      (values (and result-values (%encode-result-values result-values pkg))
               all-output))))
 
 (defun eval-in-package (form package-name)
