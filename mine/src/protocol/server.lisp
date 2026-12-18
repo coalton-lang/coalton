@@ -92,31 +92,50 @@ Returns the parsed S-expression, or NIL on EOF/error."
         (setf (gethash stream *stream-write-locks*)
               (mine/bindings/thread:make-mutex "mine-stream-write")))))
 
+(defvar *frame-payload-limit* #xffffff)
+(declaim (type (unsigned-byte 24) *frame-payload-limit*))
+
+(defun %encode-frame (sexp)
+  "Return a complete frame, or NIL if the UTF-8 payload is too large."
+  (let ((text (encode-protocol-sexp sexp)))
+    (when (> (length text) *frame-payload-limit*)
+      (return-from %encode-frame nil))
+    (let* ((octets (sb-ext:string-to-octets text :external-format ':utf-8))
+           (length (length octets)))
+      (when (<= length *frame-payload-limit*)
+        (let ((header (sb-ext:string-to-octets (format nil "~6,'0X" length)
+                                               :external-format ':utf-8)))
+          (concatenate '(vector (unsigned-byte 8)) header octets))))))
+
 (defun write-message (stream sexp)
-  "Write an interrupt-safe frame, retiring owned requests before terminal replies."
-  (handler-case
-      (let* ((text (encode-protocol-sexp sexp))
-             (octets (sb-ext:string-to-octets text :external-format ':utf-8))
-             (length (length octets))
-             (_ (when (> length #xffffff)
-                  (error "Protocol message exceeds the six-digit frame limit")))
-             (header (sb-ext:string-to-octets
-                      (format nil "~6,'0X" length)
-                      :external-format ':utf-8))
-             (frame (concatenate '(vector (unsigned-byte 8)) header octets)))
-        (declare (ignore _))
-        ;; User-created output threads can share a connection. Defer interrupts
-        ;; until its writer lock is released, so debugger writes cannot nest.
-        ;; Blocking IO here is safe: the local socket is continuously drained
-        ;; by the editor's reader thread.
-        (sb-sys:without-interrupts
-          (mine/bindings/thread:with-mutex ((%stream-write-lock stream))
-            (when (and (consp sexp) (eq (first sexp) ':return))
-              (%retire-active-request (second sexp)))
-            (write-sequence frame stream)
-            (force-output stream)))
-        t)
-    (error () nil)))
+  "Write an interrupt-safe frame, substituting a small error for an oversized reply."
+  (let* ((tag (and (consp sexp) (first sexp)))
+         (reply-id (and (eq tag ':return) (second sexp)))
+         (frame
+           (handler-case
+               (or (%encode-frame sexp)
+                   (when reply-id
+                     (%encode-frame
+                      `(:return ,reply-id (:error "Response exceeds the protocol frame limit.")))))
+             (error () nil))))
+    ;; An unsent notification need not prevent the request's eventual reply.
+    (when (and (null frame) (eq tag ':notify))
+      (return-from write-message nil))
+    ;; User-created output threads can share a connection. Defer interrupts
+    ;; until its writer lock is released, so debugger writes cannot nest.
+    (sb-sys:without-interrupts
+      (mine/bindings/thread:with-mutex ((%stream-write-lock stream))
+        (when reply-id
+          (%retire-active-request reply-id))
+        (handler-case
+            (when frame
+              (write-sequence frame stream)
+              (force-output stream)
+              (return-from write-message t))
+          (error () nil))
+        ;; Never retry a partial frame. EOF lets the editor retire pending work.
+        (ignore-errors (close stream :abort t))
+        nil))))
 
 (defun %reject-unexpected-message-during-wait (stream msg context)
   "Return an error for MSG when a nested protocol wait cannot handle it."

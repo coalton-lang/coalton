@@ -205,6 +205,16 @@
                              "Completed request accepted a late interrupt"))
         (mine/protocol/server::%forget-active-request 302)))))
 
+(defun check-runtime-failed-reply-disconnects ()
+  (let ((stream (make-instance 'runtime-octet-output-stream)))
+    (setf (runtime-stream-write-hook stream)
+          (lambda () (error 'stream-error :stream stream)))
+    (server::dispatch-message '(:ping 307) stream)
+    (%runtime-check (not (open-stream-p stream))
+                    "A failed terminal write left the connection open")
+    (%runtime-check (= 1 (length (runtime-stream-octets stream)))
+                    "The server retried a partially written frame")))
+
 (defun check-runtime-unrelated-reply-preserves-active-request ()
   (let ((stream (make-instance 'runtime-octet-output-stream))
         (ready (sb-thread:make-semaphore))
@@ -620,6 +630,24 @@
              (coalton:_ ""))))
          (coalton:_ coalton:Nil)))
       ((coalton:None) coalton:Nil))))
+
+(defun check-runtime-oversized-reply-recovers ()
+  ;; Exercise the byte limit with a small payload that fits in characters.
+  (let ((server::*frame-payload-limit* 128)
+        (stream (make-instance 'runtime-octet-output-stream)))
+    (server::dispatch-message
+     '(:quick-result 305 "(make-string 40 :initial-element (code-char #x10000))" "CL-USER") stream)
+    (%runtime-check (<= (length (runtime-stream-octets stream)) (+ 6 server::*frame-payload-limit*))
+                    "The replacement reply exceeded the frame limit")
+    (server::dispatch-message '(:ping 306) stream)
+    (let* ((messages (%runtime-decode-frames stream))
+           (reply (first messages)))
+      (%runtime-check (and (%typed-response-valid? reply)
+                           (eql 305 (second reply))
+                           (%return-payload-text reply ':error))
+                      "Oversized reply did not produce a terminal error: ~S" messages)
+      (%runtime-check (equal '((:return 306 (:ok :pong))) (rest messages))
+                      "Protocol did not recover after oversized reply: ~S" messages))))
 
 (defun check-runtime-typed-response-payloads-and-snapshots ()
   (let ((payload '((:name . "foo") (:arglist x &optional y) (:heap . (12 . 4096)))))
@@ -1042,6 +1070,8 @@
                   check-runtime-protocol-frames-defer-interrupts
                   check-runtime-protocol-frames-serialize-writers
                   check-runtime-terminal-reply-retires-request
+                  check-runtime-oversized-reply-recovers
+                  check-runtime-failed-reply-disconnects
                   check-runtime-unrelated-reply-preserves-active-request
                   check-runtime-input-preserves-lines-and-unread
                   check-runtime-output-flushes-before-debugger-and-abort
