@@ -85,7 +85,9 @@ Use Ctrl+s in the editor to save the current file, or F2:File > Save All to save
 
 A "project" is just a group of related files as defined by a `.asd` file. `mine` knows about projects, and can show project trees.
 
-Create a new project with F5:Project > New Project. It will fill out a very basic project template. When you make new files, you can always add them to the project by going to F5:Project > Edit Project, adding the `:file` (for Lisp) or `:ct-file` (for Coalton) entries, adding new dependencies in `:depends-on`, and saving.
+Create a new project with F5:Project > New Project. The template uses the project name for both the ASDF system and the Lisp package. Start with a letter and use only letters, digits, `-`, `_`, `+`, and `.`. The name cannot end in a period.
+
+When you make new files, you can always add them to the project by going to F5:Project > Edit Project, adding the `:file` (for Lisp) or `:ct-file` (for Coalton) entries, adding new dependencies in `:depends-on`, and saving.
 
 ## Configuration
 

@@ -2094,89 +2094,49 @@ Uses the preceding (in-package ...) form to determine the compilation package."
   (declare open-project-at-path! (MineState * String -> Void))
   (declare valid-project-name? (String -> Boolean))
   (define (valid-project-name? name)
-    "True if NAME is a single path component."
+    "NAME must work as a directory, an ASDF system and an unescaped package name."
     (lisp (-> Boolean) (name)
       (cl:and (cl:plusp (cl:length name))
-              (cl:not (cl:find #\/ name))
-              (cl:not (cl:find #\\ name)))))
-
-  (declare project-destination-exists? (String * String -> Boolean))
-  (define (project-destination-exists? location name)
-    "True if creating project NAME in LOCATION would collide with an existing file or directory."
-    (lisp (-> Boolean) (location name)
-      (cl:let* ((base (uiop:ensure-directory-pathname (cl:pathname location)))
-                (file-path (cl:merge-pathnames name base))
-                (dir-path (uiop:ensure-directory-pathname file-path)))
-        (cl:not (cl:null (cl:or (uiop:directory-exists-p dir-path)
-                                (uiop:file-exists-p file-path)))))))
+              (cl:alpha-char-p (cl:char name 0))
+              (cl:char/= #\. (cl:char name (cl:1- (cl:length name))))
+              (cl:every (cl:lambda (ch) (cl:or (cl:alphanumericp ch) (cl:find ch "-_+.")))
+                        name))))
 
   (declare create-project-files! (String * String * Boolean -> (Result String String)))
   (define (create-project-files! name location is-coalton)
     "Create a new project directory and skeleton files. Returns the .asd path."
-    (let project-dir = (<> location (<> name "/")))
-    (let src-dir = (<> project-dir "src/"))
-    (let asd-path = (<> project-dir (<> name ".asd")))
-    (let ext = (if is-coalton ".ct" ".lisp"))
-    (let main-file = (<> src-dir (<> "main" ext)))
-    (cond
-      ((not (valid-project-name? name))
-       (Err "Project name cannot contain path separators"))
-      ((project-destination-exists? location name)
-       (Err (<> "Project already exists: " project-dir)))
-      (True
-       ;; Create directories and write main file (one-package-per-file)
-       (lisp (-> Void) (src-dir main-file name is-coalton)
-         (cl:ensure-directories-exist (cl:pathname src-dir))
-         (cl:with-open-file (out main-file :direction ':output
-                                           :if-exists ':error
-                                           :if-does-not-exist ':create)
-           (cl:cond
-             ((cl:eq is-coalton coalton:True)
-              (cl:format out "(cl:defpackage #:~A~%" name)
-              (cl:format out "  (:use #:coalton #:coalton-prelude))~%~%")
-              (cl:format out "(cl:in-package #:~A)~%~%" name)
-              (cl:format out "(coalton-toplevel~%~%")
-              (cl:format out "  (declare main (Void -> Void))~%")
-              (cl:format out "  (define (main)~%")
-              (cl:format out "    (print \"Hello!\")))~%"))
-             (cl:t
-              (cl:format out "(defpackage #:~A~%" name)
-              (cl:format out "  (:use #:cl))~%~%")
-              (cl:format out "(in-package #:~A)~%~%" name)
-              (cl:format out "(defun main ()~%")
-              (cl:format out "  (write-line \"Hello!\"))~%"))))
-         (cl:values))
-       ;; Build SystemDef and write .asd
-       (let comp-type = (if is-coalton model:CTCtFile model:CTFile))
-       (let main-comp = (model:Component "main" comp-type Nil))
-       (let sysdef = (model:SystemDef name Nil (make-list main-comp) "" "src/"))
-       (writer:write-asd-file sysdef asd-path)
-       (Ok asd-path))))
+    (unless (valid-project-name? name)
+      (return (Err "Project name: letters, digits, -_+. Start with a letter; no final dot.")))
+    (when (== location "")
+      (return (Err "Project location cannot be empty")))
+    (let comp-type = (if is-coalton model:CTCtFile model:CTFile))
+    (let main = (model:Component "main" comp-type Nil))
+    (let sysdef = (model:SystemDef name Nil [main] "" "src/"))
+    (lisp (-> (Result String String)) (name location is-coalton sysdef)
+      (cl:handler-case
+          (cl:let* ((target (cl:merge-pathnames name (uiop:ensure-directory-pathname location)))
+                    (directory (uiop:ensure-directory-pathname target))
+                    (asd-path (cl:namestring (cl:merge-pathnames
+                                              (cl:make-pathname :name name :type "asd") directory)))
+                    (main-file (cl:merge-pathnames (cl:if is-coalton "src/main.ct" "src/main.lisp")
+                                                   directory)))
+            (cl:cond
+              ((cl:or (uiop:directory-exists-p directory) (uiop:file-exists-p target))
+               (Err (cl:format cl:nil "Project already exists: ~A" directory)))
+              (cl:t
+               (cl:ensure-directories-exist main-file)
+               (%write-project-main main-file name is-coalton)
+               (writer:write-asd-file sysdef asd-path)
+               (Ok asd-path))))
+        ((cl:or cl:file-error cl:stream-error cl:parse-error cl:simple-error) (condition)
+          (Err (cl:format cl:nil "Cannot create project ~A: ~A" name condition))))))
 
   (declare create-new-project! (MineState * String * String * Boolean -> Void))
   (define (create-new-project! st name location is-coalton)
     "Create a new project directory, .asd, and skeleton files, then open it."
-    (let project-dir = (<> location (<> name "/")))
-    (let src-dir = (<> project-dir "src/"))
-    (let asd-path = (<> project-dir (<> name ".asd")))
-    (let ext = (if is-coalton ".ct" ".lisp"))
-    (let main-file = (<> src-dir (<> "main" ext)))
     (match (create-project-files! name location is-coalton)
-      ((Ok _)
-       ;; Open the new project
-       (open-project-at-path! st asd-path)
-       ;; Open main file in editor
-       (match (mgr:bufmgr-open-file! (.ms-bufmgr st) main-file)
-         ((Ok buf)
-          (activate-buffer! st buf)
-          (let display-name = (lisp (-> String) (main-file)
-                                (cl:file-namestring (cl:pathname main-file))))
-          (tree:tree-pane-add-open-file! (.ms-tree st) display-name main-file))
-         ((Err _msg) (values)))
-       (status:statusbar-set-message! (.ms-status st)
-                                      (<> "Created project: " name)))
-      ((Err msg)
-       (user-error! st msg))))
+      ((Ok asd-path) (open-project-at-path! st asd-path))
+      ((Err msg) (user-error! st msg))))
 
 ;;; Build progress dialog
 
@@ -4168,7 +4128,8 @@ Enter or Space inserts the matching Unicode character at the cursor."
                                       (cl:file-namestring (cl:pathname fpath))))
                 (tree:tree-pane-add-open-file! (.ms-tree st) display-name fpath))
                ((Err msg)
-                (user-error! st msg))))
+                (user-error! st msg)
+                (return (values)))))
             ((None) (values)))
           (status:statusbar-set-message! (.ms-status st)
                                          (<> "Opened project: " sys-name)))
@@ -4326,15 +4287,7 @@ Enter or Space inserts the matching Unicode character at the cursor."
          (term:terminal-flush term)
          (match (dialogs:new-project-dialog term (.ms-config st))
            ((Some (Tuple name (Tuple location is-coalton)))
-            (cond
-              ((== (str:length name) 0)
-               (user-error! st "Project name cannot be empty"))
-              (True
-               (let len = (str:length location))
-               (let loc = (if (and (> len 0)
-                                   (== (str:ref-unchecked location (- len 1)) #\/))
-                              location (<> location "/")))
-               (create-new-project! st name loc is-coalton))))
+            (create-new-project! st name location is-coalton))
            ((None) (values)))))
       ((menubar:ActionOpenProject)
        (let default-dir = (dialogs:new-project-default-location (.ms-config st)))
@@ -5910,6 +5863,24 @@ Names are already qualified by the server."
                   (Cons (mine/app/completion:Candidate
                           (cl:princ-to-string entry) "" "")
                         (%build-candidate-list (cl:rest raw-matches)))))))
+
+(cl:defun %write-project-main (path name is-coalton)
+  (cl:with-open-file (out path :direction ':output :if-exists ':error)
+    (cl:cond
+      (is-coalton
+       (cl:format out "(cl:defpackage #:~A~%" name)
+       (cl:format out "  (:use #:coalton #:coalton-prelude))~%~%")
+       (cl:format out "(cl:in-package #:~A)~%~%" name)
+       (cl:format out "(coalton-toplevel~%~%")
+       (cl:format out "  (declare main (Void -> Void))~%")
+       (cl:format out "  (define (main)~%")
+       (cl:format out "    (print \"Hello!\")))~%"))
+      (cl:t
+       (cl:format out "(defpackage #:~A~%" name)
+       (cl:format out "  (:use #:cl))~%~%")
+       (cl:format out "(in-package #:~A)~%~%" name)
+       (cl:format out "(defun main ()~%")
+       (cl:format out "  (write-line \"Hello!\"))~%")))))
 
 (cl:defun %expand-project-input-path (text)
   "Expand a leading ~ in TEXT to the user's home directory."
