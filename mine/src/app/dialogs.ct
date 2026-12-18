@@ -512,19 +512,8 @@ scroll; any other key closes."
     (let roots = (.config-project-roots config))
     (match roots
       ((Cons first _)
-       ;; Expand ~/ and ensure trailing /
        (lisp (-> String) (first)
-         (cl:let* ((expanded (cl:if (cl:and (cl:>= (cl:length first) 2)
-                                            (cl:string= first "~/" :end1 2))
-                                    (cl:namestring
-                                     (cl:merge-pathnames (cl:subseq first 2)
-                                                         (cl:user-homedir-pathname)))
-                                    first))
-                   (len (cl:length expanded)))
-           (cl:if (cl:and (cl:> len 0)
-                          (cl:char= (cl:char expanded (cl:1- len)) #\/))
-                  expanded
-                  (cl:concatenate 'cl:string expanded "/")))))
+         (cl:namestring (mine/runtime/asdf:project-directory first))))
       ((Nil)
        (lisp (-> String) () (cl:namestring (cl:truename "."))))))
 

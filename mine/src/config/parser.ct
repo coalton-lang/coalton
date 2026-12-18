@@ -4,69 +4,125 @@
    (#:cfg #:mine/config/types))
   (:export
    #:load-config
-   #:default-config))
+   #:default-config
+   #:update-config-file
+   #:font-config))
 
 (in-package #:mine/config/parser)
+
+(cl:defun %nonempty-string-p (value)
+  (cl:and (cl:stringp value) (cl:plusp (cl:length value))))
+
+(cl:defun %validate-options (options)
+  ;; Check the spine before walking it, including lists made circular by #n#.
+  (cl:unless (cl:and (alexandria:proper-list-p options)
+                     (cl:evenp (cl:length options)))
+    (cl:error "Expected a property list of :option value pairs"))
+  (cl:loop :for (key value . rest) :on options :by #'cl:cddr
+           :do (cl:unless (cl:keywordp key)
+                 (cl:error "Expected a keyword for each option"))
+               (cl:when (cl:get-properties rest (cl:list key))
+                 (cl:error "Duplicate option ~S" key))
+               (cl:case key
+                 ((:structural-editing :auto-hide-tree-pane :check-for-updates)
+                  (cl:unless (cl:typep value 'cl:boolean)
+                    (cl:error "~S must be t or nil" key)))
+                 (:repl-language
+                  (cl:unless (cl:and (cl:stringp value)
+                                     (cl:member value '("coalton" "lisp") :test #'cl:string-equal))
+                    (cl:error "~S must be \"coalton\" or \"lisp\"" key)))
+                 (:default-package
+                  (cl:unless (%nonempty-string-p value)
+                    (cl:error "~S must be a nonempty string" key)))
+                 (:repl-heap-size-megabytes
+                  ;; The manager stores MiB in a UFix; SBCL needs the byte count in a word.
+                  (cl:let ((limit (cl:ash sb-ext:most-positive-word -20)))
+                    (cl:unless (cl:and (cl:typep value 'cl:fixnum) (cl:<= 256 value limit))
+                      (cl:error "~S must be an integer from 256 to ~D" key limit))))
+                 (:project-roots
+                  (cl:unless (cl:or (%nonempty-string-p value)
+                                    (cl:and (alexandria:proper-list-p value)
+                                            (cl:every #'%nonempty-string-p value)))
+                    (cl:error "~S must be a path or a list of paths" key)))
+                 (:app-font-family
+                  (cl:unless (cl:and (%nonempty-string-p value)
+                                     (cl:not (cl:find #\Newline value))
+                                     (cl:not (cl:find #\Return value)))
+                    (cl:error "~S must be a nonempty single-line string" key)))
+                 (:app-font-size
+                  (cl:unless (cl:typep value '(cl:integer 1 65535))
+                    (cl:error "~S must be an integer from 1 to 65535" key)))))
+  options)
+
+(cl:defun %make-config (options)
+  (%validate-options options)
+  (cl:let ((init (cl:getf options ':repl-init)))
+    (cfg:MineConfig (cl:getf options ':structural-editing cl:t)
+                    (cl:getf options ':auto-hide-tree-pane cl:t)
+                    (cl:string-downcase (cl:getf options ':repl-language "coalton"))
+                    (cl:string-upcase (cl:getf options ':default-package "COALTON-USER"))
+                    (cl:if init (Some (cl:write-to-string init)) None)
+                    (cl:getf options ':repl-heap-size-megabytes 4096)
+                    (uiop:ensure-list (cl:getf options ':project-roots))
+                    (cl:getf options ':check-for-updates cl:nil)
+                    (cl:getf options ':app-font-family "Iosevka Fixed Slab Extended")
+                    (cl:getf options ':app-font-size 14))))
+
+(cl:defun %read-options (file)
+  (cl:with-open-file (in file :if-does-not-exist cl:nil :external-format ':utf-8)
+    (cl:when in
+      (cl:let ((options (cl:read in)))
+        (cl:unless (cl:eq in (cl:read in cl:nil in))
+          (cl:error "Expected a single configuration form"))
+        options))))
+
+(cl:defun %format-options (options)
+  (cl:with-output-to-string (out)
+    (cl:write-char #\( out)
+    (cl:loop :for (key value) :on options :by #'cl:cddr
+             ;; SBCL prints base-string namestrings as #A. Keep readable printing
+             ;; for arbitrary Lisp data, including the user's :repl-init.
+             :do (cl:let ((cl:*print-readably* (cl:not (cl:eq key ':project-roots))))
+                   (cl:format out "~%  ~S ~S" key value)))
+    (cl:format out "~%)~%")))
+
+(cl:defun update-config-file (path cl:&optional update)
+  "Read PATH and return the validated configuration. If UPDATE is supplied,
+apply it to the current plist and save the result before returning."
+  (cl:handler-case
+      (cl:with-standard-io-syntax
+        (cl:let* ((cl:*read-eval* cl:nil)
+                  (cl:*print-circle* cl:t)
+                  (cl:*print-case* ':downcase)
+                  (file (cl:merge-pathnames path (cl:user-homedir-pathname)))
+                  (options (%read-options file))
+                  (new (cl:if update (cl:funcall update (%validate-options options)) options))
+                  (config (%make-config new)))
+          (cl:when update
+            (mine/utils/file-system:write-file-atomically
+             file (%format-options new) :external-format ':utf-8))
+          (Ok config)))
+    (cl:error (condition)
+      (Err (cl:format cl:nil "~A: ~A" path condition)))))
 
 (coalton-toplevel
 
   (declare default-config (Void -> cfg:MineConfig))
   (define (default-config)
     "Return the default configuration."
-    (cfg:MineConfig True True "coalton" "COALTON-USER" None 4096 Nil False))
+    (lisp (-> cfg:MineConfig) () (%make-config cl:nil)))
 
   (declare load-config (String -> (Result String cfg:MineConfig)))
   (define (load-config path)
     "Load configuration from PATH. Returns Ok with config or Err with message.
 If the file does not exist, returns defaults. If malformed, returns Err."
     (lisp (-> (Result String cfg:MineConfig)) (path)
-      (cl:let ((resolved (cl:merge-pathnames
-                          (cl:pathname path)
-                          (cl:user-homedir-pathname))))
-        (cl:cond
-          ((cl:not (cl:probe-file resolved))
-           (Ok (cfg:MineConfig cl:t cl:t "coalton" "COALTON-USER" None 4096 Nil cl:nil)))
-          (cl:t
-           (cl:handler-case
-               (cl:with-open-file (in resolved :direction ':input)
-                 (cl:let* ((plist (cl:read in))
-                           (se  (cl:getf plist ':structural-editing cl:t))
-                           (ah  (cl:getf plist ':auto-hide-tree-pane cl:t))
-                           (rl  (cl:getf plist ':repl-language "coalton"))
-                           (rp  (cl:getf plist ':default-package "COALTON-USER"))
-                           (init (cl:getf plist ':repl-init cl:nil))
-                           (heap-raw (cl:getf plist ':repl-heap-size-megabytes 4096))
-                           (asdf-raw (cl:getf plist ':project-roots cl:nil))
-                           (check-updates (cl:getf plist ':check-for-updates cl:nil)))
-                   (cl:unless (cl:listp plist)
-                     (cl:error "Config file must contain a plist"))
-                   (cl:unless (cl:or (cl:eq ah cl:t) (cl:null ah))
-                     (cl:error "Invalid :auto-hide-tree-pane ~S (expected t or nil)" ah))
-                   (cl:unless (cl:or (cl:eq check-updates cl:t)
-                                      (cl:null check-updates))
-                     (cl:error "Invalid :check-for-updates ~S (expected t or nil)" check-updates))
-                   (cl:unless (cl:member (cl:string-downcase rl)
-                                         '("coalton" "lisp")
-                                         :test #'cl:string-equal)
-                     (cl:error "Invalid :repl-language ~S (expected \"coalton\" or \"lisp\")" rl))
-                   (cl:let ((project-roots
-                             (cl:cond
-                               ((cl:null asdf-raw) Nil)
-                               ((cl:stringp asdf-raw) (Cons asdf-raw Nil))
-                               ((cl:listp asdf-raw)
-                                (cl:reduce (cl:lambda (acc item) (Cons item acc))
-                                           (cl:reverse asdf-raw) :initial-value Nil))
-                               (cl:t Nil))))
-                     (Ok (cfg:MineConfig (cl:if se cl:t cl:nil)
-                                         (cl:if ah cl:t cl:nil)
-                                         (cl:string-downcase rl)
-                                         (cl:string-upcase rp)
-                                         (cl:if init
-                                                (Some (cl:write-to-string init))
-                                                None)
-                                         (cl:max 256 (cl:truncate heap-raw))
-                                         project-roots
-                                         (cl:if check-updates cl:t cl:nil))))))
-             (cl:error (c)
-               (Err (cl:format cl:nil "~A: ~A"
-                               (cl:namestring resolved) c))))))))))
+      (update-config-file path)))
+
+  (declare font-config (cfg:MineConfig -> String))
+  (define (font-config config)
+    "Two lines for the desktop client: size in pixels, then the font family."
+    (let size = (.config-app-font-size config))
+    (let family = (.config-app-font-family config))
+    (lisp (-> String) (size family)
+      (cl:format cl:nil "~D~%~A~%" size family))))
