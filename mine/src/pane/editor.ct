@@ -334,22 +334,74 @@ points PTS. If CHAR-COL is at or past end, returns the last segment."
                    :return k
                  :finally (cl:return last-seg)))))
 
+  (define-struct WrappedRows
+    "Character and screen-row offsets of each line, including a final end offset."
+    (text String)
+    (width UFix)
+    (tab-width UFix)
+    (offsets (Vector UFix))
+    (rows (Vector UFix)))
+
+  (declare %last-wrapped-rows (Cell (Optional WrappedRows)))
+  (define %last-wrapped-rows (cell:new None))
+
+  (declare wrapped-line-height (gap:GapBuffer * UFix * WrappedRows * Optional WrappedRows -> UFix))
+  (define (wrapped-line-height gb line layout previous)
+    ;; After an edit, compare the corresponding lines in place, including
+    ;; their terminators. Offsets can change even when the height doesn't.
+    (match previous
+      ((Some old)
+       (let before = (.offsets old))
+       (let after = (.offsets layout))
+       (let a = (.text old))
+       (let b = (.text layout))
+       (when (and (< (+ line 1) (vec:length before))
+                  (lisp (-> Boolean) (a b before after line)
+                    (cl:string= a b :start1 (cl:aref before line) :end1 (cl:aref before (cl:1+ line))
+                                    :start2 (cl:aref after line) :end2 (cl:aref after (cl:1+ line)))))
+         (let rows = (.rows old))
+         (return (- (vec:index-unsafe (+ line 1) rows) (vec:index-unsafe line rows)))))
+      ((None) (values)))
+    (rows-for-line (gap:gap-line-text gb line) (.width layout) (.tab-width layout)))
+
+  (declare wrapped-row-starts (gap:GapBuffer * UFix * UFix -> Vector UFix))
+  (define (wrapped-row-starts gb width tab-width)
+    (let text = (gap:gap-to-string gb))
+    (let previous =
+      (match (cell:read %last-wrapped-rows)
+        ((Some old)
+         (cond
+           ((or (/= width (.width old)) (/= tab-width (.tab-width old))) None)
+           ((coalton/functions:unsafe-pointer-eq? text (.text old)) (return (.rows old)))
+           (True (Some old))))
+        ((None) None)))
+    (let count = (gap:gap-line-count gb))
+    (let offsets = (vec:with-capacity (+ count 1)))
+    (let rows = (vec:with-capacity (+ count 1)))
+    (let layout = (WrappedRows text width tab-width offsets rows))
+    (vec:push! 0 offsets)
+    (vec:push! 0 rows)
+    (rec collect ((line 0))
+      (when (< line count)
+        (vec:push! (gap:gap-line-to-pos gb (+ line 1)) offsets)
+        (let height = (wrapped-line-height gb line layout previous))
+        (vec:push! (+ (vec:last-unsafe rows) height) rows)
+        (collect (+ line 1))))
+    (cell:write! %last-wrapped-rows (Some layout))
+    rows)
+
   (declare rows-between (gap:GapBuffer * UFix * UFix * UFix * UFix -> UFix))
   (define (rows-between gb from-line to-line wrap-w tab-w)
     "Sum of screen rows for buffer lines [FROM-LINE, TO-LINE). WRAP-W=0
 means no wrapping (one row per line)."
     (cond
       ((>= from-line to-line) 0)
-      ((== wrap-w 0) (- to-line from-line))
+      ((or (== wrap-w 0) (>= from-line (gap:gap-line-count gb))) (- to-line from-line))
       (True
-       (lisp (-> UFix) (gb from-line to-line wrap-w tab-w)
-         (cl:let ((total 0))
-           (cl:loop :for l :from from-line :below to-line
-                    :do (cl:incf total
-                                 (mine/pane/editor::rows-for-line
-                                  (mine/buffer/gap:gap-line-text gb l)
-                                  wrap-w tab-w)))
-           total)))))
+       (let rows = (wrapped-row-starts gb wrap-w tab-w))
+       (let end = (min to-line (gap:gap-line-count gb)))
+       (+ (- (vec:index-unsafe end rows) (vec:index-unsafe from-line rows))
+          (- to-line end)))))
 
   (declare wrap-seg-start-vcol
     (gap:GapBuffer * UFix * UFix * UFix * UFix -> UFix))
@@ -386,25 +438,11 @@ cursor at (CUR-LINE, CUR-COL). WRAP-W=0 disables wrapping."
     (let e = (lisp (-> UFix) (pts seg) (cl:aref pts (cl:1+ seg))))
     (Tuple s e))
 
-  (declare %s2ls-loop (gap:GapBuffer * UFix * UFix * UFix * UFix * UFix
-                       -> (Optional (Tuple4 UFix UFix UFix UFix))))
-  (define (%s2ls-loop gb line remaining line-count wrap-w tab-w)
-    (cond
-      ((>= line line-count) None)
-      (True
-       (let text = (gap:gap-line-text gb line))
-       (let pts = (wrap-points text wrap-w tab-w))
-       (let n = (vec:length pts))
-       (let segs = (if (> n 1) (- n 1) 1))
-       (cond
-         ((< remaining segs)
-          (match (%segment-bounds pts remaining)
-            ((Tuple s e)
-             (let start-vcol = (gap:visual-col text s tab-w))
-             (Some (Tuple4 line s e start-vcol)))))
-         (True
-          (%s2ls-loop gb (+ line 1) (- remaining segs)
-                      line-count wrap-w tab-w))))))
+  (declare wrapped-line-and-segment (Vector UFix * UFix -> Tuple UFix UFix))
+  (define (wrapped-line-and-segment rows row)
+    ;; The first start strictly after ROW belongs to the following line.
+    (let line = (- (find:lower-bound rows (+ row 1)) 1))
+    (Tuple line (- row (vec:index-unsafe line rows))))
 
   (declare screen-row-to-line-seg
     (gap:GapBuffer * UFix * UFix * UFix * UFix
@@ -424,8 +462,17 @@ disables wrapping (segment is the whole line)."
           (let text = (gap:gap-line-text gb ln))
           (let tl = (lisp (-> UFix) (text) (cl:length text)))
           (Some (Tuple4 ln 0 tl 0)))))
+      ((>= sr line-count) None)
       (True
-       (%s2ls-loop gb sr target-row line-count wrap-w tab-w))))
+       (let rows = (wrapped-row-starts gb wrap-w tab-w))
+       (let origin = (vec:index-unsafe sr rows))
+       (when (>= target-row (- (vec:last-unsafe rows) origin)) (return None))
+       (match (wrapped-line-and-segment rows (+ origin target-row))
+         ((Tuple line segment)
+          (let text = (gap:gap-line-text gb line))
+          (match (%segment-bounds (wrap-points text wrap-w tab-w) segment)
+            ((Tuple start end)
+             (Some (Tuple4 line start end (gap:visual-col text start tab-w))))))))))
 
   ;;; Wrap-aware vertical movement
 
@@ -455,25 +502,26 @@ disables wrapping (segment is the whole line)."
     "Return the viewport origin in visual rows, including partial logical lines."
     (let line = (min (editor-pane-scroll-row ep) (- (gap:gap-line-count gb) 1)))
     (let width = (pane-wrap-width ep gb rect))
+    (when (== width 0) (return line))
     (let tab-width = (lisp (-> UFix) () mine/buffer/gap::*tab-width*))
-    (let segment = (if (== width 0) 0
-                       (min (cell:read (.scroll-segment ep))
-                            (- (rows-for-line (gap:gap-line-text gb line) width tab-width) 1))))
-    (+ (rows-between gb 0 line width tab-width) segment))
+    (let rows = (wrapped-row-starts gb width tab-width))
+    (min (+ (vec:index-unsafe line rows) (cell:read (.scroll-segment ep)))
+         (- (vec:index-unsafe (+ line 1) rows) 1)))
 
   (declare set-scroll-screen-row! (EditorPane * gap:GapBuffer * wt:Rect * UFix -> Void))
   (define (set-scroll-screen-row! ep gb rect row)
     (let width = (pane-wrap-width ep gb rect))
-    (let tab-width = (lisp (-> UFix) () mine/buffer/gap::*tab-width*))
-    (let target = (min row (- (editor-pane-total-screen-rows ep gb rect) 1)))
-    (match (screen-row-to-line-seg gb 0 target width tab-width)
-      ((Some (Tuple4 line start _end _column))
-       (cell:write! (.scroll-row ep) line)
-       (cell:write! (.scroll-segment ep)
-                    (if (== width 0) 0
-                        (segment-for-col (wrap-points (gap:gap-line-text gb line) width tab-width) start)))
-       (values))
-      ((None) (values))))
+    (cond
+      ((== width 0) (editor-pane-set-scroll-row! ep (min row (- (gap:gap-line-count gb) 1))))
+      (True
+       (let tab-width = (lisp (-> UFix) () mine/buffer/gap::*tab-width*))
+       (let rows = (wrapped-row-starts gb width tab-width))
+       (let target = (min row (- (vec:last-unsafe rows) 1)))
+       (match (wrapped-line-and-segment rows target)
+         ((Tuple line segment)
+          (cell:write! (.scroll-row ep) line)
+          (cell:write! (.scroll-segment ep) segment)
+          (values))))))
 
   (declare editor-pane-screen-to-buffer-position (EditorPane * gap:GapBuffer * wt:Rect * UFix * UFix -> UFix))
   (define (editor-pane-screen-to-buffer-position ep gb rect x y)
