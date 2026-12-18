@@ -84,6 +84,20 @@
       (%check (string= "F\\o" (gap:gap-to-string (buf:buffer-gap (%test-current-buffer state))))
               "Completion was not a single reversible edit"))))
 
+(defun check-f2-opens-menu-after-completion ()
+  (with-test-directory (directory)
+    (let* ((state (%test-state))
+           (handler (app::make-handler state (%test-terminal 80 24)))
+           (path (namestring (merge-pathnames "new.txt" directory))))
+      (app::open-loose-file! state path)
+      (funcall handler (mine/event/types:EvKey (input:KeyChar #\a) input:ModNone))
+      (mine/app/completion:completion-open! (mine/app/state:get-completion state) "a" nil 0 0)
+      (funcall handler (mine/event/types:EvKey (input:KeyF 2) input:ModNone))
+      (%check (and (eq mine/widget/focus:FocusMenu
+                       (mine/widget/focus:focus-current (mine/app/state:get-focus-mgr state)))
+                   (not (probe-file path)))
+              "F2 after completion should open the File menu, not save the file"))))
+
 (defun check-debugger-input-transition-and-invalid-restart ()
   (let ((state (%test-state)))
     (coalton/cell:write! (mine/app/state:get-active-request-cell state)
@@ -353,6 +367,32 @@
                        (string= "abc" (gap:gap-to-string (buf:buffer-gap buffer))))
                   "A successful cut should remove the copied selection in one undo step"))))))
 
+(defun check-session-end-protects-background-edits ()
+  (with-test-directory (directory)
+    (let* ((state (%test-state))
+           (input (mine/term/terminal::%terminal-input-runtime-new))
+           (term (%test-terminal 80 24 input))
+           (handler (app::make-handler state term))
+           (app::*restart-into-setup* nil)
+           (*standard-output* (make-broadcast-stream)))
+      (app::open-loose-file! state (namestring (merge-pathnames "a.txt" directory)))
+      (funcall handler (mine/event/types:EvKey (input:KeyChar #\a) input:ModNone))
+      (app::open-loose-file! state (namestring (merge-pathnames "b.txt" directory)))
+      (funcall handler (mine/event/types:EvKey (input:KeyCtrl #\w) input:ModCtrl))
+      (%check (null (%test-current-buffer state)) "Closing B should leave no current buffer")
+      ;; Cancel Setup, cancel Quit, then explicitly accept Setup.
+      (dolist (key '(#\n #\n #\y))
+        (sb-concurrency:send-message (mine/term/terminal::%terminal-input-runtime-mailbox input)
+                                     (input:IEvKey (input:KeyChar key) input:ModNone)))
+      (app::dispatch-menu-action! state term mine/pane/menubar:ActionSetupWizard)
+      (%check (not app::*restart-into-setup*) "Setup discarded background edits")
+      (funcall handler mine/event/types:EvQuit)
+      (funcall handler (mine/event/types:EvKey (input:KeyChar #\1) input:ModCtrl))
+      (%check (and (%test-current-buffer state) (buf:buffer-dirty? (%test-current-buffer state)))
+              "Cancelling Quit did not leave the edited document accessible")
+      (app::dispatch-menu-action! state term mine/pane/menubar:ActionSetupWizard)
+      (%check app::*restart-into-setup* "Setup did not restart after confirmation"))))
+
 (defun check-beam-project-offers-to-save-project-files ()
   (with-test-directory (directory)
     (let* ((project (merge-pathnames "Project/" directory))
@@ -364,12 +404,7 @@
            (state (%test-state))
            (cs (mine/app/state:get-cursor-state state))
            (input (mine/term/terminal::%terminal-input-runtime-new))
-           (terminal (mine/term/terminal:Terminal (mine/term/screen:screen-new 100 30)
-                                                  (coalton/cell:new coalton:False)
-                                                  input
-                                                  (coalton/cell:new (coalton/vector:new))
-                                                  (coalton/cell:new 100)
-                                                  (coalton/cell:new 30)))
+           (terminal (%test-terminal 100 30 input))
            (beams 0))
       (ensure-directories-exist project)
       (%write-utf8-file asd "(asdf:defsystem \"beam-save-demo\" :components ((:file \"main\")))")
@@ -630,6 +665,7 @@
                   check-mailbox-callbacks-run-in-arrival-order
                   check-completion-rejects-changed-origin
                   check-completion-replaces-reader-spelling
+                  check-f2-opens-menu-after-completion
                   check-debugger-input-transition-and-invalid-restart
                   check-hint-results-stay-with-their-own-request
                   check-editor-undo-redo-after-save-is-dirty
@@ -639,6 +675,7 @@
                   check-modal-dialog-consumes-the-next-key
                   check-save-commands-refresh-project
                   check-clipboard-failures-preserve-selection
+                  check-session-end-protects-background-edits
                   check-beam-project-offers-to-save-project-files
                   check-preview-keeps-permanently-open-buffer
                   check-streamed-output-keeps-line-boundaries

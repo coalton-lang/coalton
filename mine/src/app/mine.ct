@@ -2291,24 +2291,27 @@ Uses the preceding (in-package ...) form to determine the compilation package."
 
 ;;; Quit confirmation
 
-  (declare has-dirty-buffers? (mgr:BufferManager -> Boolean))
-  (define (has-dirty-buffers? bm)
-    "Return True if any open buffer is dirty."
-    (mgr:bufmgr-any-dirty? bm))
-
-  (declare try-quit! (MineState * term:Terminal -> Void))
-  (define (try-quit! st term)
-    "Quit, or prompt for confirmation if there are unsaved buffers."
-    (cond
-      ((has-dirty-buffers? (.ms-bufmgr st))
-       (render-app st term)
-       (when (dialogs:confirm-dialog term "You have unsaved changes." "Quit" "Cancel" Nil
-                                     (fn (t) (render-app st t)))
-         (cell:write! (.ms-quit st) True)
-         (values)))
-      (True
-       (cell:write! (.ms-quit st) True)
-       (values))))
+  (declare try-quit! (MineState * term:Terminal &key (:setup Boolean) -> Void))
+  (define (try-quit! st term &key (setup False))
+    "Confirm unsaved work before ending the session, including a restart into Setup."
+    (let bm = (.ms-bufmgr st))
+    (when (or (mgr:bufmgr-any-dirty? bm)
+              (and setup (or (some? (mgr:bufmgr-current bm)) (%repl-visible? st))))
+      (render-app st term)
+      (let redraw = (fn (t) (render-app st t)))
+      (let confirmed =
+        (if setup
+            (dialogs:confirm-dialog term "Start the Setup Wizard?" "Yes, proceed" "No, cancel"
+                                    ["This will restart mine and you will lose"
+                                     "any work in progress."] redraw)
+            (dialogs:confirm-dialog term "You have unsaved changes." "Quit" "Cancel" Nil redraw)))
+      (unless confirmed
+        (return (values))))
+    (lisp (-> Void) (setup)
+      (cl:setf *restart-into-setup* setup)
+      (cl:values))
+    (cell:write! (.ms-quit st) True)
+    (values))
 
 ;;; Clipboard
 
@@ -2800,37 +2803,24 @@ or when the package it names does not exist yet."
 
       ;; Printable characters
       ((input:KeyChar ch)
-       ;; Ctrl+Space -> toggle selection
-       (when (and (== ch #\Space) (== mod input:ModCtrl))
-         (match (cursor:cursor-selection-anchor (.ms-cursor st))
-           ((Some _) (cursor:cursor-clear-selection! (.ms-cursor st)))
-           ((None) (cursor:cursor-start-selection! (.ms-cursor st)))))
-       ;; Alt+key -> dispatch to alt handler
-       (when (== mod input:ModAlt)
-         (handle-alt-key! st ch))
-       ;; Normal character input (skip if Ctrl+Space or Alt)
-       (unless (or (== mod input:ModAlt)
-                   (and (== ch #\Space) (== mod input:ModCtrl)))
-         (match (mgr:bufmgr-current (.ms-bufmgr st))
-           ((Some buf)
-            (cond
-              ((%structural-edit? st buf)
-               (cond
-                 ((== ch #\()
-                  (paredit:paredit-open-paren! buf (.ms-cursor st)))
-                 ((== ch #\))
-                  (paredit:paredit-close-paren! buf (.ms-cursor st)))
-                 ((== ch #\[)
-                  (paredit:paredit-open-bracket! buf (.ms-cursor st)))
-                 ((== ch #\])
-                  (paredit:paredit-close-bracket! buf (.ms-cursor st)))
-                 ((== ch #\")
-                  (paredit:paredit-doublequote! buf (.ms-cursor st)))
-                 (True
-                  (ops:insert-char! buf (buf:buffer-undo buf) (.ms-cursor st) ch))))
-              (True
-               (ops:insert-char! buf (buf:buffer-undo buf) (.ms-cursor st) ch))))
-           ((None) (values)))))
+       (let cs = (.ms-cursor st))
+       (cond
+         ((and (== ch #\Space) (== mod input:ModCtrl))
+          (match (cursor:cursor-selection-anchor cs)
+            ((Some _) (cursor:cursor-clear-selection! cs))
+            ((None) (cursor:cursor-start-selection! cs))))
+         ((== mod input:ModAlt) (handle-alt-key! st ch))
+         (True
+          (match (mgr:bufmgr-current (.ms-bufmgr st))
+            ((Some buf)
+             (match (Tuple (%structural-edit? st buf) ch)
+               ((Tuple (True) #\() (paredit:paredit-open-paren! buf cs))
+               ((Tuple (True) #\)) (paredit:paredit-close-paren! buf cs))
+               ((Tuple (True) #\[) (paredit:paredit-open-bracket! buf cs))
+               ((Tuple (True) #\]) (paredit:paredit-close-bracket! buf cs))
+               ((Tuple (True) #\") (paredit:paredit-doublequote! buf cs))
+               (_ (ops:insert-char! buf (buf:buffer-undo buf) cs ch))))
+            ((None) (values))))))
 
       ;; Ctrl+c -> copy selection to clipboard
       ((input:KeyCtrl #\c)
@@ -3041,12 +3031,21 @@ or when the package it names does not exist yet."
     "Handle a key event when the REPL pane is focused."
     (let rp = (.ms-repl st))
     (cond
+      ;; Shift or Alt forces a newline even in the debugger and during input requests.
+      ((match key
+         ((input:KeyEnter)
+          (or (== mod input:ModShift) (== mod input:ModAlt) (== mod input:ModAltShift)))
+         (_ False))
+       (repl:repl-pane-insert-newline! rp))
       ;; IO request active: Escape to cancel, delegate typing to input widget
       ((cell:read (.ms-io-request-active st))
        (match key
-         ((input:KeyEnter) (values)) ;; handled in make-handler
+         ((input:KeyEnter)
+          (let text = (repl:repl-pane-get-input rp))
+          (repl:repl-pane-append-system! rp (<> ";; Input received: " text))
+          (io-send-response! st text))
          ((input:KeyEscape) (io-abort! st))
-         (_ (repl:repl-pane-handle-key! (.ms-repl st) key mod)
+         (_ (repl:repl-pane-handle-key! rp key mod)
             (values))))
       ;; Debugger active: route keys to debugger handler
       ((cell:read (.ms-debugger-active st))
@@ -3054,8 +3053,10 @@ or when the package it names does not exist yet."
       ;; Normal REPL mode
       (True
        (match key
-         ;; Enter handled in make-handler
-         ((input:KeyEnter) (values))
+         ((input:KeyEnter)
+          (if (repl:repl-pane-input-complete? rp)
+              (repl-eval! st)
+              (repl:repl-pane-insert-newline! rp)))
          ;; Ctrl+c -> copy the REPL input or output selection
          ((input:KeyCtrl #\c)
           (match (repl:repl-pane-input-selected-text rp)
@@ -3225,19 +3226,10 @@ or when the package it names does not exist yet."
   (declare %ctrl-digit? (input:Key * input:Modifier -> (Optional UFix)))
   (define (%ctrl-digit? key mod)
     "Check if key+mod is Ctrl+1 through Ctrl+9 (CSI u). Returns 0-based index."
-    (if (== mod input:ModCtrl)
-        (match key
-          ((input:KeyChar #\1) (Some 0))
-          ((input:KeyChar #\2) (Some 1))
-          ((input:KeyChar #\3) (Some 2))
-          ((input:KeyChar #\4) (Some 3))
-          ((input:KeyChar #\5) (Some 4))
-          ((input:KeyChar #\6) (Some 5))
-          ((input:KeyChar #\7) (Some 6))
-          ((input:KeyChar #\8) (Some 7))
-          ((input:KeyChar #\9) (Some 8))
-          (_ None))
-        None))
+    (match (Tuple key mod)
+      ((Tuple (input:KeyChar ch) (input:ModCtrl))
+       (str:substring-index (into ch) "123456789"))
+      (_ None)))
 
   (declare %jump-to-buffer-by-index! (MineState * UFix -> Void))
   (define (%jump-to-buffer-by-index! st idx)
@@ -3348,62 +3340,28 @@ or when the package it names does not exist yet."
        (%jump-to-buffer-by-index! st idx))
       ((None)
        (match key
-         ;; F1 -> help screen (handled in make-handler, not here)
-         ((input:KeyF 1) (values))
-
-         ;; Ctrl+q -> handled in make-handler (needs term for rendering)
-         ((input:KeyCtrl #\q) (values))
-
-         ((input:KeyF 2) (save-current-file! st term))
          ((input:KeyCtrl #\s)
           (when (== (focus:focus-current (.ms-focus st)) focus:FocusEditor)
             (save-current-file! st term)))
-
-         ;; Ctrl+r -> toggle REPL
+         ((input:KeyF n)
+          (when (and (>= n 1) (<= n 6))
+            (menubar:menubar-open! (.ms-menu st) (- n 1))
+            (focus:focus-switch! (.ms-focus st) focus:FocusMenu)))
+         ((input:KeyCtrl #\q) (try-quit! st term))
+         ((input:KeyCtrl #\w) (close-current-file! st term))
+         ((input:KeyCtrl #\h) (dispatch-menu-action! st term menubar:ActionHelp))
+         ((input:KeyCtrl #\g) (screen:screen-invalidate-all! (.terminal-screen term)))
          ((input:KeyCtrl #\r) (toggle-repl! st))
-
-         ;; Ctrl+e -> focus editor / toggle fullscreen editor
          ((input:KeyCtrl #\e) (focus-editor! st))
-
-         ;; Ctrl+p -> toggle structural editing
          ((input:KeyCtrl #\p) (toggle-structural! st))
-
-         ;; Ctrl+t -> toggle open files pane
          ((input:KeyCtrl #\t) (toggle-open-files! st))
-
-         ;; Ctrl+o -> open file
          ((input:KeyCtrl #\o) (prompt-open-file! st))
-
-         ;; Ctrl+\ -> insert Unicode symbol by LaTeX-style name
          ((input:KeyCtrl #\\) (start-symbol-input! st))
-
-         ;; Route to focused pane
          (_
           (match (focus:focus-current (.ms-focus st))
-            ((focus:FocusEditor) (handle-editor-key st key mod))
             ((focus:FocusRepl)   (handle-repl-key st key mod))
             ((focus:FocusTree)   (handle-tree-key st term key mod))
             (_                   (handle-editor-key st key mod))))))))
-
-;;; Undo helpers
-
-  (declare apply-undo-ops (gap:GapBuffer * (List undo:EditOp) -> Void))
-  (define (apply-undo-ops gb ops)
-    "Apply a list of reversed edit operations to a gap buffer."
-    (match ops
-      ((Nil) (values))
-      ((Cons op rest)
-       (match op
-         ((undo:OpInsert pos text)
-          ;; Undo an insert = delete
-          (gap:gap-delete-range! gb pos (+ pos (the UFix (into (str:length text)))))
-          (values))
-         ((undo:OpDelete pos text)
-          ;; Undo a delete = insert
-          (gap:gap-insert-string! gb pos text)))
-       (apply-undo-ops gb rest))))
-
-;;; Top-level event dispatch
 
 ;;; Mouse click -> focus pane
 
@@ -3867,12 +3825,8 @@ Return False on cancellation or after reporting a failed save."
   (declare %has-insert-target? (MineState -> Boolean))
   (define (%has-insert-target? st)
     "True if there is somewhere %insert-text-at-focus! would actually write."
-    (match (focus:focus-current (.ms-focus st))
-      ((focus:FocusRepl) True)
-      (_
-       (match (mgr:bufmgr-current (.ms-bufmgr st))
-         ((Some _) True)
-         ((None) False)))))
+    (or (== (focus:focus-current (.ms-focus st)) focus:FocusRepl)
+        (some? (mgr:bufmgr-current (.ms-bufmgr st)))))
 
   (declare start-symbol-input! (MineState -> Void))
   (define (start-symbol-input! st)
@@ -3911,17 +3865,17 @@ Enter or Space inserts the matching Unicode character at the cursor."
   (declare close-current-file! (MineState * term:Terminal -> Void))
   (define (close-current-file! st term)
     (match (mgr:bufmgr-current (.ms-bufmgr st))
-      ((None)
-       (user-error! st "No file open"))
-      ((Some buf)
-       (cond
-         ((buf:buffer-dirty? buf)
-          (render-app st term)
-          (when (dialogs:confirm-dialog term "File has unsaved changes." "Discard" "Cancel" Nil
-                                        (fn (t) (render-app st t)))
-            (%do-close-buffer! st buf)))
-         (True
-          (%do-close-buffer! st buf))))))
+      ((None) (user-error! st "No file open"))
+      ((Some buf) (%try-close-buffer! st term buf))))
+
+  (declare %try-close-buffer! (MineState * term:Terminal * buf:Buffer -> Void))
+  (define (%try-close-buffer! st term buf)
+    (when (buf:buffer-dirty? buf)
+      (render-app st term)
+      (unless (dialogs:confirm-dialog term "File has unsaved changes." "Discard" "Cancel" Nil
+                                      (fn (t) (render-app st t)))
+        (return (values))))
+    (%do-close-buffer! st buf))
 
 ;;; Open files section helpers
 
@@ -3953,15 +3907,7 @@ Enter or Space inserts the matching Unicode character at the cursor."
       ((None) (values))
       ((Some fpath)
        (match (mgr:bufmgr-find-by-path (.ms-bufmgr st) fpath)
-         ((Some buf)
-          (cond
-            ((buf:buffer-dirty? buf)
-             (render-app st term)
-             (when (dialogs:confirm-dialog term "File has unsaved changes." "Discard" "Cancel" Nil
-                                           (fn (t) (render-app st t)))
-               (%do-close-buffer! st buf)))
-            (True
-             (%do-close-buffer! st buf))))
+         ((Some buf) (%try-close-buffer! st term buf))
          ((None)
           ;; No buffer — just remove from list
           (tree:tree-pane-remove-open-file! (.ms-tree st) fpath))))))
@@ -4181,12 +4127,8 @@ Enter or Space inserts the matching Unicode character at the cursor."
 
   (declare %update-menu-enabled! (MineState -> Void))
   (define (%update-menu-enabled! st)
-    (let has-project = (match (cell:read (.ms-project-asd-path st))
-                         ((Some _) True)
-                         ((None) False)))
-    (let has-buffer = (match (mgr:bufmgr-current (.ms-bufmgr st))
-                        ((Some _) True)
-                        ((None) False)))
+    (let has-project = (some? (cell:read (.ms-project-asd-path st))))
+    (let has-buffer = (some? (mgr:bufmgr-current (.ms-bufmgr st))))
     (let has-insert-target = (%has-insert-target? st))
     (menubar:menubar-set-action-enabled! (.ms-menu st)
       (fn (action)
@@ -4222,11 +4164,10 @@ Enter or Space inserts the matching Unicode character at the cursor."
       ((None) True)
       ((Some sys-name)
        (render-app st term)
-       (let help-lines =
-         (if (has-dirty-buffers? (.ms-bufmgr st))
-             (make-list (<> "Current Project: " sys-name)
-                        "Unsaved buffers will remain open.")
-             (make-list (<> "Current Project: " sys-name))))
+       (let project = (<> "Current Project: " sys-name))
+       (let help-lines = (if (mgr:bufmgr-any-dirty? (.ms-bufmgr st))
+                             [project "Unsaved buffers will remain open."]
+                             [project]))
        (dialogs:confirm-dialog term
                                "Create new project and switch?"
                                "Create"
@@ -4327,25 +4268,7 @@ Enter or Space inserts the matching Unicode character at the cursor."
          (clean-cache!)
          (status:statusbar-set-message! (.ms-status st) "FASL cache emptied")))
       ((menubar:ActionSetupWizard)
-       ;; Warn if any work is in progress; otherwise proceed directly.
-       (let has-work = (or (match (mgr:bufmgr-current (.ms-bufmgr st))
-                             ((Some _) True)
-                             ((None) False))
-                           (%repl-visible? st)))
-       (when (or (not has-work)
-                 (progn
-                   (render-app st term)
-                   (dialogs:confirm-dialog term
-                                           "Start the Setup Wizard?"
-                                           "Yes, proceed" "No, cancel"
-                                           (make-list "This will restart mine and you will lose"
-                                                      "any work in progress.")
-                                           (fn (t) (render-app st t)))))
-         (lisp (-> Void) ()
-           (cl:setf *restart-into-setup* cl:t)
-           (cl:values))
-         (cell:write! (.ms-quit st) True)
-         (values)))
+       (try-quit! st term :setup True))
       ((menubar:ActionKeyboardDebugger)
        (kbdbg:show-keyboard-debugger! term)
        (render-app st term))
@@ -4378,11 +4301,16 @@ Enter or Space inserts the matching Unicode character at the cursor."
 
   (declare make-handler (MineState * term:Terminal -> (ev:Event -> Void)))
   (define (make-handler st term)
-    "Create the event handler function for the main loop.
-Render-app is NOT called here; the main loop handles rendering."
+    "Create the event handler function for the main loop."
     (fn (event)
-      ;; Always handle resize regardless of UI state
+      ;; The terminal may deliver more input in the same batch as Quit.
+      (when (cell:read (.ms-quit st))
+        (return (values)))
       (match event
+        ((ev:EvQuit)
+         (try-quit! st term)
+         (return (values)))
+        ;; Always handle resize regardless of UI state.
         ((ev:EvResize _cols _rows)
          (term:terminal-update-size! term)
          (screen:screen-resize (.terminal-screen term)
@@ -4482,60 +4410,7 @@ Render-app is NOT called here; the main loop handles rendering."
                (unless (cell:read (.ms-debugger-active st))
                  (repl:repl-pane-paste-to-input! (.ms-repl st) text)))
               (_ (values))))
-           ((ev:EvKey key mod)
-            (match key
-              ;; F1-F6 open menus
-              ((input:KeyF n)
-               (cond
-                 ((and (>= n 1) (<= n 6))
-                  (menubar:menubar-open! (.ms-menu st) (- n 1))
-                  (focus:focus-switch! (.ms-focus st) focus:FocusMenu))
-                 (True (match key
-                         ((input:KeyCtrl #\r) (toggle-repl! st))
-                         ((input:KeyCtrl #\e) (focus-editor! st))
-                         (_ (handle-key st term key mod))))))
-              ((input:KeyCtrl #\q)
-               (try-quit! st term))
-              ;; Ctrl+w: close current file
-              ((input:KeyCtrl #\w)
-               (close-current-file! st term))
-              ;; Ctrl+h: help screen
-              ((input:KeyCtrl #\h)
-               (when (help:show-help! term)
-                 (try-quit! st term)))
-              ;; Ctrl+g: refresh terminal (force full redraw)
-              ((input:KeyCtrl #\g)
-               (screen:screen-invalidate-all! (.terminal-screen term)))
-              ;; Enter in REPL -> eval if complete, else insert newline
-              ((input:KeyEnter)
-               (match (Tuple (focus:focus-current (.ms-focus st)) mod)
-                 ;; Shift+Enter or Alt+Enter in REPL -> always insert newline
-                 ((Tuple (focus:FocusRepl) (input:ModShift))
-                  (repl:repl-pane-insert-newline! (.ms-repl st)))
-                 ((Tuple (focus:FocusRepl) (input:ModAlt))
-                  (repl:repl-pane-insert-newline! (.ms-repl st)))
-                 ((Tuple (focus:FocusRepl) (input:ModAltShift))
-                  (repl:repl-pane-insert-newline! (.ms-repl st)))
-                 ;; Unmodified Enter in REPL
-                 ((Tuple (focus:FocusRepl) _)
-                  (cond
-                    ;; IO request active -> send input as response
-                    ((cell:read (.ms-io-request-active st))
-                     (let text = (repl:repl-pane-get-input (.ms-repl st)))
-                     (repl:repl-pane-append-system! (.ms-repl st)
-                                                    (<> ";; Input received: " text))
-                     (io-send-response! st text))
-                    ((cell:read (.ms-debugger-active st))
-                     (handle-debugger-key! st key mod))
-                    ;; Input complete -> eval; incomplete -> insert newline
-                    ((repl:repl-pane-input-complete? (.ms-repl st))
-                     (repl-eval! st))
-                    (True
-                     (repl:repl-pane-insert-newline! (.ms-repl st)))))
-                 (_
-                  (handle-key st term key mod))))
-              (_
-               (handle-key st term key mod))))
+           ((ev:EvKey key mod) (handle-key st term key mod))
            ((ev:EvMouse maction button col row)
             (match maction
               ((input:MousePress)
@@ -4583,7 +4458,6 @@ Render-app is NOT called here; the main loop handles rendering."
                       ((Some rect) (drag-to-cursor! st col row rect))
                       ((None) (values)))))))
               (_ (values))))
-           ((ev:EvQuit) (cell:write! (.ms-quit st) True) (values))
            (_ (values)))))))
 
 ;;; .asd file helpers

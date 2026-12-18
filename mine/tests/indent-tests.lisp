@@ -500,23 +500,13 @@ should-stay-flush-left)"))
     (%check (= 6 (cursor:cursor-position cs))
             "Expected cursor after clamped paste to be 6, got ~D"
             (cursor:cursor-position cs))
-    (let ((entry (app::%coalton-optional-value-or-nil
-                  (undo:undo-undo! (buf:buffer-undo buffer)))))
-      (%check entry "Expected paste to record an undo entry")
-      (app::apply-undo-ops
-       gb
-       (funcall (find-symbol "UNDOENTRY/UNDOENTRY-_0" "MINE/EDIT/UNDO")
-                entry))
-      (cursor:cursor-move-to-position!
-       cs
-       (funcall (find-symbol "UNDOENTRY/UNDOENTRY-_1" "MINE/EDIT/UNDO")
-                entry))
-      (%check (string= "abc" (gap:gap-to-string gb))
-              "Expected undo after clamped paste to restore text, got ~S"
-              (gap:gap-to-string gb))
-      (%check (= 3 (cursor:cursor-position cs))
-              "Expected undo after clamped paste to restore cursor to EOF, got ~D"
-              (cursor:cursor-position cs)))))
+    (%check (ops:undo! buffer cs) "Expected paste to record an undo entry")
+    (%check (string= "abc" (gap:gap-to-string gb))
+            "Expected undo after clamped paste to restore text, got ~S"
+            (gap:gap-to-string gb))
+    (%check (= 3 (cursor:cursor-position cs))
+            "Expected undo after clamped paste to restore cursor to EOF, got ~D"
+            (cursor:cursor-position cs))))
 
 (defun check-indent-line-after-cursor-preserves-cursor ()
   (let* ((buffer (%indent-buffer-with-text (format nil "x~%y")))
