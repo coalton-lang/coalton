@@ -197,6 +197,27 @@
         (check-conflict)
         (%check (not (probe-file path)) "A deleted file was silently recreated")))))
 
+(defun check-gap-text-snapshot ()
+  (let* ((source (copy-seq "abc"))
+         (gb (gap:gap-from-string source))
+         (original (gap:gap-to-string gb)))
+    (setf (char source 1) #\x)
+    (cursor:cursor-move-right! gb (cursor:cursor-new))
+    (gap:gap-insert-string! gb 1 "")
+    (gap:gap-delete-range! gb 1 1)
+    (%check (and (eq original (gap:gap-to-string gb)) (string= original "abc"))
+            "Cursor motion and empty edits should retain an independent snapshot")
+    (gap:gap-insert-char! gb 1 #\!)
+    (%check (string= "a!bc" (gap:gap-to-string gb)) "A character insertion left stale text")
+    (gap:gap-insert-string! gb 2 "de")
+    (%check (string= "a!debc" (gap:gap-to-string gb)) "A string insertion left stale text")
+    (gap:gap-delete-range! gb 2 5)
+    (%check (string= "a!c" (gap:gap-to-string gb)) "A deletion left stale text")
+    (gap:gap-reset! gb source)
+    (setf (char source 1) #\y)
+    (%check (and (string= "axc" (gap:gap-to-string gb)) (string= "abc" original))
+            "A same-length reset must neither borrow its input nor alter old snapshots")))
+
 (defun check-editor-undo-tracks-saved-revision ()
   (let* ((buffer (buf:buffer-new (buf:BufferId 0) "checkpoint"))
          (cs (cursor:cursor-new))
@@ -396,6 +417,7 @@
                   check-editor-refresh-normalizes-cursor-units
                   check-editor-bulk-close-keeps-dirty-and-sibling-documents
                   check-editor-project-close-retains-unsaved-files
+                  check-gap-text-snapshot
                   check-editor-undo-tracks-saved-revision
                   check-editor-nested-replacements-form-one-undo-step
                   check-editor-replacement-preserves-crlf-units
