@@ -466,7 +466,8 @@
                              (mine-tests/editor-layout::screen-cell-background scr 9 y)))
                 "The input highlight extended past the selection")
         (%call-with-replaced-runtime-function
-         'mine/app/clipboard::%clipboard-copy (lambda (text) (setf copied text) t)
+         'mine/app/clipboard:clipboard-copy!
+         (lambda (text) (setf copied text) (coalton-prelude:Ok coalton:Unit))
          (lambda () (send (mine/event/types:EvKey (input:KeyCtrl #\c) input:ModNone))))
         (%check (equal "(+ 1 2)" copied) "Ctrl+c copied ~S instead of the input selection" copied)
         (send (mine/event/types:EvMouse input:MousePress input:MouseLeft 4 y))

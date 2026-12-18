@@ -443,17 +443,11 @@ should-stay-flush-left)"))
             range)))
 
 (defun check-clipboard-stream-read-preserves-crlf ()
-  (let ((text (concatenate 'string
-                           "alpha"
-                           (string #\Return)
-                           (string #\Newline)
-                           "beta"
-                           (string #\Return)
-                           (string #\Newline))))
-    (with-input-from-string (stream text)
-      (%check (string= text
-                       (mine/app/clipboard::%read-stream-to-string stream))
-              "Expected clipboard stream read to preserve CRLF exactly"))))
+  (let ((mine/app/find-clipboard:*clipboard-paste*
+          (%test-clipboard-command '(format t "alpha~C~%beta~C~%" #\Return #\Return))))
+    (%check (string= (format nil "alpha~C~%beta~C~%" #\Return #\Return)
+                     (coalton/result:ok-or-def "" (mine/app/clipboard:clipboard-paste)))
+            "Expected clipboard read to preserve CRLF exactly")))
 
 (defun %apply-line-indent (text cursor-pos line target-indent)
   (let* ((buffer (%indent-buffer-with-text text))

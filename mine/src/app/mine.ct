@@ -2312,34 +2312,23 @@ Uses the preceding (in-package ...) form to determine the compilation package."
 
 ;;; Clipboard
 
-  (declare copy-selection! (MineState -> Void))
-  (define (copy-selection! st)
-    "Copy the current selection to the system clipboard."
-    (match (mgr:bufmgr-current (.ms-bufmgr st))
-      ((Some buf)
-       (let gb = (buf:buffer-gap buf))
-       (match (%active-selection-range gb (.ms-cursor st))
-         ((Some (Tuple sel-start sel-end))
-          (let text = (gap:gap-substring gb sel-start sel-end))
-          (clipboard:clipboard-copy! text)
-          (status:statusbar-set-message! (.ms-status st) "Copied"))
-         ((None) (values))))
-      ((None) (values))))
+  (declare %copy-text! (MineState * String -> Boolean))
+  (define (%copy-text! st text)
+    (match (clipboard:clipboard-copy! text)
+      ((Ok _) True)
+      ((Err msg) (user-error! st msg) False)))
 
-  (declare cut-selection! (MineState -> Void))
-  (define (cut-selection! st)
-    "Cut the current selection: copy to clipboard then delete."
+  (declare copy-selection! (MineState -> Boolean))
+  (define (copy-selection! st)
+    "Return True only when a non-empty selection was copied."
     (match (mgr:bufmgr-current (.ms-bufmgr st))
       ((Some buf)
        (let gb = (buf:buffer-gap buf))
        (match (%active-selection-range gb (.ms-cursor st))
          ((Some (Tuple sel-start sel-end))
-          (clipboard:clipboard-copy! (gap:gap-substring gb sel-start sel-end))
-          (ops:replace-range! buf (buf:buffer-undo buf) (.ms-cursor st)
-                              sel-start sel-end "" sel-start)
-          (status:statusbar-set-message! (.ms-status st) "Cut"))
-         ((None) (values))))
-      ((None) (values))))
+          (%copy-text! st (gap:gap-substring gb sel-start sel-end)))
+         ((None) False)))
+      ((None) False)))
 
   (declare %delete-editor-selection! (MineState -> Boolean))
   (define (%delete-editor-selection! st)
@@ -2374,7 +2363,9 @@ Return False, changing nothing, when no non-empty selection is active."
 
   (declare paste-clipboard! (MineState -> Void))
   (define (paste-clipboard! st)
-    (paste-editor-text! st (clipboard:clipboard-paste)))
+    (match (clipboard:clipboard-paste)
+      ((Ok text) (paste-editor-text! st text))
+      ((Err msg) (user-error! st msg))))
 
   (declare %paredit-if-lisp (MineState * (buf:Buffer -> Void) -> Void))
   (define (%paredit-if-lisp st action)
@@ -2843,11 +2834,13 @@ or when the package it names does not exist yet."
 
       ;; Ctrl+c -> copy selection to clipboard
       ((input:KeyCtrl #\c)
-       (copy-selection! st))
+       (when (copy-selection! st)
+         (status:statusbar-set-message! (.ms-status st) "Copied")))
 
       ;; Ctrl+x -> cut selection to clipboard
       ((input:KeyCtrl #\x)
-       (cut-selection! st))
+       (when (and (copy-selection! st) (%delete-editor-selection! st))
+         (status:statusbar-set-message! (.ms-status st) "Cut")))
 
       ;; Ctrl+v -> paste from clipboard
       ((input:KeyCtrl #\v)
@@ -3046,6 +3039,7 @@ or when the package it names does not exist yet."
   (declare handle-repl-key (MineState * input:Key * input:Modifier -> Void))
   (define (handle-repl-key st key mod)
     "Handle a key event when the REPL pane is focused."
+    (let rp = (.ms-repl st))
     (cond
       ;; IO request active: Escape to cancel, delegate typing to input widget
       ((cell:read (.ms-io-request-active st))
@@ -3064,27 +3058,25 @@ or when the package it names does not exist yet."
          ((input:KeyEnter) (values))
          ;; Ctrl+c -> copy the REPL input or output selection
          ((input:KeyCtrl #\c)
-          (match (repl:repl-pane-input-selected-text (.ms-repl st))
+          (match (repl:repl-pane-input-selected-text rp)
             ((Some text)
-             (clipboard:clipboard-copy! text)
-             (repl:repl-pane-clear-input-selection! (.ms-repl st))
-             (status:statusbar-set-message! (.ms-status st) "Copied"))
+             (when (%copy-text! st text)
+               (repl:repl-pane-clear-input-selection! rp)
+               (status:statusbar-set-message! (.ms-status st) "Copied")))
             ((None)
-             (when (repl:repl-pane-has-selection? (.ms-repl st))
-               (let text = (repl:repl-pane-copy-selection! (.ms-repl st)))
-               (clipboard:clipboard-copy! text)
-               (repl:repl-pane-clear-selection! (.ms-repl st))
-               (status:statusbar-set-message! (.ms-status st) "Copied"))))
-          (values))
+             (when (and (repl:repl-pane-has-selection? rp)
+                        (%copy-text! st (repl:repl-pane-copy-selection! rp)))
+               (repl:repl-pane-clear-selection! rp)
+               (status:statusbar-set-message! (.ms-status st) "Copied")))))
          ;; Ctrl+v -> paste into REPL input
          ((input:KeyCtrl #\v)
-          (let text = (clipboard:clipboard-paste))
-          (repl:repl-pane-paste-to-input! (.ms-repl st) text)
-          (values))
+          (match (clipboard:clipboard-paste)
+            ((Ok text) (repl:repl-pane-paste-to-input! rp text))
+            ((Err msg) (user-error! st msg))))
          ;; Tab -> trigger completion if mid-symbol
          ((input:KeyTab)
-          (let text = (repl:repl-pane-get-input (.ms-repl st)))
-          (let cursor = (repl:repl-pane-input-cursor (.ms-repl st)))
+          (let text = (repl:repl-pane-get-input rp))
+          (let cursor = (repl:repl-pane-input-cursor rp))
           (let prefix = (complete:extract-symbol-prefix-input text cursor))
           (cond
             ((> (str:length prefix) 0)
@@ -4355,8 +4347,7 @@ Enter or Space inserts the matching Unicode character at the cursor."
          (cell:write! (.ms-quit st) True)
          (values)))
       ((menubar:ActionKeyboardDebugger)
-       (when (kbdbg:show-keyboard-debugger! term)
-         (try-quit! st term))
+       (kbdbg:show-keyboard-debugger! term)
        (render-app st term))
       ((menubar:ActionToggleStructural)
        (toggle-structural! st))
