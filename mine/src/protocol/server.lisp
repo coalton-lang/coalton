@@ -16,7 +16,7 @@
 ;;; SLIME/SWANK silences these globally via swank-asdf; ASDF's own
 ;;; compile-file* / load* muffle them when *uninteresting-conditions* is
 ;;; set.  We muffle the same set at the compiler level (declaim) and
-;;; skip them in our handler-bind so they never reach the REPL.
+;;; omit them from the REPL and compiler diagnostics.
 
 (declaim (sb-ext:muffle-conditions sb-kernel:redefinition-with-defun
                                    sb-kernel:redefinition-with-defgeneric
@@ -1017,13 +1017,6 @@ user package changes are visible."
               (write-message stream `(:notify (:output ,line)))))))
     (error () nil)))
 
-(defun %muffle-warning-if-possible (warning)
-  "Muffle WARNING when a MUFFLE-WARNING restart is available."
-  (declare (ignore warning))
-  (let ((restart (find-restart 'muffle-warning)))
-    (when restart
-      (invoke-restart restart))))
-
 (defun %emit-diagnostics (stream diagnostics)
   "Emit normalized diagnostic plists as protocol notifications."
   (dolist (diagnostic diagnostics)
@@ -1121,6 +1114,15 @@ user package changes are visible."
       (%emit-diagnostics stream diagnostics)
       (setf (svref state 0) nil))))
 
+(defun %handle-compile-warning (warning id state &rest location)
+  (unless (%uninteresting-warning-p warning)
+    (apply #'%collect-diagnostics warning id state location))
+  ;; SBCL counts even a filtered PACKAGE-AT-VARIANCE as a compilation
+  ;; failure unless the warning is muffled.
+  (let ((restart (find-restart 'muffle-warning warning)))
+    (when restart
+      (invoke-restart restart))))
+
 (defun %diagnostic-error-summary (state)
   "Return the first error-level diagnostic summary from STATE, or NIL."
   (loop :for diagnostic :in (%diagnostic-items state)
@@ -1209,6 +1211,17 @@ user package changes are visible."
     (error (c)
       (write-message stream `(:return ,id (:error ,(format nil "~A" c)))))))
 
+(defun %finish-compilation (stream id state result output)
+  "Send compiler output and diagnostics before the terminal reply."
+  (when (plusp (length output))
+    (dolist (line (split-string-by-newline output))
+      (write-message stream `(:notify (:output ,line)))))
+  (let ((reply (if result
+                   (list ':ok result)
+                   (list ':error (or (%diagnostic-error-summary state) "Compilation failed.")))))
+    (%flush-diagnostics stream state)
+    (write-message stream (list ':return id reply))))
+
 (defun handle-compile-string (id form-string document-key package-name position client-prefix-length
                               stream &optional auto-coalton-p)
   "Handle a :compile-string request with interactive debugger support.
@@ -1231,20 +1244,18 @@ Uses compile-file + load for correct eval-when toplevel semantics."
                  (%flush-stderr-capture stderr-capture stream)
                  (%flush-diagnostics stream diag-state)
                  (%enter-debugger id condition stream))))
-           (sb-ext:compiler-note
-             (lambda (n)
-               (%collect-diagnostics n id diag-state
+           ((or sb-c:compiler-error sb-ext:compiler-note)
+             (lambda (condition)
+               (%collect-diagnostics condition id diag-state
                                      :file-override file-override
                                      :offset-base position
                                      :synthetic-prefix synthetic-prefix)))
            (warning
              (lambda (w)
-               (unless (%uninteresting-warning-p w)
-                 (%collect-diagnostics w id diag-state
-                                       :file-override file-override
-                                       :offset-base position
-                                       :synthetic-prefix synthetic-prefix)
-                 (%muffle-warning-if-possible w)))))
+               (%handle-compile-warning w id diag-state
+                                        :file-override file-override
+                                        :offset-base position
+                                        :synthetic-prefix synthetic-prefix))))
         (let ((*error-output* stderr-capture))
           (restart-case
               (handler-case
@@ -1264,11 +1275,7 @@ Uses compile-file + load for correct eval-when toplevel semantics."
                           (mine/runtime/eval:debug-compile-string
                            compile-string package-name stream id
                            (%auto-coalton-context-p package-name auto-coalton-p))
-                        (when (and output (plusp (length output)))
-                          (dolist (line (split-string-by-newline output))
-                            (write-message stream `(:notify (:output ,line)))))
-                        (%flush-diagnostics stream diag-state)
-                        (write-message stream `(:return ,id (:ok ,(or result "T")))))))
+                        (%finish-compilation stream id diag-state result output))))
                 (reader-error (c)
                   (%collect-diagnostics c id diag-state
                                         :file-override file-override
@@ -1324,16 +1331,8 @@ Binds IO streams so interactive reads (y-or-n-p, read, etc.) work via the TUI."
         (handler-bind
             ((warning
                (lambda (w)
-                 (unless (%uninteresting-warning-p w)
-                   (%collect-diagnostics w id diag-state)
-                   (%muffle-warning-if-possible w))))
-             (sb-ext:compiler-note
-               (lambda (n)
-                 (%collect-diagnostics n id diag-state)))
-             (sb-c:compiler-error
-               (lambda (c)
-                 (%collect-diagnostics c id diag-state)))
-             (error
+                 (%handle-compile-warning w id diag-state)))
+             ((or sb-ext:compiler-note sb-c:compiler-error error)
                (lambda (c)
                  (%collect-diagnostics c id diag-state))))
           (let* ((*standard-output* stdout-capture)
@@ -1341,45 +1340,24 @@ Binds IO streams so interactive reads (y-or-n-p, read, etc.) work via the TUI."
                  (*query-io* (make-two-way-stream tis *standard-output*))
                  (*terminal-io* (make-two-way-stream tis *standard-output*))
                  (coalton-impl/source:*source-diagnostic-hook*
-                   (%source-diagnostic-hook id diag-state)))
-            (let ((path (pathname filename)))
-              (cond
-                ((%ct-file-p filename)
-                 ;; .ct files: bind the Coalton readtable (as coalton-asdf does)
-                 ;; and load source directly
-                 (let ((*readtable* (named-readtables:ensure-readtable 'coalton:coalton)))
-                   (load path :external-format (coalton-impl/source:source-external-format))))
-                (t
-                 ;; .lisp files: compile then optionally load the FASL
-                 (let ((output-file (compile-file path :external-format
-                                                  (coalton-impl/source:source-external-format))))
-                   (when (and load-p output-file)
-                     (load output-file)))))))
-          ;; Send any captured output
-          (let ((output (%drain-runtime-output stdout-capture)))
-            (when (plusp (length output))
-              (dolist (line (split-string-by-newline output))
-                (write-message stream `(:notify (:output ,line))))))
-          (let ((diagnostic-count (%diagnostic-count diag-state)))
-            (%flush-diagnostics stream diag-state)
-            (write-message stream
-                           `(:return ,id
-                             (:ok ,(format nil "Compiled ~A (~D diagnostic~:P)"
-                                           filename diagnostic-count))))))
-      (sb-c:compiler-error (c)
-        (let ((output (%drain-runtime-output stdout-capture)))
-          (when (plusp (length output))
-            (dolist (line (split-string-by-newline output))
-              (write-message stream `(:notify (:output ,line))))))
-        (%flush-diagnostics stream diag-state)
-        (write-message stream
-                       `(:return ,id
-                         (:error ,(format nil "~A" c)))))
+                   (%source-diagnostic-hook id diag-state))
+                 (path (pathname filename))
+                 (ok (cond
+                       ((%ct-file-p filename)
+                        (let ((*readtable* (named-readtables:ensure-readtable 'coalton:coalton)))
+                          (load path :external-format (coalton-impl/source:source-external-format))))
+                       (t
+                        (let ((fasl (mine/runtime/eval:compile-file-for-beam path)))
+                          (and fasl (or (not load-p) (load fasl))))))))
+            (%finish-compilation stream id diag-state
+                                 (and ok (format nil "Compiled ~A (~D diagnostic~:P)"
+                                                 filename (%diagnostic-count diag-state)))
+                                 (%drain-runtime-output stdout-capture))))
       (sb-sys:interactive-interrupt ()
         (%drain-runtime-output stdout-capture)
         (%flush-diagnostics stream diag-state)
         (write-message stream (list ':return id (list ':error "Interrupted."))))
-      (error (c)
+      ((or sb-c:compiler-error error) (c)
         ;; Send any captured output even on error
         (let ((output (%drain-runtime-output stdout-capture)))
           (when (plusp (length output))
@@ -1416,9 +1394,7 @@ Binds IO streams so interactive reads (y-or-n-p, read, etc.) work via the TUI."
                (%collect-diagnostics n id diag-state)))
            (warning
              (lambda (w)
-               (unless (%uninteresting-warning-p w)
-                 (%collect-diagnostics w id diag-state)
-                 (%muffle-warning-if-possible w)))))
+               (%handle-compile-warning w id diag-state))))
         (let ((*standard-output* stderr-capture)
               (*error-output* stderr-capture)
               (*trace-output* stderr-capture)

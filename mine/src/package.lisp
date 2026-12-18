@@ -83,6 +83,7 @@
    #:eval-in-package
    #:debug-eval
    #:quick-result
+   #:compile-file-for-beam
    #:compile-string-source-prefix
    #:debug-compile-string))
 

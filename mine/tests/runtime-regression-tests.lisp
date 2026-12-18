@@ -434,6 +434,78 @@
     (%runtime-check (null (find-package package-name))
                     "Invalid compilation package was silently created")))
 
+(defun check-runtime-beam-preserves-working-definition ()
+  (let* ((name (symbol-name (gensym "MINE-BEAM-")))
+         (package (make-package name :use '("CL")))
+         (target (intern "TARGET" package))
+         (broken "(defun target () (if t 1 2 3))"))
+    (flet ((beam (request status severity)
+             (let* ((id (second request))
+                    (messages (%collect-server-messages
+                               (lambda (stream) (server::dispatch-message request stream))
+                               (list (list ':debug-abort id))))
+                    (reply (car (last messages))))
+               (%runtime-check (and (= 1 (count-if #'%return-message-p messages))
+                                    (not (find ':debug messages :key #'first))
+                                    (eql id (second reply))
+                                    (%return-payload-text reply status))
+                               "Unexpected Beam reply for ~S: ~S" request messages)
+               (%runtime-check (loop for message in messages
+                                     for item = (%message-diagnostic-plist message)
+                                     thereis (and (eql id (getf item ':request))
+                                                  (eq severity (getf item ':severity))))
+                               "Missing ~S diagnostic for ~S: ~S" severity request messages)
+               (%runtime-check (eql 42 (funcall target))
+                               "Beam lost the working definition after ~S" request))))
+      (unwind-protect
+           (progn
+             (beam (list ':compile-string 55 "(defun target () (let ((unused 1)) 42))"
+                         "buffer://beam" name 0 0)
+                   ':ok ':style-warning)
+             (beam (list ':compile-string 56 broken "buffer://beam" name 0 0) ':error ':error)
+             (uiop:with-temporary-file (:stream source :pathname path :type "lisp"
+                                        :prefix "mine-beam-failure-")
+               (format source "(in-package ~S)~%~A" name broken)
+               :close-stream
+               (unwind-protect
+                    (dolist (load-p '(t nil))
+                      (beam (list ':compile-file 57 (namestring path) load-p) ':error ':error)
+                      (%runtime-check (not (probe-file (compile-file-pathname path)))
+                                      "Beam File published a failed compilation"))
+                 (uiop:delete-file-if-exists (compile-file-pathname path)))))
+        (delete-package package)))))
+
+(defun check-runtime-beam-after-removing-export ()
+  (flet ((beam (request)
+           (let ((messages (%collect-server-messages
+                            (lambda (stream) (server::dispatch-message request stream))
+                            (list (list ':debug-abort (second request))))))
+             (%runtime-check (%return-payload-text (car (last messages)) ':ok)
+                             "Beam failed after removing an export: ~S" messages))))
+    (dolist (kind '(:compile-string :compile-file))
+      (let* ((name (symbol-name (gensym "MINE-BEAM-EXPORT-")))
+             (package (make-package name :use '("CL")))
+             (target (intern "TARGET" package))
+             (source (format nil "(defpackage ~S (:use :cl))~%(in-package ~S)~%(defun target () 42)"
+                             name name)))
+        (unwind-protect
+             (progn
+               (export target package)
+               (setf (symbol-function target) (constantly 0))
+               (ecase kind
+                 (:compile-string
+                  (beam (list kind 58 source "buffer://beam" name 0 0)))
+                 (:compile-file
+                  (uiop:with-temporary-file (:stream file :pathname path :type "lisp")
+                    (write-string source file)
+                    :close-stream
+                    (unwind-protect
+                         (beam (list kind 59 (namestring path) t))
+                      (uiop:delete-file-if-exists (compile-file-pathname path))))))
+               (%runtime-check (eql 42 (funcall target))
+                               "~S did not load the updated definition" kind))
+          (delete-package package))))))
+
 (defun check-runtime-coalton-multiform-eval ()
   (let* ((name (symbol-name (gensym "MINE-RUNTIME-VALUE-")))
          (input (format nil "(define ~A 10) (+ ~A 2)" name name)))
@@ -1080,6 +1152,8 @@
                   check-runtime-submission-rejects-reader-evaluation
                   check-runtime-package-identity-and-success-reporting
                   check-runtime-compile-preparation-errors-return-replies
+                  check-runtime-beam-preserves-working-definition
+                  check-runtime-beam-after-removing-export
                   check-runtime-coalton-multiform-eval
                   check-runtime-coalton-compile-string-package-prefix
                   check-runtime-debugger-interactive-and-invalid-restarts
