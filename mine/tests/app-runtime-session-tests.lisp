@@ -8,7 +8,12 @@
       (let ((connection (mine/protocol/client::make-%connection :stream output :active t)))
         (setf (mine/protocol/lifecycle::%runtime-manager-connection
                (mine/app/state:get-runtime-mgr state)) connection)
-        (unwind-protect (funcall function state connection (cons output 0))
+        ;; The fixture reads the outbound frames back from this same file.
+        (unwind-protect
+             (%call-with-replaced-runtime-function
+              'session:start-reader
+              (lambda (state connection) (declare (ignore state connection)))
+              (lambda () (funcall function state connection (cons output 0))))
           (mine/app/diagnostics:forget-all-diagnostic-requests))))))
 
 (defun %app-sent-messages (output)
@@ -137,10 +142,7 @@
         (delete-file path)
         (%call-with-app-connection
          (lambda (state connection output)
-           (%call-with-replaced-runtime-function
-            'app::%start-foreground-proto-reader-cl
-            (lambda (state connection) (declare (ignore state connection)))
-            (lambda () (app::%send-repl-init! state connection)))
+           (app::%send-repl-init! state connection)
            (let* ((messages (%app-sent-messages output))
                   (message (first messages)))
              (%check (and (= 1 (length messages)) (eq ':eval (first message)))
@@ -171,19 +173,18 @@
                "The first evaluation was sent before initialization completed"))
      (%check (eql 0 (mine/protocol/client::%connection-foreground-request-id connection))
              "A deferred request stole the initialization interrupt target")
-     (app::handle-proto-msg! state (app::%parse-one-message '(:io-request 0 "init input")))
-     (%check (coalton/cell:read (mine/app/state:get-io-request-active-cell state))
+     (%receive-runtime-messages state '(:io-request 0 "init input"))
+     (%check (coalton/optional:some? (coalton/cell:read (mine/app/state:get-io-request-data state)))
              "Initialization input was discarded")
-     (app::handle-proto-msg! state
-       (app::%parse-one-message '(:debug 0 "init condition" ((0 "ABORT" "Abort")) nil)))
+     (%receive-runtime-messages state '(:debug 0 "init condition" ((0 "ABORT" "Abort")) nil))
      (%check (coalton/cell:read (mine/app/state:get-debugger-active-cell state))
              "Initialization debugger was discarded")
-     (app::handle-proto-msg! state (app::%parse-one-message '(:notify (:package 0 "exact-init-package"))))
-     (app::handle-proto-msg! state (app::%parse-one-message '(:return 0 (:ok "(:values ())"))))
+     (%receive-runtime-messages state '(:notify (:package 0 "exact-init-package"))
+                                '(:return 0 (:ok "(:values ())")))
      (%check (eql 901 (%active-app-id state)) "Deferred evaluation was not activated")
      (%check (equal '((:eval 901 "user-form" "exact-init-package" nil)) (%app-sent-messages output))
              "Deferred REPL evaluation did not inherit the acknowledged package")
-     (app::handle-proto-msg! state (app::%parse-one-message '(:return 901 (:ok "(:values (\"42\"))"))))
+     (%receive-runtime-messages state '(:return 901 (:ok "(:values (\"42\"))")))
      (%check (null (%active-app-id state)) "Deferred evaluation did not complete")
      (%check (null (mine/protocol/client::%connection-foreground-request-id connection))
              "Completed evaluation remained interruptible"))))
@@ -196,7 +197,7 @@
        (mine/protocol/messages:ReqEval (mine/protocol/messages:RequestId 902)
                                        "user-form" "CL-USER" coalton:False))
      (%app-sent-messages output)
-     (app::handle-proto-msg! state (app::%parse-one-message '(:return 0 (:error "Aborted."))))
+     (%receive-runtime-messages state '(:return 0 (:error "Aborted.")))
      (%check (null (%app-sent-messages output)) "Initialization failure still ran deferred code")
      (%check (null (%active-app-id state)) "Initialization failure left a phantom active request")
      (%check (some (lambda (line) (search "deferred request cancelled" line))
@@ -219,8 +220,7 @@
                    "Initialization did not evaluate the Lisp form")
            (%check (string= (second example) package)
                    "Initialization chose ~A instead of ~A" package (second example))
-           (app::handle-proto-msg! state (app::%parse-one-message `(:notify (:package 0 ,package))))
-           (app::handle-proto-msg! state (app::%parse-one-message `(:return 0 (:ok ,result))))
+           (%receive-runtime-messages state `(:notify (:package 0 ,package)) `(:return 0 (:ok ,result)))
            (%check (string= package (coalton/cell:read (mine/app/state:get-repl-package-cell state)))
                    "The acknowledged initialization package was not retained")))))))
 
@@ -240,9 +240,9 @@
          (id (mine/protocol/messages:RequestId 903)))
     (coalton/cell:write! (mine/app/state:get-active-request-cell state) (coalton:Some id))
     (coalton/cell:write! (mine/app/state:get-quick-result-request-id-cell state) (coalton:Some id))
-    (%call-with-replaced-runtime-function
-     'app::%send-quick-result-interrupt-cl (lambda (&rest args) (declare (ignore args)) nil)
-     (lambda () (app::%cancel-quick-result! state)))
+    (app::%cancel-quick-result! state)
+    (%check (coalton/optional:some? (coalton/cell:read (mine/app/state:get-pending-error-cell state)))
+            "A disconnected cancellation did not report the failure")
     (%check (eql 903 (%active-app-id state)) "Failed cancellation forgot the live foreground evaluation")
     (%check (not (coalton-impl/runtime/optional:cl-none-p
                   (coalton/cell:read (mine/app/state:get-quick-result-request-id-cell state))))
@@ -313,7 +313,7 @@
                     (coalton:Some connection))
                   (lambda ()
                     (%call-with-replaced-runtime-function
-                     'app::%start-foreground-proto-reader-cl
+                     'session:start-reader
                      (lambda (state connection) (declare (ignore state connection)) t)
                      (lambda () (app::compile-file! state)))
                     (let* ((request (app::%coalton-optional-value-or-nil

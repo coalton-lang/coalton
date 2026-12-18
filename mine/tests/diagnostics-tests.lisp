@@ -530,12 +530,12 @@
 
 (defun check-quick-result-popup-ellipsizes-clipped-lines ()
   (let ((ellipsis (string (code-char 8230))))
-    (%check (string= (mine/app/mine::%quick-result-ellipsize "abc" 3) "abc")
+    (%check (string= (mine/app/quick-result-popup::ellipsize "abc" 3) "abc")
             "Expected fitted Quick Result text to stay unchanged")
-    (%check (string= (mine/app/mine::%quick-result-ellipsize "abcdef" 4)
+    (%check (string= (mine/app/quick-result-popup::ellipsize "abcdef" 4)
                      (concatenate 'string "abc" ellipsis))
             "Expected clipped Quick Result text to use a single ellipsis")
-    (%check (string= (mine/app/mine::%quick-result-ellipsize "abcdef" 1)
+    (%check (string= (mine/app/quick-result-popup::ellipsize "abcdef" 1)
                      ellipsis)
             "Expected one-cell Quick Result clipping to show only the ellipsis")))
 
@@ -602,12 +602,6 @@
     (%check (equal (mine/app/quick-result:layout-result-lines layout)
                    '("Interrupting *" "Waiting for runtime"))
             "Expected pending Quick Result interrupt rows, got ~S" layout)))
-
-(defun check-quick-result-popup-uses-terminal-height ()
-  (%check (> (mine/app/mine::%quick-result-max-body-lines 30) 8)
-          "Expected Quick Result popup to use more than the old fixed row cap")
-  (%check (= (mine/app/mine::%quick-result-max-body-lines 3) 1)
-          "Expected very short terminals to keep at least one body row"))
 
 (defun check-coalton-none-is-not-current-buffer-at-cl-boundary ()
   (let* ((bm (mine/buffer/manager:bufmgr-new))

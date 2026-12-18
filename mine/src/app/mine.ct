@@ -27,6 +27,7 @@
    (#:wire #:mine/protocol/wire)
    (#:msg #:mine/protocol/messages)
    (#:requests #:mine/app/requests)
+   (#:session #:mine/app/runtime-session)
    (#:client #:mine/protocol/client)
    (#:lifecycle #:mine/protocol/lifecycle)
    (#:tree #:mine/pane/tree)
@@ -47,6 +48,8 @@
    (#:clipboard #:mine/app/clipboard)
    (#:complete #:mine/app/completion)
    (#:qr #:mine/app/quick-result)
+   (#:popup #:mine/app/quick-result-popup)
+   (#:debugger #:mine/app/debugger-view)
    (#:find #:mine/app/find)
    (#:dialogs #:mine/app/dialogs)
    (#:build #:mine/app/build)
@@ -59,9 +62,6 @@
 
 (in-package #:mine/app/mine)
 
-(cl:eval-when (:compile-toplevel :load-toplevel :execute)
-  (cl:require ':sb-concurrency))
-
 ;;; CL state referenced by lisp escapes in the Coalton code below.
 (cl:defvar *restart-into-setup* nil
   "When set to T by the Setup Wizard menu action, mine-main reruns the setup wizard.")
@@ -69,18 +69,7 @@
 (cl:defun %call-with-runtime-session (st function)
   "Stop the runtime before releasing session resources on return or unwind."
   (cl:unwind-protect (cl:funcall function)
-    (lifecycle:runtime-stop! (mine/app/state:get-runtime-mgr st))
-    (%clear-runtime-session! st)))
-
-(cl:defun %format-elapsed (secs)
-  "Format SECS (a non-negative integer) as a human-readable duration string."
-  (cl:if (cl:< secs 60)
-         (cl:format cl:nil "~Ds" secs)
-         (cl:let ((m (cl:floor secs 60))
-                  (s (cl:mod secs 60)))
-           (cl:if (cl:zerop s)
-                  (cl:format cl:nil "~Dm" m)
-                  (cl:format cl:nil "~Dm ~Ds" m s)))))
+    (%stop-runtime! st)))
 
 (coalton-toplevel
 
@@ -261,7 +250,6 @@
 ;;; Render
 
   (declare render-diagnostic-popup (MineState * screen:Screen * UFix * UFix -> Void))
-  (declare render-quick-result-popup (MineState * screen:Screen * UFix * UFix -> Void))
   (declare %quick-result-highlight-range (MineState * String -> Optional (Tuple UFix UFix)))
   (declare %track-diagnostic-request! (msg:RequestId -> Void))
   (declare render-app (MineState * term:Terminal -> Void))
@@ -289,7 +277,7 @@
     (let content-x = (if tree-vis (+ tree-w 1) 0))
     (cell:write! (.ms-content-x st) content-x)
     (let geometry = (layout:center-screen-geometry (.ml-center layout) content-x cols rows))
-    (when (cell:read (.ms-repl-busy st))
+    (when (some? (cell:read (.ms-active-request st)))
       (spinner:spinner-tick! (.ms-spinner st)))
     ;; Render tree pane if visible
     (when tree-vis
@@ -327,7 +315,7 @@
       ((Some rect)
        (cond
          ((cell:read (.ms-debugger-active st))
-          (render-debugger-in-repl st scr rect))
+          (lisp (-> Void) (st scr rect) (debugger:render st scr rect)))
          (True
           (repl:repl-pane-render (.ms-repl st) scr rect))))
       ((None) (values)))
@@ -439,7 +427,9 @@
                  ((None) False)))
       (render-diagnostic-popup st scr cols rows))
     ;; Render transient Quick Result popup.
-    (render-quick-result-popup st scr cols rows)
+    (let spin-char = (spinner:spinner-char (.ms-spinner st)))
+    (lisp (-> Void) (st scr cols rows spin-char)
+      (popup:render st scr cols rows spin-char))
     ;; Render completion popup overlay
     (when (complete:completion-active? (.ms-completion st))
       (complete:completion-render (.ms-completion st) scr cols rows))
@@ -532,15 +522,6 @@
     "Render a near-cursor popup describing the diagnostic under point, if any."
     (lisp (-> Void) (st scr cols rows)
       (mine/app/diagnostics:render-diagnostic-popup-cl st scr cols rows)))
-
-  (define (render-quick-result-popup st scr cols rows)
-    "Render the transient Quick Result popup, if any."
-    (let spin-char = (spinner:spinner-char (.ms-spinner st)))
-    (let spin-str = (lisp (-> String) (spin-char)
-                     (cl:string spin-char)))
-    (lisp (-> Void) (st scr cols rows spin-str)
-      (%render-quick-result-popup-cl st scr cols rows spin-str)
-      (cl:values)))
 
   (define (%track-diagnostic-request! req-id)
     "Record the current edit generation for a diagnostic-producing request."
@@ -753,10 +734,19 @@
 
 ;;; REPL status line
 
-  (declare %heap-info (MineState -> String))
-  (define (%heap-info st)
-    "Return cached heap info from the runtime server."
-    (requests:request-heap-text (.ms-requests st)))
+  (declare %elapsed-time (MineState -> String))
+  (define (%elapsed-time st)
+    "Format the elapsed time of the current foreground request."
+    (let start = (cell:read (.ms-eval-start-time st)))
+    (when (== start 0) (return ""))
+    (lisp (-> String) (start)
+      (cl:let ((secs (cl:round (cl:/ (cl:- (cl:get-internal-real-time) start)
+                                     cl:internal-time-units-per-second))))
+        (cl:multiple-value-bind (m s) (cl:floor secs 60)
+          (cl:cond
+            ((cl:zerop m) (cl:format cl:nil "~Ds" s))
+            ((cl:zerop s) (cl:format cl:nil "~Dm" m))
+            (cl:t (cl:format cl:nil "~Dm ~Ds" m s)))))))
 
   (declare render-repl-status (MineState * screen:Screen * wt:Rect -> Void))
   (define (render-repl-status st scr rect)
@@ -784,12 +774,10 @@
     (screen:screen-set-string scr y (+ col1 6) lang val-style)
     (let col2 = (+ col1 (+ 6 (+ (cellw:string-cell-width lang) 2))))
     ;; Status
-    (let busy = (cell:read (.ms-repl-busy st)))
-    (let io-req = (cell:read (.ms-io-request-active st)))
+    (let busy = (some? (cell:read (.ms-active-request st))))
+    (let io-req = (some? (cell:read (.ms-io-request-data st))))
     (screen:screen-set-string scr y col2 "Status: " label-style)
-    (let has-conn = (match (lifecycle:runtime-connection (.ms-runtime st))
-                      ((Some _) True)
-                      ((None) False)))
+    (let has-conn = (some? (lifecycle:runtime-connection (.ms-runtime st))))
     (cond
       ((and (not has-conn) (not (lifecycle:runtime-process-alive? (.ms-runtime st)))
             (not busy))
@@ -824,23 +812,14 @@
        (screen:screen-set-string scr y (+ col2 8) "Ready" ready-s)))
     (let col3 = (+ col2 15))
     ;; Timing (live while busy, final result when done)
-    (let timing =
-      (if busy
-          (lisp (-> String) (st)
-            (cl:let ((start (cell:read (mine/app/state:get-eval-start-time-cell st))))
-              (cl:if (cl:and (cl:numberp start) (cl:plusp start))
-                     (%format-elapsed
-                      (cl:round (cl:/ (cl:- (cl:get-internal-real-time) start)
-                                      cl:internal-time-units-per-second)))
-                     "")))
-          (cell:read (.ms-repl-timing st))))
+    (let timing = (if busy (%elapsed-time st) (cell:read (.ms-repl-timing st))))
     (when (> (str:length timing) 0)
       (screen:screen-set-string scr y col3 "Timing: " label-style)
       (screen:screen-set-string scr y (+ col3 8) timing val-style))
     (let col4 = (+ col3 (if (> (str:length timing) 0) (+ 8 (+ (cellw:string-cell-width timing) 2)) 0)))
     ;; Heap (async from runtime server, throttled to every 2s)
-    (lisp (-> Unit) (st) (%request-heap-info st) Unit)
-    (let heap = (%heap-info st))
+    (lisp (-> Void) (st) (%request-heap-info st) (cl:values))
+    (let heap = (requests:request-heap-text (.ms-requests st)))
     (screen:screen-set-string scr y col4 "Heap: " label-style)
     (screen:screen-set-string scr y (+ col4 6) heap val-style)
     (values))
@@ -871,41 +850,30 @@ First line gets PREFIX, continuation lines get spaces of the same width."
             (cl:setf start (cl:if nl (cl:1+ nl) len))))))
     (values))
 
-  (declare %runtime-foreground-active? (MineState -> Boolean))
-  (define (%runtime-foreground-active? st)
-    "True when the runtime is already handling an exclusive foreground request."
-    (or (cell:read (.ms-repl-busy st))
-        (or (cell:read (.ms-debugger-active st))
-            (or (cell:read (.ms-io-request-active st))
-                (or (match (cell:read (.ms-active-request st))
-                      ((Some _) True)
-                      ((None) False))
-                    (or (match (cell:read (.ms-beam-request-id st))
-                          ((Some _) True)
-                          ((None) False))
-                        (match (cell:read (.ms-quick-result-request-id st))
-                          ((Some _) True)
-                          ((None) False))))))))
-
-  (declare %runtime-foreground-block-message (MineState -> String))
-  (define (%runtime-foreground-block-message st)
-    "Return the user-facing reason a new runtime request is blocked."
-    (cond
-      ((cell:read (.ms-io-request-active st))
-       "Runtime waiting for input; answer in the REPL or press Esc")
-      ((cell:read (.ms-debugger-active st))
-       "Debugger active; choose a restart or abort first")
-      (True
-       "Runtime busy; finish or cancel the current request first")))
-
   (declare %block-runtime-foreground-request! (MineState -> Boolean))
   (define (%block-runtime-foreground-request! st)
     "Show feedback and return True when a new foreground runtime request is blocked."
-    (cond
-      ((%runtime-foreground-active? st)
-       (user-error! st (%runtime-foreground-block-message st))
-       True)
-      (True False)))
+    (unless (some? (cell:read (.ms-active-request st))) (return False))
+    (user-error! st
+      (cond
+        ((some? (cell:read (.ms-io-request-data st)))
+         "Runtime waiting for input; answer in the REPL or press Esc")
+        ((cell:read (.ms-debugger-active st))
+         "Debugger active; choose a restart or abort first")
+        (True
+         "Runtime busy; finish or cancel the current request first")))
+    True)
+
+  (declare %begin-foreground! (MineState * client:Connection * Optional String -> msg:RequestId))
+  (define (%begin-foreground! st conn activity)
+    (lisp (-> Void) (st conn)
+      (session:start-reader st conn)
+      (cl:values))
+    (let id = (next-request-id! st))
+    (cell:write! (.ms-active-request st) (Some id))
+    (cell:write! (.ms-busy-activity st) activity)
+    (cell:write! (.ms-eval-start-time st) (lisp (-> UFix) () (cl:get-internal-real-time)))
+    id)
 
   (declare repl-eval! (MineState -> Void))
   (define (repl-eval! st)
@@ -934,23 +902,13 @@ Otherwise, send it to the runtime for evaluation (non-blocking)."
        ;; Send to runtime (non-blocking)
        (match (ensure-runtime! st)
          ((Some conn)
-         (cell:write! (.ms-repl-busy st) True)
-         (cell:write! (.ms-busy-activity st) None)
-          ;; Record start time for timing
-          (cell:write! (.ms-eval-start-time st)
-                       (lisp (-> UFix) () (cl:get-internal-real-time)))
-          ;; Ensure reader thread is running
-          (start-proto-reader! st conn)
-          ;; Send the request
-          (let req-id = (next-request-id! st))
-          (cell:write! (.ms-active-request st) (Some req-id))
+          (let req-id = (%begin-foreground! st conn None))
           ;; This flag is only the user-selected REPL mode. The runtime
           ;; subprocess decides whether the current package is Coalton.
           (let auto-coalton? = (== (cell:read (.ms-repl-lang st)) "Coalton"))
           (let req = (msg:ReqEval req-id input-text (cell:read (.ms-repl-package st))
                                  auto-coalton?))
-          (progn (%send-request! st conn req) (values))
-          ;; Return immediately -- response will arrive via mailbox
+          (%send-request! st conn req)
           (values))
          ((None)
           (cond
@@ -959,18 +917,7 @@ Otherwise, send it to the runtime for evaluation (non-blocking)."
             (True
              (repl:repl-pane-append-system! (.ms-repl st) ";; No REPL process. Type ,restart to start one."))))))))
 
-  (declare start-proto-reader! (MineState * client:Connection -> Void))
-  (define (start-proto-reader! st conn)
-    "Start the protocol reader thread if not already running."
-    (lisp (-> Void) (st conn)
-      (%start-foreground-proto-reader-cl st conn)
-      (cl:values)))
-
 ;;; Process protocol messages from mailbox (non-blocking)
-
-;;; Protocol message types (for CL -> Coalton boundary)
-
-  (define-type-alias ProtoMsg msg:Response)
 
   (declare %completion-snapshot (MineState -> Optional requests:CompletionSnapshot))
   (define (%completion-snapshot st)
@@ -1029,25 +976,15 @@ Otherwise, send it to the runtime for evaluation (non-blocking)."
          ((None) (values)))))
     (values))
 
-  (declare %drain-mailbox (MineState -> (List ProtoMsg)))
-  (define (%drain-mailbox st)
-    "Drain the protocol mailbox, returning parsed messages."
-    (lisp (-> (List ProtoMsg)) (st)
-      (%drain-and-parse-messages st)))
-
   (declare process-protocol-messages! (MineState -> Void))
   (define (process-protocol-messages! st)
     "Check the protocol mailbox and process any pending messages."
-    (let msgs = (%drain-mailbox st))
-    (process-proto-list! st msgs))
-
-  (declare process-proto-list! (MineState * (List ProtoMsg) -> Void))
-  (define (process-proto-list! st msgs)
-    (match msgs
-      ((Nil) (values))
-      ((Cons msg rest)
-       (handle-proto-msg! st msg)
-       (process-proto-list! st rest))))
+    (rec process ((messages (lisp (-> (List msg:Response)) (st) (session:drain-responses st))))
+      (match messages
+        ((Nil) (values))
+        ((Cons msg rest)
+         (handle-proto-msg! st msg)
+         (process rest)))))
 
   (declare %append-result-lines! (MineState * (List String) -> Void))
   (define (%append-result-lines! st texts)
@@ -1102,7 +1039,15 @@ multiple values get 0>, 1>, etc."
            :while end))
       (cl:values)))
 
-  (declare handle-proto-msg! (MineState * ProtoMsg -> Void))
+  (declare %finish-foreground! (MineState -> Void))
+  (define (%finish-foreground! st)
+    (cell:write! (.ms-active-request st) None)
+    (cell:write! (.ms-busy-activity st) None)
+    (cell:write! (.ms-debugger-active st) False)
+    (cell:write! (.ms-debugger-snapshot st) None)
+    (%deactivate-io-request! st))
+
+  (declare handle-proto-msg! (MineState * msg:Response -> Void))
   (define (handle-proto-msg! st msg)
     (match msg
       ((msg:ResponseReturn request-id result)
@@ -1120,65 +1065,37 @@ multiple values get 0>, 1>, etc."
        ;; Completed or cancelled editor-service replies must never become REPL results.
        (unless (== (cell:read (.ms-active-request st)) (Some request-id))
          (return (values)))
-       (let is-error = (match result ((Err _) True) ((Ok _) False)))
+       (let is-error = (coalton/result:err? result))
        (let initialization-finished = (== (cell:read (.ms-initialization-request st)) (Some request-id)))
        (let text = (match result
                     ((Err error) error)
                     ((Ok (wire:SString text)) text)
                     ((Ok expression) (wire:encode-sexpr expression))))
-       (let texts = (%decode-result-values text))
-       (let is-my-request = (match (cell:read (.ms-active-request st))
-                              ((Some active-id) (== active-id request-id))
-                              ((None) False)))
-       (let beam-was-pending = (match (cell:read (.ms-beam-request-id st))
-                                 ((Some beam-id) (== beam-id request-id))
-                                 ((None) False)))
-       (let quick-result-was-pending =
-         (match (cell:read (.ms-quick-result-request-id st))
-           ((Some quick-id) (== quick-id request-id))
-           ((None) False)))
+       (let beam-was-pending = (== (cell:read (.ms-beam-request-id st)) (Some request-id)))
+       (let quick-result-was-pending = (== (cell:read (.ms-quick-result-request-id st)) (Some request-id)))
        (cond
          (quick-result-was-pending
-          (lisp (-> Void) (st text is-error)
-            (%set-quick-result-popup st
-                                   (cl:if is-error "Error" "Quick Result")
-                                   text
-                                   is-error)
-            (cl:values)))
+          (if is-error
+              (%show-quick-result-error! st "Error" text)
+              (%show-quick-result-values! st text)))
          (is-error
-          (match texts
+          (match (%decode-result-values text)
             ((Cons err-text _) (%append-error-lines! st err-text))
             ((Nil) (%append-error-lines! st "")))
           (when beam-was-pending
             (repl:repl-pane-append-system! (.ms-repl st) ";; Beaming failed.")))
          (beam-was-pending
           (repl:repl-pane-append-system! (.ms-repl st) ";; Beaming complete."))
-         ((== (list:length texts) 0)
-          (repl:repl-pane-append-system! (.ms-repl st) ";; No values returned"))
          (True
-          (%append-result-lines! st texts)))
+          (match (%decode-result-values text)
+            ((Nil) (repl:repl-pane-append-system! (.ms-repl st) ";; No values returned"))
+            (texts (%append-result-lines! st texts)))))
        (when beam-was-pending
          (cell:write! (.ms-beam-request-id st) None))
        (when quick-result-was-pending
          (cell:write! (.ms-quick-result-request-id st) None))
-       ;; Record timing
-       (let start-time = (cell:read (.ms-eval-start-time st)))
-       (let elapsed = (lisp (-> String) (start-time)
-                        (cl:let ((end-time (cl:get-internal-real-time)))
-                          (cl:if (cl:and (cl:numberp start-time) (cl:plusp start-time))
-                                 (%format-elapsed
-                                  (cl:round (cl:/ (cl:- end-time start-time)
-                                                  cl:internal-time-units-per-second)))
-                                 ""))))
-       (when is-my-request
-         (cell:write! (.ms-debugger-active st) False)
-         (cell:write! (.ms-debugger-snapshot st) None)
-         (cell:write! (.ms-debugger-request-id st) None)
-         (when (cell:read (.ms-io-request-active st)) (%deactivate-io-request! st))
-         (cell:write! (.ms-repl-timing st) elapsed)
-         (cell:write! (.ms-repl-busy st) False)
-         (cell:write! (.ms-busy-activity st) None)
-         (cell:write! (.ms-active-request st) None))
+       (cell:write! (.ms-repl-timing st) (%elapsed-time st))
+       (%finish-foreground! st)
        (when initialization-finished (%complete-initialization! st is-error))
        (values))
       ((msg:ResponseOutput text)
@@ -1191,24 +1108,20 @@ multiple values get 0>, 1>, etc."
       ((msg:ResponseDebugger snapshot)
        (unless (== (cell:read (.ms-active-request st)) (Some (msg:debugger-request-id snapshot)))
          (return (values)))
-       (when (cell:read (.ms-io-request-active st)) (%deactivate-io-request! st))
-       (let cond-text = (msg:debugger-condition snapshot))
+       (%deactivate-io-request! st)
        (cell:write! (.ms-debugger-active st) True)
-       (cell:write! (.ms-debugger-condition st) cond-text)
        (cell:write! (.ms-debugger-snapshot st) (Some snapshot))
-       (cell:write! (.ms-debugger-request-id st) (Some (msg:debugger-request-id snapshot)))
        (cell:write! (.ms-debugger-selected st) 0)
-       (dbg-move-selection! st 1)
+       (cell:write! (.ms-debugger-follow st) True)
        (cell:write! (.ms-debugger-scroll st) 0)
        (repl:repl-pane-append-output! (.ms-repl st)
-                                      (<> ";; Debugger: " cond-text))
+                                      (<> ";; Debugger: " (msg:debugger-condition snapshot)))
        (%focus-repl! st))
       ((msg:ResponseInput input-request)
        (unless (== (cell:read (.ms-active-request st)) (Some (msg:input-request-id input-request)))
          (return (values)))
        (let prompt-text = (msg:input-prompt input-request))
        (cell:write! (.ms-debugger-active st) False)
-       (cell:write! (.ms-io-request-active st) True)
        (cell:write! (.ms-io-request-data st) (Some input-request))
        ;; Change REPL input prompt to indicate input mode
        (repl:repl-pane-set-prompt! (.ms-repl st)
@@ -1219,8 +1132,9 @@ multiple values get 0>, 1>, etc."
        (ensure-repl-visible! st)
        (%focus-repl! st))
       ((msg:ResponseRestartRejected request-id text)
-       (when (== (cell:read (.ms-debugger-request-id st)) (Some request-id))
-         (when (cell:read (.ms-io-request-active st)) (%deactivate-io-request! st))
+       (when (== (map msg:debugger-request-id (cell:read (.ms-debugger-snapshot st)))
+                 (Some request-id))
+         (%deactivate-io-request! st)
          (cell:write! (.ms-debugger-active st) True)
          (user-error! st text)
          (%focus-repl! st)))
@@ -1229,47 +1143,18 @@ multiple values get 0>, 1>, etc."
          (%receive-diagnostic st (wire:sexpr-to-raw diagnostic))
          (cl:values)))
       ((msg:ResponseBackgroundConnectionLost)
-       (lisp (-> Void) (st) (%clear-background-protocol-state st) (cl:values)))
+       (lisp (-> Void) (st) (session:disconnect-background st)))
       ((msg:ResponseConnectionLost)
-       (lisp (-> Void) ()
-         (mine/app/diagnostics:forget-all-diagnostic-requests) (cl:values))
-       (let quick-result-was-pending =
-         (match (cell:read (.ms-quick-result-request-id st))
-           ((Some _) True)
-           ((None) False)))
        (cond
          ((lifecycle:runtime-process-alive? (.ms-runtime st))
           (repl:repl-pane-append-system! (.ms-repl st) ";; Connection to REPL process lost"))
          (True
           (repl:repl-pane-append-system! (.ms-repl st) ";; REPL process ended. Type ,restart to start a new one.")))
-       (cell:write! (.ms-repl-busy st) False)
-       (cell:write! (.ms-busy-activity st) None)
-       (cell:write! (.ms-beam-request-id st) None)
-       (cell:write! (.ms-quick-result-request-id st) None)
-       (cell:write! (.ms-active-request st) None)
-       (cell:write! (.ms-initialization-request st) None)
-       (cell:write! (.ms-after-initialization st) None)
-       (cell:write! (.ms-debugger-snapshot st) None)
-       (cell:write! (.ms-debugger-request-id st) None)
-       (when quick-result-was-pending
-         (%show-quick-result! st "Error" "Runtime connection lost" True))
+       (when (%quick-result-pending? st)
+         (%show-quick-result-error! st "Error" "Runtime connection lost"))
        (when (cell:read (.ms-debugger-active st))
-         (cell:write! (.ms-debugger-active st) False)
          (%show-editor! st))
-       (when (cell:read (.ms-io-request-active st))
-         (%deactivate-io-request! st))
-       (lisp (-> Void) (st)
-         (cl:setf (mine/app/state::%native-box-value (mine/app/state:get-proto-mailbox st)) cl:nil)
-         (cl:setf (mine/app/state::%native-box-value (mine/app/state:get-proto-thread st)) cl:nil)
-         (%clear-background-protocol-state st)
-         ;; Deactivate the connection so the status bar sees it as gone
-         (cl:let ((mgr (mine/app/state:get-runtime-mgr st)))
-           (cl:let ((conn (mine/protocol/lifecycle::%runtime-manager-connection mgr)))
-             (cl:when conn
-               (client:connection-deactivate! conn))))
-         (cl:values)))))
-
-;;; Debugger key handling (when REPL focused and debugger active)
+       (%clear-runtime-session! st))))
 
 ;;; Load project system (F5)
 
@@ -1296,17 +1181,9 @@ Uses a dedicated Beam request so diagnostics can stream independently."
        (match (ensure-runtime! st)
          ((None) (values))
          ((Some conn)
-         (cell:write! (.ms-repl-busy st) True)
-         (cell:write! (.ms-busy-activity st) (Some "Beam"))
-          (cell:write! (.ms-eval-start-time st)
-                       (lisp (-> UFix) () (cl:get-internal-real-time)))
-          (start-proto-reader! st conn)
-          (let req-id = (next-request-id! st))
-          (cell:write! (.ms-active-request st) (Some req-id))
+          (let req-id = (%begin-foreground! st conn (Some "Beam")))
           (cell:write! (.ms-beam-request-id st) (Some req-id))
-
-          (let req = (msg:ReqBeamSystem req-id sys-name asd-path))
-          (progn (%send-request! st conn req) (values))
+          (%send-request! st conn (msg:ReqBeamSystem req-id sys-name asd-path))
           (values))))))
 
   (declare %save-project-files! (MineState * term:Terminal * String * String -> Boolean))
@@ -1340,32 +1217,28 @@ Return False on cancellation or a failed save."
        (when (%save-project-files! st term asd "Save and Beam")
          (load-project-system! st)))))
 
-;;; Debugger helpers (Coalton wrappers around thin CL)
+;;; Debugger navigation
 
   (declare dbg-move-selection! (MineState * IFix -> Void))
   (define (dbg-move-selection! st direction)
-    "Move debugger selection, skipping headers."
-    (let selected = (cell:read (.ms-debugger-selected st)))
-    (let new-sel = (lisp (-> UFix) (st selected direction)
-                     (%dbg-next-selectable
-                      (%debugger-display-items st)
-                      selected direction)))
-    (cell:write! (.ms-debugger-selected st) new-sel)
-    (cell:write! (.ms-debugger-follow st) True)
-    (values))
+    "Selection counts restarts then frames, never headers or wrapped condition rows."
+    (match (cell:read (.ms-debugger-snapshot st))
+      ((None) (values))
+      ((Some snapshot)
+       (let count = (+ (list:length (msg:debugger-restarts snapshot))
+                       (list:length (msg:debugger-frames snapshot))))
+       (let selected = (cell:read (.ms-debugger-selected st)))
+       (let next = (lisp (-> UFix) (selected direction count)
+                     (cl:max 0 (cl:min (cl:1- count) (cl:+ selected direction)))))
+       (cell:write! (.ms-debugger-selected st) next)
+       (cell:write! (.ms-debugger-follow st) True)
+       (values))))
 
   (declare dbg-scroll-by! (MineState * IFix -> Void))
   (define (dbg-scroll-by! st delta)
     "Scroll the debugger body by DELTA lines (negative = up). Does not move selection."
     (let cur = (cell:read (.ms-debugger-scroll st)))
-    (let total = (cell:read (.ms-debugger-total st)))
-    (let body-h = (cell:read (.ms-debugger-body-h st)))
-    (let max-scroll = (if (> total body-h) (- total body-h) 0))
-    (let new-scroll = (lisp (-> UFix) (cur delta max-scroll)
-                        (cl:max 0 (cl:min max-scroll (cl:+ cur delta)))))
-    (cell:write! (.ms-debugger-scroll st) new-scroll)
-    (cell:write! (.ms-debugger-follow st) False)
-    (values))
+    (dbg-set-scroll! st (lisp (-> UFix) (cur delta) (cl:max 0 (cl:+ cur delta)))))
 
   (declare dbg-set-scroll! (MineState * UFix -> Void))
   (define (dbg-set-scroll! st offset)
@@ -1373,22 +1246,20 @@ Return False on cancellation or a failed save."
     (let total = (cell:read (.ms-debugger-total st)))
     (let body-h = (cell:read (.ms-debugger-body-h st)))
     (let max-scroll = (if (> total body-h) (- total body-h) 0))
-    (let clamped = (if (> offset max-scroll) max-scroll offset))
-    (cell:write! (.ms-debugger-scroll st) clamped)
+    (cell:write! (.ms-debugger-scroll st) (min offset max-scroll))
     (cell:write! (.ms-debugger-follow st) False)
     (values))
 
   (declare dbg-selected-restart-idx (MineState -> Optional UFix))
   (define (dbg-selected-restart-idx st)
     "Get the restart index of the selected item, or None if not a restart."
-    (let selected = (cell:read (.ms-debugger-selected st)))
-    (lisp (-> (Optional UFix)) (st selected)
-      (cl:let* ((items (%debugger-display-items st))
-                (item (cl:when (cl:and items (cl:< selected (cl:length items)))
-                        (cl:nth selected items))))
-        (cl:if (cl:and item (cl:eq (cl:first item) ':restart))
-               (Some (cl:second item))
-               None))))
+    (do
+      (snapshot <- (cell:read (.ms-debugger-snapshot st)))
+      (restart <- (list:index (cell:read (.ms-debugger-selected st))
+                              (msg:debugger-restarts snapshot)))
+      (Some (msg:restart-index restart))))
+
+;;; Runtime requests
 
   (declare %send-request! (MineState * client:Connection * msg:Request -> Boolean))
   (define (%send-request! st conn request)
@@ -1401,7 +1272,6 @@ Return False on cancellation or a failed save."
             (cell:write! (.ms-after-initialization st)
                          (Some (Tuple request (%request-inherits-package? st request))))
             (cell:write! (.ms-active-request st) (Some initialization-id))
-            (cell:write! (.ms-repl-busy st) True)
             (cell:write! (.ms-busy-activity st) (Some "Initializing"))
             (return True)))
          ((None) (values))))
@@ -1458,7 +1328,7 @@ Return False on cancellation or a failed save."
                (mine/app/diagnostics:forget-diagnostic-request (msg:request-id-value request-id))
                (cl:values))
              (when (== (cell:read (.ms-quick-result-request-id st)) (Some request-id))
-               (%show-quick-result! st "Initialization failed" "Deferred evaluation cancelled" True))
+               (%show-quick-result-error! st "Initialization failed" "Deferred evaluation cancelled"))
              (cell:write! (.ms-quick-result-request-id st) None)
              (cell:write! (.ms-beam-request-id st) None)
              (repl:repl-pane-append-system! (.ms-repl st) ";; Initialization failed; deferred request cancelled."))
@@ -1469,7 +1339,6 @@ Return False on cancellation or a failed save."
                 (let request = (if inherit-package
                                    (%request-with-package original (cell:read (.ms-repl-package st))) original))
                 (cell:write! (.ms-active-request st) (Some request-id))
-                (cell:write! (.ms-repl-busy st) True)
                 (cell:write! (.ms-eval-start-time st) (lisp (-> UFix) () (cl:get-internal-real-time)))
                 (cell:write! (.ms-busy-activity st)
                              (cond ((== (cell:read (.ms-beam-request-id st)) (Some request-id)) (Some "Beam"))
@@ -1504,9 +1373,9 @@ Return False on cancellation or a failed save."
 
   (declare dbg-abort! (MineState -> Void))
   (define (dbg-abort! st)
-    (match (cell:read (.ms-debugger-request-id st))
-      ((Some request-id)
-       (when (%send-control-request! st (msg:ReqDebugAbort request-id))
+    (match (cell:read (.ms-debugger-snapshot st))
+      ((Some snapshot)
+       (when (%send-control-request! st (msg:ReqDebugAbort (msg:debugger-request-id snapshot)))
          (cell:write! (.ms-debugger-active st) False)
          (repl:repl-pane-append-system! (.ms-repl st) ";; Aborted.")))
       ((None) (values)))
@@ -1514,10 +1383,10 @@ Return False on cancellation or a failed save."
 
   (declare %deactivate-io-request! (MineState -> Void))
   (define (%deactivate-io-request! st)
-    (cell:write! (.ms-io-request-active st) False)
-    (cell:write! (.ms-io-request-data st) None)
-    (repl:repl-pane-set-prompt! (.ms-repl st) "> ")
-    (repl:repl-pane-clear-input! (.ms-repl st))
+    (when (some? (cell:read (.ms-io-request-data st)))
+      (cell:write! (.ms-io-request-data st) None)
+      (repl:repl-pane-set-prompt! (.ms-repl st) "> ")
+      (repl:repl-pane-clear-input! (.ms-repl st)))
     (values))
 
   (declare io-send-response! (MineState * String -> Void))
@@ -1562,57 +1431,59 @@ Return False on cancellation or a failed save."
          (True (values))))
       (_ (values))))
 
-;;; Render debugger in REPL area
-
-  (declare render-debugger-in-repl (MineState * screen:Screen * wt:Rect -> Void))
-  (define (render-debugger-in-repl st scr rect)
-    "Render the debugger view in the REPL area when debugger is active."
-    (lisp (-> Void) (st scr rect)
-      (%render-debugger-in-repl-cl st scr rect)
-      (cl:values)))
-
-;;; REPL comma commands
+;;; Runtime lifecycle
 
   (declare %clear-runtime-session! (MineState -> Void))
   (define (%clear-runtime-session! st)
     "Clear state tied to the current runtime connection."
     (lisp (-> Void) (st)
       (mine/app/diagnostics:forget-all-diagnostic-requests)
-      (cl:setf (mine/app/state::%native-box-value (mine/app/state:get-proto-mailbox st)) cl:nil)
-      (cl:setf (mine/app/state::%native-box-value (mine/app/state:get-proto-thread st)) cl:nil)
-      (cl:setf (mine/app/state::%native-box-value (mine/app/state:get-bg-proto-thread st)) cl:nil)
-      (cell:write! (mine/app/state:get-debugger-request-id-cell st) None)
-      (cell:write! (mine/app/state:get-quick-result-state st) qr:QuickResultHidden)
-      (requests:request-state-clear! (mine/app/state:get-requests st))
-      (cl:values))
-    (cell:write! (.ms-debugger-active st) False)
-    (cell:write! (.ms-debugger-snapshot st) None)
-    (cell:write! (.ms-repl-busy st) False)
-    (cell:write! (.ms-busy-activity st) None)
+      (session:disconnect st))
+    (%finish-foreground! st)
     (cell:write! (.ms-beam-request-id st) None)
     (cell:write! (.ms-quick-result-request-id st) None)
-    (cell:write! (.ms-active-request st) None)
     (cell:write! (.ms-initialization-request st) None)
     (cell:write! (.ms-after-initialization st) None)
-    (when (cell:read (.ms-io-request-active st))
-      (%deactivate-io-request! st))
     (values))
 
-  (declare restart-runtime! (MineState -> Boolean))
-  (define (restart-runtime! st)
-    "Restart the runtime and replay the configured :repl-init, reporting progress
-in the REPL as a first start does."
-    (repl:repl-pane-append-system! (.ms-repl st) ";; Restarting runtime...")
+  (declare %stop-runtime! (MineState -> Void))
+  (define (%stop-runtime! st)
     (lifecycle:runtime-stop! (.ms-runtime st))
     (%clear-runtime-session! st)
+    (%clear-quick-result! st))
+
+  (declare %start-runtime! (MineState -> Optional client:Connection))
+  (define (%start-runtime! st)
     (cell:write! (.ms-repl-package st) (.config-default-package (.ms-config st)))
     (lifecycle:runtime-start! (.ms-runtime st))
     (match (lifecycle:runtime-connection (.ms-runtime st))
       ((Some conn)
        (repl:repl-pane-append-system! (.ms-repl st) ";; Runtime connected.")
        (%send-repl-init! st conn)
-       True)
-      ((None) False)))
+       (Some conn))
+      ((None) None)))
+
+  (declare ensure-runtime! (MineState -> Optional client:Connection))
+  (define (ensure-runtime! st)
+    "Ensure the runtime is connected, starting it if needed."
+    (match (lifecycle:runtime-connection (.ms-runtime st))
+      ((Some conn) (Some conn))
+      ((None)
+       (repl:repl-pane-append-system! (.ms-repl st) ";; Starting runtime...")
+       (let connection = (%start-runtime! st))
+       (unless (some? connection)
+         (repl:repl-pane-append-system! (.ms-repl st) ";; ERROR: Failed to connect to runtime."))
+       connection)))
+
+  (declare restart-runtime! (MineState -> Boolean))
+  (define (restart-runtime! st)
+    "Restart the runtime and replay the configured :repl-init, reporting progress
+in the REPL as a first start does."
+    (repl:repl-pane-append-system! (.ms-repl st) ";; Restarting runtime...")
+    (%stop-runtime! st)
+    (some? (%start-runtime! st)))
+
+;;; REPL comma commands
 
   (declare repl-command! (MineState * String -> Void))
   (define (repl-command! st cmd)
@@ -1655,12 +1526,23 @@ in the REPL as a first start does."
     "Make sure the REPL pane is visible."
     (%set-center-layout! st (%center-open-repl (%center-layout st))))
 
-  (declare %show-quick-result! (MineState * String * String * Boolean -> Void))
-  (define (%show-quick-result! st title text error?)
-    "Show a transient Quick Result popup."
-    (lisp (-> Void) (st title text error?)
-      (%set-quick-result-popup st title text error?)
-      (cl:values)))
+  (declare %show-quick-result-error! (MineState * String * String -> Void))
+  (define (%show-quick-result-error! st title text)
+    (let state = (.ms-quick-result-state st))
+    (cell:write! state (qr:quick-result-fail (cell:read state) title text (qr:quick-result-now-ms)))
+    (values))
+
+  (declare %show-quick-result-values! (MineState * String -> Void))
+  (define (%show-quick-result-values! st text)
+    "Decode a legacy nested reply, keeping the original text if it isn't structured."
+    (let state = (.ms-quick-result-state st))
+    (let payload = (lisp (-> (Optional wire:SExpr)) (text)
+                     (cl:handler-case
+                         (wire:raw-to-sexpr (mine/protocol/server::decode-protocol-sexp text))
+                       (cl:error () None))))
+    (cell:write! state (qr:quick-result-succeed-payload (cell:read state) payload text
+                                                       (qr:quick-result-now-ms)))
+    (values))
 
   (declare %show-quick-result-pending-for-range! (MineState * UFix * UFix * String -> Void))
   (define (%show-quick-result-pending-for-range! st start end document-key)
@@ -1689,9 +1571,7 @@ in the REPL as a first start does."
   (declare %quick-result-pending? (MineState -> Boolean))
   (define (%quick-result-pending? st)
     "True when a Quick Result request is waiting on the runtime."
-    (match (cell:read (.ms-quick-result-request-id st))
-      ((Some _) True)
-      ((None) False)))
+    (some? (cell:read (.ms-quick-result-request-id st))))
 
   (declare %quick-result-cancel-key? (input:Key -> Boolean))
   (define (%quick-result-cancel-key? key)
@@ -1701,28 +1581,27 @@ in the REPL as a first start does."
       ((input:KeyCtrl #\g) True)
       (_ False)))
 
-  (declare %send-quick-result-interrupt! (MineState * UFix -> Boolean))
+  (declare %send-quick-result-interrupt! (MineState * msg:RequestId -> Boolean))
   (define (%send-quick-result-interrupt! st target-id)
     "Ask the runtime to interrupt the thread evaluating TARGET-ID."
-    (lisp (-> Boolean) (st target-id)
-      (cl:cond
-        ((%send-quick-result-interrupt-cl st target-id)
-         True)
-        (cl:t
-         False))))
+    (let req-id = (next-request-id! st))
+    (let request = (msg:ReqInterruptRequest req-id target-id))
+    (lisp (-> Boolean) (st req-id request)
+      (session:send-background st req-id request requests:PendingDiscard)))
 
   (declare %cancel-quick-result! (MineState -> Void))
   (define (%cancel-quick-result! st)
     "Cancel a pending Quick Result request without interrupting the whole runtime."
     (match (cell:read (.ms-quick-result-request-id st))
-      ((Some (msg:RequestId target-id))
+      ((Some target-id)
        (match (cell:read (.ms-after-initialization st))
          ((Some (Tuple request _))
-          (when (== (msg:request-foreground-id request) (Some (msg:RequestId target-id)))
+          (when (== (msg:request-foreground-id request) (Some target-id))
             (cell:write! (.ms-after-initialization st) None)
             (cell:write! (.ms-quick-result-request-id st) None)
             (lisp (-> Void) (target-id)
-              (mine/app/diagnostics:forget-diagnostic-request target-id) (cl:values))
+              (mine/app/diagnostics:forget-diagnostic-request (msg:request-id-value target-id))
+              (cl:values))
             (%clear-quick-result! st)
             (return (values))))
          ((None) (values)))
@@ -1737,7 +1616,6 @@ in the REPL as a first start does."
 
   (declare %start-initialization! (MineState * client:Connection * String -> Void))
   (define (%start-initialization! st conn code)
-    (let id = (next-request-id! st))
     (let package = (cell:read (.ms-repl-package st)))
     ;; Read configuration and generated setup as Common Lisp, but seed the
     ;; runtime package with the configured default before executing either.
@@ -1751,11 +1629,8 @@ in the REPL as a first start does."
             (cl:format cl:nil
                        "(cl:progn (cl:setf cl:*package* (cl:or (cl:find-package ~S) (cl:find-package ~S) (cl:error 'cl:package-error :package ~S))) ~A)"
                        package (cl:string-upcase package) package code)))))
+    (let id = (%begin-foreground! st conn (Some "Initializing")))
     (cell:write! (.ms-initialization-request st) (Some id))
-    (cell:write! (.ms-active-request st) (Some id))
-    (cell:write! (.ms-repl-busy st) True)
-    (cell:write! (.ms-busy-activity st) (Some "Initializing"))
-    (cell:write! (.ms-eval-start-time st) (lisp (-> UFix) () (cl:get-internal-real-time)))
     (%send-request! st conn (msg:ReqEval id source "CL-USER" False))
     (values))
 
@@ -1774,27 +1649,7 @@ in the REPL as a first start does."
                        roots (%coalton-optional-value-or-nil init))))))
     (when (> (str:length init-form) 0)
       (repl:repl-pane-append-system! (.ms-repl st) ";; Running :repl-init...")
-      (start-proto-reader! st conn)
-      (%start-initialization! st conn init-form)
-      (values)))
-
-  (declare ensure-runtime! (MineState -> Optional client:Connection))
-  (define (ensure-runtime! st)
-    "Ensure the runtime is connected, starting it if needed."
-    (match (lifecycle:runtime-connection (.ms-runtime st))
-      ((Some conn) (Some conn))
-      ((None)
-       (repl:repl-pane-append-system! (.ms-repl st) ";; Starting runtime...")
-       (cell:write! (.ms-repl-package st) (.config-default-package (.ms-config st)))
-       (lifecycle:runtime-start! (.ms-runtime st))
-       (match (lifecycle:runtime-connection (.ms-runtime st))
-         ((Some conn)
-          (repl:repl-pane-append-system! (.ms-repl st) ";; Runtime connected.")
-          (%send-repl-init! st conn)
-          (Some conn))
-         ((None)
-          (repl:repl-pane-append-system! (.ms-repl st) ";; ERROR: Failed to connect to runtime.")
-          None)))))
+      (%start-initialization! st conn init-form)))
 
   (declare compile-file! (MineState -> Void))
   (define (compile-file! st)
@@ -1836,16 +1691,9 @@ If the buffer has unsaved changes, writes to a temp file for compilation."
                     (mine/app/diagnostics:clear-compile-file-remap)
                     (cl:values))
                   fpath)))
-             (cell:write! (.ms-repl-busy st) True)
-             (cell:write! (.ms-busy-activity st) (Some "Beam"))
-             (cell:write! (.ms-eval-start-time st)
-                          (lisp (-> UFix) () (cl:get-internal-real-time)))
-             (start-proto-reader! st conn)
-             (let req-id = (next-request-id! st))
-             (cell:write! (.ms-active-request st) (Some req-id))
-
-             (let req = (msg:ReqCompileFile req-id compile-path True))
-             (progn (%send-request! st conn req) (values)))))))))
+             (let req-id = (%begin-foreground! st conn (Some "Beam")))
+             (%send-request! st conn (msg:ReqCompileFile req-id compile-path True))
+             (values))))))))
 
   (declare %truncate-line (String * UFix -> String))
   (define (%truncate-line text max-len)
@@ -1931,18 +1779,12 @@ Uses the preceding (in-package ...) form to determine the compilation package."
           (match (ensure-runtime! st)
             ((None) (values))
             ((Some conn)
-             (cell:write! (.ms-repl-busy st) True)
-             (cell:write! (.ms-busy-activity st) (Some "Beam"))
-             (cell:write! (.ms-eval-start-time st)
-                          (lisp (-> UFix) () (cl:get-internal-real-time)))
-             (start-proto-reader! st conn)
-             (let req-id = (next-request-id! st))
-             (cell:write! (.ms-active-request st) (Some req-id))
-
+             (let req-id = (%begin-foreground! st conn (Some "Beam")))
              (let auto-coalton? = (== (cell:read (.ms-repl-lang st)) "Coalton"))
              (let req = (msg:ReqCompileString req-id form-text document-key pkg
                                              form-start 0 auto-coalton?))
-             (progn (%send-request! st conn req) (values)))))))))
+             (%send-request! st conn req)
+             (values))))))))
 
   (declare quick-result-form! (MineState -> Void))
   (define (quick-result-form! st)
@@ -1952,7 +1794,7 @@ Uses the preceding (in-package ...) form to determine the compilation package."
     (match (mgr:bufmgr-current (.ms-bufmgr st))
       ((None)
        (%clear-quick-result! st)
-       (%show-quick-result! st "Error" "No file open" True))
+       (%show-quick-result-error! st "Error" "No file open"))
       ((Some buf)
        (let gb = (buf:buffer-gap buf))
        (let cur-pos = (cursor:cursor-position (.ms-cursor st)))
@@ -1963,7 +1805,7 @@ Uses the preceding (in-package ...) form to determine the compilation package."
        (match target-range
          ((None)
           (%clear-quick-result! st)
-          (%show-quick-result! st "Error" "No enclosing form found" True))
+          (%show-quick-result-error! st "Error" "No enclosing form found"))
          ((Some (Tuple target-start target-end))
           (let target-text = (gap:gap-substring gb target-start target-end))
           (let pkg = (match (%find-buffer-package gb target-start)
@@ -1973,20 +1815,15 @@ Uses the preceding (in-package ...) form to determine the compilation package."
           (%clear-quick-result! st)
           (match (ensure-runtime! st)
             ((None)
-             (%show-quick-result! st "Error" "Runtime unavailable" True))
+             (%show-quick-result-error! st "Error" "Runtime unavailable"))
             ((Some conn)
-             (start-proto-reader! st conn)
-             (let req-id = (next-request-id! st))
-             (cell:write! (.ms-repl-busy st) True)
-             (cell:write! (.ms-busy-activity st) None)
-             (cell:write! (.ms-eval-start-time st)
-                          (lisp (-> UFix) () (cl:get-internal-real-time)))
-             (cell:write! (.ms-active-request st) (Some req-id))
+             (let req-id = (%begin-foreground! st conn None))
              (cell:write! (.ms-quick-result-request-id st) (Some req-id))
              (%show-quick-result-pending-for-range! st target-start target-end document-key)
              (let auto-coalton? = (== (cell:read (.ms-repl-lang st)) "Coalton"))
              (let req = (msg:ReqQuickResult req-id target-text pkg auto-coalton?))
-             (progn (%send-request! st conn req) (values)))))))))
+             (%send-request! st conn req)
+             (values))))))))
 
 ;;; Create project on disk
 
@@ -2810,7 +2647,7 @@ or when the package it names does not exist yet."
          (_ False))
        (repl:repl-pane-insert-newline! rp))
       ;; IO request active: Escape to cancel, delegate typing to input widget
-      ((cell:read (.ms-io-request-active st))
+      ((some? (cell:read (.ms-io-request-data st)))
        (match key
          ((input:KeyEnter)
           (let text = (repl:repl-pane-get-input rp))
@@ -3096,10 +2933,17 @@ or when the package it names does not exist yet."
 
   (declare %trigger-completion! (MineState -> Void))
   (define (%trigger-completion! st)
-    "Extract prefix and package, send completion request to the runtime server."
-    (lisp (-> Void) (st)
-      (%request-completion st)
-      (cl:values)))
+    "Capture the whole editing context before sending an asynchronous completion."
+    (match (%completion-snapshot st)
+      ((None) (values))
+      ((Some snapshot)
+       (let prefix = (requests:snapshot-prefix snapshot))
+       (when (> (str:length prefix) 0)
+         (let req-id = (next-request-id! st))
+         (let request = (msg:ReqComplete req-id prefix (requests:snapshot-package snapshot) 200))
+         (lisp (-> Void) (st req-id request snapshot)
+           (session:send-background st req-id request (requests:PendingCompletion snapshot))
+           (cl:values))))))
 
 ;;; Event handling -- top-level key dispatch
 
@@ -4116,11 +3960,7 @@ Enter or Space inserts the matching Unicode character at the cursor."
                      (%quick-result-pending? st))
                  (%quick-result-cancel-key? key)))
            (_ False))
-         (cond
-           ((%quick-result-pending? st)
-            (%cancel-quick-result! st))
-           (True
-            (%clear-quick-result! st))))
+         (%cancel-quick-result! st))
         ;; If minibuffer is active, route text and keys to it
         ((mini:minibuffer-active? (.ms-minibuffer st))
          (match event
@@ -4502,8 +4342,8 @@ TreeFile other than an .asd file, which the tree lists before the sources."
   (define (%timed-redraw-delay-ms st)
     "Return the next intentional redraw delay, or None when the UI can block."
     (let busy-delay =
-      (if (and (cell:read (.ms-repl-busy st))
-               (not (cell:read (.ms-io-request-active st)))
+      (if (and (some? (cell:read (.ms-active-request st)))
+               (not (some? (cell:read (.ms-io-request-data st))))
                (not (cell:read (.ms-debugger-active st))))
           (Some 100)
           None))
@@ -4587,20 +4427,7 @@ TreeFile other than an .asd file, which the tree lists before the sources."
       (cl:cons (requests:location-document (cl:car stack))
                (requests:location-position (cl:car stack))))))
 
-;;; Async protocol message processing (CL side)
-
-(cl:defun %ensure-proto-mailbox (st)
-  "Return the shared protocol mailbox, creating it if needed."
-  (cl:let ((box (mine/app/state:get-proto-mailbox st)))
-    (cl:or (mine/app/state::%native-box-value box)
-           (cl:setf (mine/app/state::%native-box-value box)
-                    (sb-concurrency:make-mailbox :name "mine-proto")))))
-
-(cl:defun %thread-alive-or-nil (thread)
-  (cl:and thread
-          (cl:handler-case
-              (mine/bindings/thread:thread-alive-p thread)
-            (cl:error () cl:nil))))
+;;; Update check
 
 (cl:defun start-update-check-thread-cl (st)
   "Start the opt-in update check thread for ST."
@@ -4622,96 +4449,7 @@ TreeFile other than an .asd file, which the tree lists before the sources."
             (state (mine/app/state::%native-box-value box)))
     (mine/app/check-update:update-check-available-p state)))
 
-(cl:defstruct %protocol-reader-loss
-  connection
-  message)
-
-(cl:defun %start-proto-reader-thread-cl (st conn thread-box lost-message thread-name)
-  "Start a reader for CONN, forwarding raw protocol messages into ST's mailbox."
-  (cl:block done
-    (cl:when (%thread-alive-or-nil (mine/app/state::%native-box-value thread-box))
-      (cl:return-from done cl:t))
-    (cl:let ((stream (mine/protocol/client::%connection-stream conn)))
-      (cl:unless (cl:and (cl:streamp stream) (cl:open-stream-p stream))
-        (cl:return-from done cl:nil))
-      (cl:let ((mailbox (%ensure-proto-mailbox st))
-               (loss (make-%protocol-reader-loss :connection conn :message lost-message)))
-        (cl:setf (mine/app/state::%native-box-value thread-box)
-                 (mine/bindings/thread:make-thread
-                  thread-name
-                  (cl:lambda ()
-                    (cl:loop
-                      (cl:handler-case
-                          (cl:let ((msg (mine/protocol/server::read-message stream)))
-                            (cl:cond
-                              (msg
-                               (sb-concurrency:send-message mailbox msg)
-                               (mine/term/terminal:terminal-post-wakeup))
-                              (cl:t
-                               (sb-concurrency:send-message mailbox loss)
-                               (mine/term/terminal:terminal-post-wakeup)
-                               (cl:return))))
-                        (cl:error ()
-                          (sb-concurrency:send-message mailbox loss)
-                          (mine/term/terminal:terminal-post-wakeup)
-                          (cl:return)))))))
-        cl:t))))
-
-(cl:defun %start-foreground-proto-reader-cl (st conn)
-  (%start-proto-reader-thread-cl st conn
-                                 (mine/app/state:get-proto-thread st)
-                                 '(:connection-lost)
-                                 "mine-proto-reader"))
-
-(cl:defun %start-background-proto-reader-cl (st conn)
-  "Start the background protocol reader for editor-service replies."
-  (%start-proto-reader-thread-cl st conn
-                                 (mine/app/state:get-bg-proto-thread st)
-                                 '(:background-connection-lost)
-                                 "mine-bg-proto-reader"))
-
-(cl:defun %clear-background-protocol-state (st)
-  "Forget session-owned editor requests when the background connection is lost."
-  (cl:let* ((manager (mine/app/state:get-runtime-mgr st))
-            (conn (mine/protocol/lifecycle::%runtime-manager-background-connection manager)))
-    (cl:when conn
-      (client:connection-deactivate! conn)
-      ;; Closing the old stream lets its reader finish. Its delayed EOF carries
-      ;; CONN, so it cannot invalidate a replacement opened on the next render.
-      (cl:let ((stream (mine/protocol/client::%connection-stream conn)))
-        (cl:when stream (cl:ignore-errors (cl:close stream :abort cl:t))))
-      (cl:setf (mine/protocol/client::%connection-stream conn) cl:nil))
-    (cl:setf (mine/protocol/lifecycle::%runtime-manager-background-connection manager) cl:nil))
-  (cl:setf (mine/app/state::%native-box-value (mine/app/state:get-bg-proto-thread st)) cl:nil)
-  (requests:request-state-clear! (mine/app/state:get-requests st))
-  (cl:values))
-
-(cl:defun %drain-and-parse-messages (st)
-  "Decode without side effects, preserving receive order for the main event loop."
-  (cl:let ((mailbox (mine/app/state::%native-box-value (mine/app/state:get-proto-mailbox st))))
-    (cl:cond
-      (mailbox
-       (cl:loop :for raw :in (sb-concurrency:receive-pending-messages mailbox)
-                :for message :=
-                  (cl:if (%protocol-reader-loss-p raw)
-                         (cl:let* ((manager (mine/app/state:get-runtime-mgr st))
-                                   (message (%protocol-reader-loss-message raw))
-                                   (current
-                                     (cl:if (cl:eq (cl:first message) ':background-connection-lost)
-                                            (mine/protocol/lifecycle::%runtime-manager-background-connection manager)
-                                            (mine/protocol/lifecycle::%runtime-manager-connection manager))))
-                           (cl:when (cl:eq current (%protocol-reader-loss-connection raw))
-                             message))
-                         raw)
-                :for parsed := (cl:when message (%parse-one-message message))
-                :when parsed :collect parsed))
-      (cl:t
-       cl:nil))))
-
-(cl:defun %parse-one-message (raw)
-  (cl:let ((expression (%coalton-optional-value-or-nil (wire:raw-to-sexpr raw))))
-    (cl:when expression
-      (%coalton-optional-value-or-nil (msg:decode-response expression)))))
+;;; Runtime replies
 
 (cl:defun %receive-diagnostic (st diagnostic)
   (cl:unless (mine/app/diagnostics:diagnostic-stale-p diagnostic)
@@ -4745,436 +4483,8 @@ TreeFile other than an .asd file, which the tree lists before the sources."
        (cl:error ()
          (cl:list text))))))
 
-(cl:defun %set-quick-result-popup (st title text error-p)
-  "Adapt legacy reply strings at the typed Quick Result boundary."
-  (cl:let* ((state-cell (mine/app/state:get-quick-result-state st))
-            (old-state (cell:read state-cell))
-            (now (qr:quick-result-now-ms))
-            (text (cl:if (cl:stringp text) text (cl:princ-to-string text))))
-    (cell:write!
-     state-cell
-     (cl:if error-p
-            (qr:quick-result-fail old-state (cl:if (cl:stringp title) title "Error") text now)
-            (qr:quick-result-succeed-payload
-             old-state
-             (cl:handler-case
-                 (wire:raw-to-sexpr (mine/protocol/server::decode-protocol-sexp text))
-               (cl:error () None))
-             text now)))))
+;;; Editor service requests
 
-(cl:defun %quick-result-max-body-lines (screen-h)
-  (qr:quick-result-max-body-lines (cl:max 0 screen-h)))
-
-(cl:defun %quick-result-ellipsize (text width)
-  "Return TEXT clipped to WIDTH cells, appending a single-cell ellipsis if cut."
-  (cl:let ((width (cl:max 0 width)))
-    (cl:cond
-      ((cl:<= (mine/text/width:string-cell-width-cl text) width)
-       text)
-      ((cl:zerop width)
-       "")
-      (cl:t
-       (cl:let* ((ellipsis (cl:string (cl:code-char 8230)))
-                 (ellipsis-w (mine/text/width:string-cell-width-cl ellipsis))
-                 (prefix-w (cl:max 0 (cl:- width ellipsis-w)))
-                 (prefix-n (mine/text/width:string-chars-fitting-cl text 0 prefix-w)))
-         (cl:concatenate 'cl:string
-                         (cl:subseq text 0 prefix-n)
-                         ellipsis))))))
-
-(cl:defun %draw-quick-result-separator (scr row col width title style)
-  "Draw a box-style separator line with TITLE embedded."
-  (cl:let ((line-char (cl:code-char 9472)))
-    (cl:dotimes (i width)
-      (mine/term/screen:screen-set-cell scr row (cl:+ col i) line-char style))
-    (cl:when (cl:> width 2)
-      (cl:let* ((label-width (cl:max 1 (cl:- width 2)))
-                (label (%quick-result-ellipsize
-                        (cl:concatenate 'cl:string " " title " ")
-                        label-width)))
-        (mine/widget/render:draw-text-clipped
-         scr
-         (mine/widget/types:Rect (cl:1+ col) row label-width 1)
-         label
-         row
-         (cl:1+ col)
-         style)))))
-
-(cl:defun %render-quick-result-popup-cl (st scr screen-w screen-h spinner-text)
-  "Render the transient Quick Result popup near the editor caret."
-  (cl:let* ((state-cell (mine/app/state:get-quick-result-state st))
-            (now (qr:quick-result-now-ms))
-            (state (qr:quick-result-expire (cell:read state-cell) now)))
-    (cell:write! state-cell state)
-    (cl:when (qr:quick-result-visible? state now)
-      (cl:let* ((error-p (qr:quick-result-error? state))
-                (max-body-lines (%quick-result-max-body-lines screen-h))
-                (layout (qr:quick-result-layout state max-body-lines spinner-text))
-                (title (qr:layout-title layout))
-                (output-lines (qr:layout-output-lines layout))
-                (output-omitted-p (qr:layout-output-omitted? layout))
-                (separator-p (qr:layout-separator? layout))
-                (result-lines (qr:layout-result-lines layout))
-                (result-omitted-p (qr:layout-result-omitted? layout))
-                (pending-p (qr:layout-pending? layout))
-                (no-values-p (qr:layout-no-values? layout))
-                (body-lines (cl:append output-lines result-lines))
-                (max-content-w (cl:max 18 (cl:min 72 (cl:max 10 (cl:- screen-w 6)))))
-                (title-w (mine/text/width:string-cell-width-cl title))
-                (frame-title-w
-                  (mine/text/width:string-cell-width-cl
-                   (cl:concatenate 'cl:string " " title " ")))
-                (separator-title-w
-                  (cl:if separator-p
-                         (mine/text/width:string-cell-width-cl " Result ")
-                         0))
-                (max-line-w
-                  (cl:or (cl:loop :for line :in body-lines
-                                  :maximize
-                                  (mine/text/width:string-cell-width-cl line))
-                         0))
-                (content-w (cl:min
-                            max-content-w
-                            (cl:max title-w
-                                    (cl:+ frame-title-w 2)
-                                    (cl:+ separator-title-w 2)
-                                    max-line-w)))
-                (available-w (cl:max 4 (cl:- screen-w 2)))
-                (box-w (cl:min (cl:+ content-w 2) available-w))
-                (body-rows (cl:+ (cl:length output-lines)
-                                  (cl:if separator-p 1 0)
-                                  (cl:length result-lines)))
-                (box-h (cl:+ body-rows 2))
-                (anchor-col (mine/app/navigation:completion-anchor-col st cl:nil ""))
-                (anchor-row (mine/app/navigation:completion-anchor-row st cl:nil))
-                (top-limit 1)
-                (bottom-limit (cl:max 2 (cl:- screen-h 1)))
-                (below-row (cl:1+ anchor-row))
-                (fits-below (cl:<= (cl:+ below-row box-h) bottom-limit))
-                (box-y (cl:if fits-below
-                              below-row
-                              (cl:max top-limit (cl:- anchor-row box-h))))
-                (box-x (cl:min (cl:+ anchor-col 1)
-                               (cl:max 0 (cl:- screen-w box-w))))
-                (border-fg (cl:if error-p
-                                  mine/term/color:error-fg
-                                  mine/term/color:info-fg))
-                (border-style (mine/term/color:Style border-fg
-                                                       mine/term/color:panel-bg
-                                                       mine/term/color:AttrNone))
-                (title-style (mine/term/color:Style border-fg
-                                                     mine/term/color:panel-bg
-                                                     mine/term/color:AttrBold))
-                (body-style (mine/term/color:Style mine/term/color:text-fg
-                                                    mine/term/color:panel-bg
-                                                    mine/term/color:AttrNone))
-                (omitted-style (mine/term/color:Style mine/term/color:text-dimmer-fg
-                                                       mine/term/color:panel-bg
-                                                       mine/term/color:AttrItalic))
-                (no-values-style (mine/term/color:Style mine/term/color:text-dimmer-fg
-                                                         mine/term/color:panel-bg
-                                                         mine/term/color:AttrItalic))
-                (inner-rect (mine/widget/types:Rect
-                             (cl:1+ box-x)
-                             (cl:1+ box-y)
-                             (cl:max 1 (cl:- box-w 2))
-                             (cl:max 1 (cl:- box-h 2)))))
-        (mine/widget/render:draw-box scr
-                                     (mine/widget/types:Rect box-x box-y box-w box-h)
-                                     border-style)
-        (mine/widget/render:fill-rect scr inner-rect #\Space body-style)
-        (cl:let* ((title-w (cl:max 0 (cl:- box-w 4)))
-                  (frame-title
-                    (%quick-result-ellipsize
-                     (cl:concatenate 'cl:string " " title " ")
-                     title-w)))
-          (cl:when (cl:plusp title-w)
-            (mine/widget/render:draw-text-clipped
-             scr
-             (mine/widget/types:Rect (cl:+ box-x 2) box-y title-w 1)
-             frame-title
-             box-y
-             (cl:+ box-x 2)
-             title-style)))
-        (cl:let ((row (cl:1+ box-y))
-                 (inner-x (cl:1+ box-x))
-                 (inner-w (cl:- box-w 2))
-                 (output-omitted-row (cl:and output-omitted-p
-                                             (cl:1- (cl:length output-lines))))
-                 (result-omitted-row (cl:and result-omitted-p
-                                             (cl:1- (cl:length result-lines)))))
-          (cl:loop
-            :for line :in output-lines
-            :for line-index :from 0
-            :do
-            (cl:let ((clipped (%quick-result-ellipsize line inner-w))
-                     (line-style (cl:if (cl:and output-omitted-row
-                                                (cl:= line-index output-omitted-row))
-                                        omitted-style
-                                        body-style)))
-              (mine/widget/render:draw-text-clipped scr inner-rect clipped
-                                                    row inner-x line-style))
-            (cl:incf row))
-          (cl:when separator-p
-            (%draw-quick-result-separator scr row inner-x inner-w
-                                          "Result" title-style)
-            (cl:incf row))
-          (cl:loop
-            :for line :in result-lines
-            :for line-index :from 0
-            :do
-            (cl:let ((clipped (%quick-result-ellipsize line inner-w))
-                     (line-style
-                       (cl:cond
-                         (no-values-p no-values-style)
-                         ((cl:and pending-p (cl:plusp line-index))
-                          no-values-style)
-                         ((cl:and result-omitted-row
-                                  (cl:= line-index result-omitted-row))
-                          omitted-style)
-                         (cl:t body-style))))
-              (mine/widget/render:draw-text-clipped
-               scr inner-rect clipped row inner-x line-style))
-            (cl:incf row)))))))
-
-(cl:defun %debugger-display-items (st)
-  "Project typed debugger data into display rows at the renderer boundary."
-  (cl:let ((snapshot (%coalton-optional-value-or-nil
-                     (cell:read (mine/app/state:get-debugger-snapshot-cell st)))))
-    (cl:when snapshot
-      (cl:append
-       (cl:list (cl:list ':header 0 "Restarts:"))
-       (cl:mapcar (cl:lambda (restart)
-                    (cl:list ':restart (msg:restart-index restart)
-                             (cl:format cl:nil "[~D] ~A" (msg:restart-index restart)
-                                        (msg:restart-report restart))))
-                  (msg:debugger-restarts snapshot))
-       (cl:list (cl:list ':header 0 "") (cl:list ':header 0 "Backtrace:"))
-       (cl:mapcar (cl:lambda (frame)
-                    (cl:list ':frame (msg:frame-index frame) (msg:frame-description frame)))
-                  (msg:debugger-frames snapshot))))))
-
-
-(cl:defun %dbg-next-selectable (items current direction)
-  "Find the next selectable item from CURRENT in DIRECTION (+1 or -1).
-Skips :header items. Returns CURRENT if no selectable item found."
-  (cl:let ((total (cl:length items))
-           (pos (cl:+ current direction)))
-    (cl:loop :while (cl:and (cl:>= pos 0) (cl:< pos total))
-             :do (cl:let ((item (cl:nth pos items)))
-                   (cl:cond
-                     ((cl:eq (cl:first item) ':header)
-                      (cl:incf pos direction))
-                     (cl:t
-                      (cl:return-from %dbg-next-selectable pos)))))
-    current))
-
-;;; Render debugger in REPL area (CL side, uses the screen abstraction)
-
-(cl:defun %make-rgb-style (r g b br bg bb attr-idx)
-  "Create a Coalton Style value with RGB fg and bg colors."
-  (mine/term/color::Style
-   (mine/term/color::ColorRGB r g b)
-   (mine/term/color::ColorRGB br bg bb)
-   attr-idx))
-
-(cl:defun %wrap-line-to-width (line max-w)
-  "Wrap LINE to at most MAX-W chars each; returns list of pieces."
-  (cl:cond
-    ((cl:or (cl:not (cl:stringp line)) (cl:zerop (cl:length line)))
-     (cl:list ""))
-    ((cl:<= (cl:length line) max-w)
-     (cl:list line))
-    (cl:t
-     (cl:loop :with len = (cl:length line)
-              :for start :from 0 :below len :by max-w
-              :for end = (cl:min len (cl:+ start max-w))
-              :collect (cl:subseq line start end)))))
-
-(cl:defun %wrap-text-to-width (text max-w)
-  "Split TEXT on newlines then wrap each line to MAX-W, returning a flat list."
-  (cl:when (cl:< max-w 1) (cl:setf max-w 1))
-  (cl:let ((result cl:nil)
-           (len (cl:length text)))
-    (cl:loop :for start = 0 :then (cl:1+ end)
-             :for end = (cl:position #\Newline text :start start)
-             :for raw = (cl:subseq text start (cl:or end len))
-             :do (cl:dolist (piece (%wrap-line-to-width raw max-w))
-                   (cl:push piece result))
-             :while end)
-    (cl:nreverse result)))
-
-(cl:defun %build-debugger-lines (cond-text items body-w)
-  "Build a flat list of display lines for the debugger body.
-Each line is (:cond text), (:blank), (:header text), or (:item idx kind label),
-where IDX is the index of the item in ITEMS."
-  (cl:let ((lines cl:nil))
-    (cl:dolist (line (%wrap-text-to-width cond-text body-w))
-      (cl:push (cl:list ':cond line) lines))
-    (cl:when items
-      (cl:push (cl:list ':blank) lines)
-      (cl:loop :for item :in items
-               :for i :from 0
-               :do (cl:let ((kind (cl:first item))
-                            (label (cl:third item)))
-                     (cl:cond
-                       ((cl:eq kind ':header)
-                        (cl:push (cl:list ':header label) lines))
-                       (cl:t
-                        (cl:push (cl:list ':item i kind label) lines))))))
-    (cl:nreverse lines)))
-
-(cl:defun %dbg-selected-line-index (lines selected)
-  "Return the line index whose :item refers to SELECTED, or NIL."
-  (cl:loop :for line :in lines
-           :for li :from 0
-           :when (cl:and (cl:eq (cl:first line) ':item)
-                         (cl:= (cl:second line) selected))
-             :return li))
-
-(cl:defun %render-debugger-in-repl-cl (st scr rect)
-  "Render the debugger view into the given rect using the screen abstraction."
-  (cl:let* ((x (mine/widget/types::rect/rect-_0 rect))
-            (y (mine/widget/types::rect/rect-_1 rect))
-            (w (mine/widget/types::rect/rect-_2 rect))
-            (h (mine/widget/types::rect/rect-_3 rect))
-            (cond-text (coalton/cell:read (mine/app/state:get-debugger-condition-cell st)))
-            (items (%debugger-display-items st))
-            (selected (coalton/cell:read (mine/app/state:get-debugger-selected-cell st)))
-            (scroll-cell (mine/app/state:get-debugger-scroll-cell st))
-            (follow-cell (mine/app/state:get-debugger-follow-cell st))
-            (raw-scroll (coalton/cell:read scroll-cell))
-            (follow? (coalton/cell:read follow-cell))
-            (max-y (cl:+ y h))
-            ;; Styles
-            (title-style    (%make-rgb-style 255 80 80 40 42 48 mine/term/color::AttrBold))
-            (text-style     (%make-rgb-style 200 200 200 40 42 48 mine/term/color::AttrNone))
-            (restart-style  (%make-rgb-style 120 220 120 40 42 48 mine/term/color::AttrNone))
-            (dim-style      (%make-rgb-style 100 100 100 40 42 48 mine/term/color::AttrNone))
-            (sel-style      (%make-rgb-style 200 200 200 50 60 90 mine/term/color::AttrNone))
-            (footer-style   (%make-rgb-style 255 255 95 40 42 48 mine/term/color::AttrBold))
-            (header-style   (%make-rgb-style 255 255 95 40 42 48 mine/term/color::AttrBold))
-            (track-style    (%make-rgb-style 90 90 90 40 42 48 mine/term/color::AttrNone))
-            (thumb-style    (%make-rgb-style 180 180 180 40 42 48 mine/term/color::AttrNone))
-            ;; Layout: title at y, footer at (max-y - 1), body in between.
-            (title-row y)
-            (footer-row (cl:1- max-y))
-            (body-start (cl:1+ title-row))
-            (body-end footer-row) ;; exclusive
-            (body-h (cl:max 0 (cl:- body-end body-start)))
-            ;; Reserve last column for scrollbar; leading indent leaves 1.
-            (sb-col (cl:1- (cl:+ x w)))
-            (body-w (cl:max 1 (cl:- w 2)))
-            ;; Build flat list of body lines.
-            (lines (%build-debugger-lines cond-text items body-w))
-            (total-lines (cl:length lines))
-            (max-scroll (cl:max 0 (cl:- total-lines body-h)))
-            (scroll (cl:min (cl:max 0 raw-scroll) max-scroll)))
-    ;; Follow selection: adjust scroll so the selected item is in view.
-    (cl:when follow?
-      (cl:let ((sel-line (%dbg-selected-line-index lines selected)))
-        (cl:when (cl:and sel-line (cl:plusp body-h))
-          (cl:cond
-            ((cl:< sel-line scroll)
-             (cl:setf scroll sel-line))
-            ((cl:>= sel-line (cl:+ scroll body-h))
-             (cl:setf scroll (cl:1+ (cl:- sel-line body-h))))))
-        (cl:setf scroll (cl:min (cl:max 0 scroll) max-scroll))
-        (coalton/cell:write! follow-cell cl:nil)))
-    ;; Clear the area.
-    (mine/widget/render::fill-rect scr rect #\Space text-style)
-    ;; Title row.
-    (cl:when (cl:< title-row max-y)
-      (mine/term/screen::screen-set-string scr title-row (cl:1+ x) "DEBUGGER" title-style))
-    ;; Body lines.
-    (cl:loop :for row :from body-start :below body-end
-             :for li :from scroll
-             :while (cl:< li total-lines)
-             :do (cl:let* ((line (cl:nth li lines))
-                           (kind (cl:first line)))
-                   (cl:case kind
-                     (:cond
-                      (mine/term/screen::screen-set-string scr row (cl:1+ x)
-                        (cl:second line) text-style))
-                     (:blank
-                      (cl:values))
-                     (:header
-                      (mine/term/screen::screen-set-string scr row (cl:1+ x)
-                        (cl:format cl:nil "  ~A" (cl:second line)) header-style))
-                     (:item
-                      (cl:let* ((item-idx (cl:second line))
-                                (item-kind (cl:third line))
-                                (label (cl:fourth line))
-                                (is-sel (cl:= item-idx selected))
-                                (base-style (cl:if (cl:eq item-kind ':restart)
-                                                   restart-style dim-style))
-                                (style (cl:if is-sel sel-style base-style))
-                                (prefix (cl:if is-sel "> " "  "))
-                                (avail (cl:max 0 (cl:- body-w 2)))
-                                (clipped (cl:subseq label 0 (cl:min (cl:length label) avail))))
-                        (cl:when is-sel
-                          (mine/widget/render::fill-rect scr
-                            (mine/widget/types::Rect x row (cl:max 1 (cl:1- w)) 1) #\Space sel-style))
-                        (mine/term/screen::screen-set-string scr row (cl:1+ x)
-                          (cl:concatenate 'cl:string prefix clipped) style))))))
-    ;; Scrollbar on right edge of body.
-    (cl:when (cl:and (cl:> body-h 0) (cl:> w 1) (cl:> total-lines body-h))
-      (mine/widget/render::draw-scrollbar scr sb-col body-start body-h
-                                          total-lines scroll
-                                          track-style thumb-style))
-    ;; Footer.
-    (cl:when (cl:< y footer-row)
-      (mine/term/screen::screen-set-string scr footer-row (cl:1+ x)
-        "Up/Down: navigate  Enter/0-9: restart  q: abort" footer-style))
-    ;; Write back clamped scroll and cache geometry for navigation / mouse.
-    (coalton/cell:write! scroll-cell scroll)
-    (coalton/cell:write! (mine/app/state:get-debugger-body-h-cell st) body-h)
-    (coalton/cell:write! (mine/app/state:get-debugger-total-cell st) total-lines)
-    (cl:values)))
-
-;;; Pending async requests (for subprocess queries that bypass REPL display)
-
-(cl:defun %register-pending-request (st rid metadata)
-  (requests:request-register! (mine/app/state:get-requests st) rid metadata))
-
-(cl:defun %pop-pending-request (st rid)
-  (%coalton-optional-value-or-nil
-   (requests:request-take! (mine/app/state:get-requests st) rid)))
-
-(cl:defun %next-request-id-cl (st)
-  (msg:request-id-value (next-request-id! st)))
-
-(cl:defun %send-to-background-subprocess (st request)
-  "The socket is native; the outgoing message remains a checked Coalton Request."
-  (cl:let* ((manager (mine/app/state:get-runtime-mgr st))
-            (conn (mine/protocol/lifecycle::%runtime-ensure-background-connection-raw manager)))
-    (cl:when conn
-      (%start-background-proto-reader-cl st conn)
-      (cl:cond
-        ((client:connection-send-checked! conn request)
-         cl:t)
-        (cl:t
-         (%clear-background-protocol-state st)
-         cl:nil)))))
-
-(cl:defun %sync-runtime-request (st request cl:&optional (timeout-seconds 0.15))
-  "Use a short-lived connection and a bounded budget for editor metadata."
-  (cl:let* ((manager (mine/app/state:get-runtime-mgr st))
-            (process (mine/protocol/lifecycle::%runtime-manager-process manager))
-            (port (mine/protocol/lifecycle::%runtime-manager-port manager))
-            (conn cl:nil))
-    (cl:when (cl:and process (sb-ext:process-alive-p process) (cl:plusp port))
-      (cl:unwind-protect
-           (cl:handler-case
-               (sb-ext:with-timeout timeout-seconds
-                 (cl:setf conn (mine/protocol/lifecycle::%runtime-open-connection port))
-                 (cl:when (client:connection-send-checked! conn request)
-                   (mine/protocol/server::read-message (mine/protocol/client::%connection-stream conn))))
-             (sb-ext:timeout () cl:nil)
-             (cl:error () cl:nil))
-        (cl:when conn
-          (cl:ignore-errors (mine/bindings/socket:socket-close (mine/protocol/client::%connection-stream conn)))
-          (client:connection-deactivate! conn))))))
 (cl:defun %optional-ufix (value)
   (cl:if (cl:and (cl:integerp value) (cl:>= value 0))
          (coalton:Some value)
@@ -5206,14 +4516,12 @@ where IDX is the index of the item in ITEMS."
                                  cl:&optional (timeout-seconds 0.15))
   "Synchronously ask the runtime image for indentation rules for HEADS.
 FALLBACK-PACKAGE-NAME applies while PACKAGE-NAME does not exist in the runtime."
-  (cl:let* ((rid (%next-request-id-cl st))
-            (reply (%sync-runtime-request
-                    st
-                    (msg:ReqIndentRules (msg:RequestId rid) heads package-name fallback-package-name)
-                    timeout-seconds)))
+  (cl:let* ((req-id (next-request-id! st))
+            (request (msg:ReqIndentRules req-id heads package-name fallback-package-name))
+            (reply (session:sync-request st request timeout-seconds)))
     (cl:when (cl:and (cl:consp reply)
                      (cl:eq (cl:first reply) ':return)
-                     (cl:eql (cl:second reply) rid))
+                     (cl:eql (cl:second reply) (msg:request-id-value req-id)))
       (cl:let ((payload (cl:third reply)))
         (cl:when (cl:and (cl:consp payload) (cl:eq (cl:first payload) ':ok))
           (cl:mapcar #'%indent-rule-from-spec (cl:second payload)))))))
@@ -5235,26 +4543,15 @@ FALLBACK-PACKAGE-NAME applies while PACKAGE-NAME does not exist in the runtime."
                                            heads package fallback-package-name)))))
          (Tuple package rules)))
      batches)))
-(cl:defun %send-quick-result-interrupt-cl (st target-id)
-  (cl:let ((rid (%next-request-id-cl st)))
-    (%register-pending-request st rid requests:PendingDiscard)
-    (cl:let ((sent (%send-to-background-subprocess
-                    st (msg:ReqInterruptRequest (msg:RequestId rid) (msg:RequestId target-id)))))
-      (cl:unless sent (%pop-pending-request st rid))
-      sent)))
 
 (cl:defun %request-symbol-hint (st sym-name pkg-name)
   (cl:let* ((cache (mine/app/state:get-requests st))
-            (rid (%next-request-id-cl st)))
-    (requests:request-set-hint-context! cache (Some (Tuple sym-name pkg-name)))
-    (requests:request-set-hint-id! cache (Some rid))
-    (requests:request-set-hint-text! cache "")
-    (%register-pending-request st rid (requests:PendingHint sym-name pkg-name))
-    (cl:unless (%send-to-background-subprocess
-                st (msg:ReqCoaltonTypeOf (msg:RequestId rid) sym-name pkg-name))
-      (%pop-pending-request st rid)
-      (requests:request-set-hint-id! cache None)
-      (requests:request-set-hint-context! cache None))))
+            (req-id (next-request-id! st))
+            (sent (session:send-background st req-id (msg:ReqCoaltonTypeOf req-id sym-name pkg-name)
+                                           (requests:PendingHint sym-name pkg-name))))
+    (requests:request-set-hint-context! cache (cl:if sent (Some (Tuple sym-name pkg-name)) None))
+    (requests:request-set-hint-id! cache (cl:if sent (Some (msg:request-id-value req-id)) None))
+    (requests:request-set-hint-text! cache "")))
 
 (cl:defun %update-hint-if-changed (st sym-name pkg-name)
   (cl:let ((cache (mine/app/state:get-requests st)))
@@ -5289,10 +4586,8 @@ FALLBACK-PACKAGE-NAME applies while PACKAGE-NAME does not exist in the runtime."
     (cl:when (cl:> (cl:- now (requests:request-heap-time cache))
                      (cl:* 2 cl:internal-time-units-per-second))
       (requests:request-set-heap-time! cache now)
-      (cl:let ((rid (%next-request-id-cl st)))
-        (%register-pending-request st rid requests:PendingHeap)
-        (cl:unless (%send-to-background-subprocess st (msg:ReqHeapInfo (msg:RequestId rid)))
-          (%pop-pending-request st rid))))))
+      (cl:let ((req-id (next-request-id! st)))
+        (session:send-background st req-id (msg:ReqHeapInfo req-id) requests:PendingHeap)))))
 
 (cl:defun %apply-heap-response (st payload)
   (cl:when (cl:eq (cl:first payload) ':ok)
@@ -5307,13 +4602,11 @@ FALLBACK-PACKAGE-NAME applies while PACKAGE-NAME does not exist in the runtime."
                     (cl:round (cl:* 100 (cl:/ (cl:car pair) (cl:cdr pair))))))))))
 
 (cl:defun %request-remote-definition (st sym-name pkg-name cur-path cur-pos)
-  (cl:let ((rid (%next-request-id-cl st)))
-    (%register-pending-request st rid
-      (requests:PendingDefinition (requests:SourceLocation cur-path cur-pos)))
-    (cl:unless (%send-to-background-subprocess
-                st (msg:ReqFindDefinition (msg:RequestId rid) sym-name pkg-name))
-      (%pop-pending-request st rid)
-      (%status-msg st "No runtime connection"))))
+  (cl:let ((req-id (next-request-id! st))
+           (origin (requests:SourceLocation cur-path cur-pos)))
+    (cl:unless (session:send-background st req-id (msg:ReqFindDefinition req-id sym-name pkg-name)
+                                        (requests:PendingDefinition origin))
+      (user-error! st "No runtime connection"))))
 
 (cl:defun %apply-definition-response (st origin payload)
   (cl:cond
@@ -5331,14 +4624,9 @@ FALLBACK-PACKAGE-NAME applies while PACKAGE-NAME does not exist in the runtime."
           (mine/app/navigation:jump-to-document-key
            st (mine/app/diagnostics:remap-runtime-source-filepath file) offset))
          (cl:t
-          (%status-msg st "No definition found")))))
+          (user-error! st "No definition found")))))
     (cl:t
-     (%status-msg st (cl:format cl:nil "~A" (cl:or (cl:second payload) "No definition found"))))))
-
-(cl:defun %status-msg (st text)
-  (coalton/cell:write!
-   (mine/app/state:get-pending-error-cell st)
-   (coalton:Some text)))
+     (user-error! st (cl:format cl:nil "~A" (cl:or (cl:second payload) "No definition found"))))))
 
 (cl:defun %coalton-optional-value-or-nil (value)
   "Return NIL for Coalton None, otherwise return the wrapped value."
@@ -5347,17 +4635,6 @@ FALLBACK-PACKAGE-NAME applies while PACKAGE-NAME does not exist in the runtime."
          (coalton-impl/runtime/optional:unwrap-cl-some value)))
 
 ;;; Async symbol completion
-
-(cl:defun %request-completion (st)
-  "Capture the whole editing context before sending an asynchronous completion."
-  (cl:let ((snapshot (%coalton-optional-value-or-nil (%completion-snapshot st))))
-    (cl:when (cl:and snapshot (cl:plusp (cl:length (requests:snapshot-prefix snapshot))))
-      (cl:let ((rid (%next-request-id-cl st)))
-        (%register-pending-request st rid (requests:PendingCompletion snapshot))
-        (cl:unless (%send-to-background-subprocess
-                    st (msg:ReqComplete (msg:RequestId rid) (requests:snapshot-prefix snapshot)
-                                         (requests:snapshot-package snapshot) 200))
-          (%pop-pending-request st rid))))))
 
 (cl:defun %handle-completion-response (st payload saved-prefix is-repl)
   "Process the :complete response: build candidates, compute common prefix,
