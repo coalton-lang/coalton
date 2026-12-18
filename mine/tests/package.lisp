@@ -7,6 +7,7 @@
    (#:gap #:mine/buffer/gap)
    (#:indent #:mine/syntax/indent)
    (#:input #:mine/term/input)
+   (#:term #:mine/term/terminal)
    (#:cursor #:mine/edit/cursor)
    (#:ops #:mine/edit/operations)
    (#:undo #:mine/edit/undo)
@@ -58,6 +59,9 @@
                   check-resize-sequence-emits-resize
                   check-resize-sequence-consumes-before-next-key
                   check-partial-resize-sequence-is-preserved
+                  check-terminal-utf8-boundaries
+                  check-bracketed-paste-across-reads
+                  check-best-effort-escape-deadline
                   check-terminal-input-zero-timeout-is-nonblocking
                   check-indent-hunchentoot-style-handler-body
                   check-indent-multiple-value-bind-special-form

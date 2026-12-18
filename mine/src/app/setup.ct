@@ -2,6 +2,7 @@
   (:use #:coalton #:coalton-prelude)
   (:local-nicknames
    (#:cell #:coalton/cell)
+   (#:str #:coalton/string)
    (#:term #:mine/term/terminal)
    (#:screen #:mine/term/screen)
    (#:input #:mine/term/input)
@@ -123,19 +124,12 @@
        (cl:format cl:nil "~C[2J" (cl:code-char 27)))
       (cl:values)))
 
-  (declare %read-event (term:Terminal -> input:InputEvent))
-  (define (%read-event terminal)
-    "Read a single input event, ignoring internal wakeups."
-    (let events = (term:terminal-read-input terminal))
-    (match events
-      ((Cons ev _) ev)
-      ((Nil) (%read-event terminal))))
-
   (declare %wait-with-redraw (term:Terminal * (screen:Screen -> Void) -> Void))
   (define (%wait-with-redraw terminal draw-fn)
     "Wait for any key, redrawing on terminal resize."
-    (let ev = (%read-event terminal))
+    (let ev = (term:terminal-wait-for-key terminal))
     (match ev
+      ((input:IEvPaste _) (%wait-with-redraw terminal draw-fn))
       ((input:IEvResize _ _)
        (%handle-resize! terminal)
        (draw-fn (.terminal-screen terminal))
@@ -186,7 +180,7 @@
                          * (List String) * UFix * UFix * UFix * UFix -> UFix))
   (define (select-loop terminal scr title description options row center-col selected n)
     "Read keys and update selection until Enter is pressed. Redraws on resize."
-    (let ev = (%read-event terminal))
+    (let ev = (term:terminal-wait-for-key terminal))
     (cond
       ((%exit-key? ev)
        (term:terminal-shutdown terminal)
@@ -342,16 +336,6 @@
 
   ;;; Text input
 
-  (declare %str-insert-char (String * UFix * Char -> String))
-  (define (%str-insert-char text pos ch)
-    "Insert CH into TEXT at position POS."
-    (lisp (-> String) (text pos ch)
-      (cl:let ((len (cl:length text)))
-        (cl:concatenate 'cl:string
-                        (cl:subseq text 0 (cl:min pos len))
-                        (cl:string ch)
-                        (cl:subseq text (cl:min pos len))))))
-
   (declare %str-delete-char (String * UFix -> String))
   (define (%str-delete-char text pos)
     "Delete the character before POS in TEXT."
@@ -430,7 +414,7 @@
                        title description text cursor-pos in-buttons button cands)
     (term:terminal-flush terminal)
     (let len = (lisp (-> UFix) (text) (cl:length text)))
-    (let ev = (%read-event terminal))
+    (let ev = (term:terminal-wait-for-key terminal))
     (cond
       ((%exit-key? ev)
        (term:terminal-shutdown terminal)
@@ -454,6 +438,12 @@
          (_ (%text-input-loop terminal title description text cursor-pos True button Nil))))
       (True
        ;; Text input
+       (let insert = (fn (s)
+                       (match (str:split-at cursor-pos text)
+                         ((Tuple before after)
+                          (%text-input-loop terminal title description
+                                            (<> before (<> s after))
+                                            (+ cursor-pos (str:length s)) False 0 Nil)))))
        (match ev
          ((input:IEvKey (input:KeyEnter) _) text)
          ((input:IEvKey (input:KeyEscape) _) "")
@@ -483,10 +473,8 @@
           (%text-input-loop terminal title description text 0 False 0 Nil))
          ((input:IEvKey (input:KeyEnd) _)
           (%text-input-loop terminal title description text len False 0 Nil))
-         ((input:IEvKey (input:KeyChar c) _)
-          (%text-input-loop terminal title description
-                            (%str-insert-char text cursor-pos c)
-                            (+ cursor-pos 1) False 0 Nil))
+         ((input:IEvKey (input:KeyChar c) _) (insert (into c)))
+         ((input:IEvPaste s) (insert s))
          ((input:IEvResize _ _)
           (%handle-resize! terminal)
           (%text-input-loop terminal title description text cursor-pos False 0 Nil))
@@ -783,7 +771,7 @@
   (declare %wait-key-only (term:Terminal * (screen:Screen -> Void) -> Void))
   (define (%wait-key-only terminal draw-fn)
     "Wait for a keyboard key, ignoring mouse events. Redraws on resize."
-    (let ev = (%read-event terminal))
+    (let ev = (term:terminal-wait-for-key terminal))
     (cond
       ((%exit-key? ev)
        (term:terminal-shutdown terminal)
@@ -799,6 +787,7 @@
           (%wait-key-only terminal draw-fn))
          ((input:IEvMouse _ _ _ _)
           (%wait-key-only terminal draw-fn))
+         ((input:IEvPaste _) (%wait-key-only terminal draw-fn))
          (_ (values))))))
 
   ;;; Main entry point

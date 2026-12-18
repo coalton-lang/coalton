@@ -620,6 +620,10 @@ Returns the next row after all drawn lines."
       ;; Other mouse: ignore
       ((input:IEvMouse _ _ _ _)
        (%tutorial-loop term buffer cs mod-idx ch-idx focus status))
+      ((input:IEvPaste text)
+       (when (and (> n-ch 0) (== focus 0))
+         (ops:insert-string! buffer (buf:buffer-undo buffer) cs text))
+       (%tutorial-loop term buffer cs mod-idx ch-idx focus status))
       ;; Keys
       ((input:IEvKey key mod)
        (cond

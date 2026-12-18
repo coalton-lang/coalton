@@ -25,6 +25,7 @@
    #:minibuffer-footer-hint
    #:minibuffer-set-footer-hint!
    #:minibuffer-handle-key!
+   #:minibuffer-paste!
    #:minibuffer-cancel!
    ))
 
@@ -161,14 +162,22 @@ ON-NEXT-FN/ON-PREV-FN fire on Down/Up. Enter/Ctrl+g dismiss."
           (cell:write! (.completions mb) candidates)
           (values))))))
 
-  (declare %delegate-key! (Minibuffer * input:Key * input:Modifier -> wt:EventResult))
-  (define (%delegate-key! mb key modifier)
+  (declare %after-edit! (Minibuffer -> Void))
+  (define (%after-edit! mb)
     (cell:write! (.completions mb) Nil)
-    (let result = (widget-input:input-widget-handle-key! (.input-widget mb) key modifier))
-    ;; Fire on-change if text was modified
     (match (cell:read (.on-change mb))
       ((Some ocfn) (ocfn (widget-input:input-widget-text (.input-widget mb))))
-      ((None) (values)))
+      ((None) (values))))
+
+  (declare minibuffer-paste! (Minibuffer * String -> Void))
+  (define (minibuffer-paste! mb text)
+    (widget-input:input-widget-insert-string! (.input-widget mb) text)
+    (%after-edit! mb))
+
+  (declare %delegate-key! (Minibuffer * input:Key * input:Modifier -> wt:EventResult))
+  (define (%delegate-key! mb key modifier)
+    (let result = (widget-input:input-widget-handle-key! (.input-widget mb) key modifier))
+    (%after-edit! mb)
     result)
 
   (declare %is-repeat-key? (Minibuffer * input:Key -> Boolean))
