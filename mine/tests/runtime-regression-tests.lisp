@@ -938,12 +938,14 @@
 ;;; production manager, client, protocol server, and OS process adapters.
 
 (defun %runtime-child-source-directories ()
-  (remove-duplicates
-   (loop for name in (asdf:registered-systems)
-         for system = (asdf:find-system name nil)
-         for source = (and system (asdf:system-source-file system))
-         when source collect (uiop:pathname-directory-pathname source))
-   :test #'equal))
+  (let ((directories nil))
+    (asdf:map-systems
+     (lambda (system)
+       (let ((source (asdf:system-source-file system)))
+         (when source
+           (pushnew (uiop:pathname-directory-pathname source)
+                    directories :test #'equal)))))
+    (nreverse directories)))
 
 (defun %call-with-runtime-process (function)
   (uiop:with-temporary-file (:stream bootstrap :pathname bootstrap-path :type "lisp")
