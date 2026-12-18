@@ -1309,24 +1309,14 @@ Uses a dedicated Beam request so diagnostics can stream independently."
           (progn (%send-request! st conn req) (values))
           (values))))))
 
-  (declare %unsaved-project-buffers (MineState -> List buf:Buffer))
-  (define (%unsaved-project-buffers st)
-    "Return the unsaved documents within the open project's directory."
-    (match (cell:read (.ms-project-asd-path st))
-      ((None) Nil)
-      ((Some asd)
-       (let project-dir =
-         (lisp (-> String) (asd)
-           (cl:namestring
-            (cl:make-pathname :name cl:nil :type cl:nil :defaults asd))))
-       (list:filter buf:buffer-dirty?
-                    (mgr:bufmgr-buffers-under-path (.ms-bufmgr st) project-dir)))))
-
-  (declare %save-project-files! (MineState * term:Terminal * String -> Boolean))
-  (define (%save-project-files! st term button)
-    "Before an operation that reads the project from disk, offer to save its edits.
+  (declare %save-project-files! (MineState * term:Terminal * String * String -> Boolean))
+  (define (%save-project-files! st term asd button)
+    "Offer to save edits under the selected .asd file's directory.
 Return False on cancellation or a failed save."
-    (match (%unsaved-project-buffers st)
+    (let directory = (lisp (-> String) (asd)
+                       (cl:namestring (uiop:pathname-directory-pathname asd))))
+    (let buffers = (mgr:bufmgr-buffers-under-path (.ms-bufmgr st) directory))
+    (match (list:filter buf:buffer-dirty? buffers)
       ((Nil) True)
       (unsaved
        (let count = (length unsaved))
@@ -1344,8 +1334,11 @@ Return False on cancellation or a failed save."
 
   (declare beam-project! (MineState * term:Terminal -> Void))
   (define (beam-project! st term)
-    (when (%save-project-files! st term "Save and Beam")
-      (load-project-system! st)))
+    (match (cell:read (.ms-project-asd-path st))
+      ((None) (user-error! st "No project system loaded"))
+      ((Some asd)
+       (when (%save-project-files! st term asd "Save and Beam")
+         (load-project-system! st)))))
 
 ;;; Debugger helpers (Coalton wrappers around thin CL)
 
@@ -2045,176 +2038,28 @@ Uses the preceding (in-package ...) form to determine the compilation package."
       ((Ok asd-path) (open-project-at-path! st asd-path))
       ((Err msg) (user-error! st msg))))
 
-;;; Build progress dialog
-
-  (declare %spawn-build-process (String * String * String -> Optional NativeBox))
-  (define (%spawn-build-process script-path log-path heap-size)
-    "Spawn a build subprocess. Returns a NativeBox holding (process . log-stream) or None."
-    (lisp (-> (Optional NativeBox)) (script-path log-path heap-size)
-      (%spawn-build-process-cl script-path log-path heap-size)))
-
-  (declare %build-progress-dialog
-           (MineState * term:Terminal * String * String * String * String -> Void))
-  (define (%build-progress-dialog st term script-path log-path output-path heap-size)
-    "Spawn a build subprocess and show progress. Blocks until build completes."
-    (let scr = (.terminal-screen term))
-    (match (%spawn-build-process script-path log-path heap-size)
-      ((None)
-       (user-error! st "Failed to start build process"))
-      ((Some proc-box)
-       (%build-progress-loop term scr proc-box (the (List String) Nil) 0)
-       ;; Clean up
-       (let exit-code =
-         (lisp (-> UFix) (proc-box)
-           (cl:let* ((pair (mine/app/state::%native-box-value proc-box))
-                     (proc (cl:car pair))
-                     (log-stream (cl:cdr pair)))
-             (cl:handler-case (cl:close log-stream) (cl:error () cl:nil))
-             (cl:or (sb-ext:process-exit-code proc) 1))))
-       (cond
-         ((== exit-code 0)
-          ;; Patch the Mach-O code signature to ad-hoc.  save-lisp-and-die
-          ;; copies the build binary's signature verbatim; when run from
-          ;; the mine-app sidecar (Tauri-signed), the appended core data
-          ;; invalidates the developer signature on ARM64 macOS.
-          (lisp (-> Void) (output-path)
-            (mine/app/build::%patch-macho-codesig output-path)
-            (cl:values))
-          (status:statusbar-set-message! (.ms-status st)
-                                         (<> "Build succeeded: " output-path)))
-         (True
-          (user-error! st (<> "Build failed. See log: " log-path)))))))
-
-  (declare %build-progress-loop
-           (term:Terminal * screen:Screen * NativeBox * (List String) * UFix -> Void))
-  (define (%build-progress-loop term scr proc-box lines _scroll)
-    "Read subprocess output and display progress."
-    (let cols = (term:terminal-cols term))
-    (let rows = (term:terminal-rows term))
-    ;; Read any available output lines
-    (let new-lines =
-      (lisp (-> (List String)) (proc-box)
-        (cl:let* ((pair (mine/app/state::%native-box-value proc-box))
-                  (proc (cl:car pair))
-                  (log-stream (cl:cdr pair))
-                  (stdout (sb-ext:process-output proc))
-                  (result cl:nil))
-          (cl:loop
-            (cl:unless (cl:listen stdout) (cl:return))
-            (cl:let ((line (cl:read-line stdout cl:nil cl:nil)))
-              (cl:unless line (cl:return))
-              (cl:push line result)
-              ;; Write to log
-              (cl:handler-case
-                  (cl:progn (cl:write-line line log-stream)
-                            (cl:force-output log-stream))
-                (cl:error () cl:nil))))
-          (cl:nreverse result))))
-    (let all-lines = (append lines new-lines))
-    (let n-lines = (list:length all-lines))
-    ;; Check if process is done
-    (let done =
-      (lisp (-> Boolean) (proc-box)
-        (cl:let ((proc (cl:car (mine/app/state::%native-box-value proc-box))))
-          (cl:if (sb-ext:process-alive-p proc) False True))))
-    ;; Render progress box
-    (let box-w = (min 76 (- cols 4)))
-    (let box-h = (min 24 (- rows 4)))
-    (let bx = (lisp (-> UFix) (cols box-w) (cl:max 0 (cl:floor (cl:- cols box-w) 2))))
-    (let by = (lisp (-> UFix) (rows box-h) (cl:max 0 (cl:floor (cl:- rows box-h) 2))))
-    (let inner-w = (- box-w 2))
-    (let inner-h = (- box-h 4))
-    (let bg = (color:Style color:text-fg
-                           color:field-bg color:AttrNone))
-    (let border-s = (color:Style color:border-fg
-                                 color:panel-bg color:AttrNone))
-    (let text-s = (color:Style color:text-dim-fg
-                               color:field-bg color:AttrNone))
-    (let title-s = (color:Style color:accent-fg
-                                color:panel-bg color:AttrBold))
-    (render:draw-box scr (wt:Rect bx by box-w box-h) border-s)
-    (render:fill-rect scr (wt:Rect (+ bx 1) (+ by 1) inner-w (- box-h 2)) #\Space bg)
-    (let title = (if done "Build Complete" "Building..."))
-    (screen:screen-set-string scr (+ by 1) (+ bx 3) title title-s)
-    ;; Auto-scroll to bottom
-    (let view-scroll = (if (> n-lines inner-h) (- n-lines inner-h) 0))
-    ;; Render visible lines
-    (%render-build-lines scr all-lines (+ bx 1) (+ by 2) inner-w inner-h view-scroll text-s 0)
-    (screen:screen-hide-cursor scr)
-    (when done
-      (screen:screen-set-string scr (+ by (- box-h 2)) (+ bx 2) "Press any key to close"
-                                (color:Style color:text-dimmer-fg color:field-bg color:AttrItalic)))
-    (term:terminal-flush term)
-    (cond
-      (done
-       (let ev = (term:terminal-wait-for-key term))
-       (match ev
-         ((input:IEvResize _ _)
-          (dialogs:handle-dialog-resize! term)
-          (%build-progress-loop term (.terminal-screen term) proc-box all-lines view-scroll))
-         (_ (values))))
-      (True
-       ;; Short sleep then check for key events (non-blocking)
-       (lisp (-> Void) () (cl:sleep 0.1) (cl:values))
-       ;; Check for resize
-       (let new-cols = (term:terminal-cols term))
-       (let new-rows = (term:terminal-rows term))
-       (term:terminal-update-size! term)
-       (when (or (/= new-cols (term:terminal-cols term))
-                 (/= new-rows (term:terminal-rows term)))
-         (screen:screen-resize (.terminal-screen term)
-                               (term:terminal-cols term)
-                               (term:terminal-rows term)))
-       (%build-progress-loop term (.terminal-screen term) proc-box all-lines view-scroll))))
-
-  (declare %render-build-lines
-           (screen:Screen * (List String) * UFix * UFix * UFix * UFix * UFix * color:Style * UFix -> Void))
-  (define (%render-build-lines scr lines x y w h scroll style row)
-    "Render build output lines into the progress area."
-    (when (< row h)
-      (let line-idx = (+ scroll row))
-      (match (if (< line-idx (list:length lines)) (Some (list:nth line-idx lines)) None)
-        ((Some line)
-         (let display = (lisp (-> String) (line w)
-                          (cl:if (cl:> (cl:length line) w)
-                                 (cl:subseq line 0 w)
-                                 line)))
-         (screen:screen-set-string scr (+ y row) x display style))
-        ((None) (values)))
-      (%render-build-lines scr lines x y w h scroll style (+ row 1))))
-
-
 ;;; Build Executable entry point
 
   (declare build-executable! (MineState * term:Terminal -> Void))
   (define (build-executable! st term)
-    "Show the Build Executable form and run the build if confirmed."
-    (let asd-path = (match (cell:read (.ms-project-asd-path st))
-                      ((Some p) p) ((None) "")))
-    (let system-name = (match (cell:read (.ms-project-system st))
-                         ((Some s) s) ((None) "")))
-    (let default-output =
-      (lisp (-> String) (asd-path system-name)
-        (cl:if (cl:string= asd-path "")
-               system-name
-               (cl:let ((dir (cl:directory-namestring asd-path)))
-                 (cl:concatenate 'cl:string dir system-name
-                                 #+win32 ".exe" #-win32 "")))))
-    (let log-path =
-      (lisp (-> String) ()
-        (cl:format cl:nil "~Amine-build.log" (uiop:temporary-directory))))
-    (let default-entry = (build:guess-entry-point asd-path system-name))
+    (let project = (coalton/optional:from-some-or "" (cell:read (.ms-project-asd-path st))))
+    (let system = (coalton/optional:from-some-or "" (cell:read (.ms-project-system st))))
     (render-app st term)
-    (match (dialogs:build-form-dialog term asd-path default-output log-path default-entry "2048")
+    (match (build:prompt term project system)
+      ((None) (status:statusbar-set-message! (.ms-status st) "Build cancelled"))
       ((Some (Tuple (Tuple asd output) (Tuple logf (Tuple entry heap))))
-       (cond
-         ((== entry "")
-          (user-error! st "Build cancelled: entry point is required"))
-         (True
-          (let script = (build:write-build-script asd output entry))
-          (%build-progress-dialog st term script logf output heap))))
-      ((None)
-       (status:statusbar-set-message! (.ms-status st) "Build cancelled"))))
+       (when (== entry "")
+         (return (user-error! st "Build cancelled: entry point is required")))
+       (unless (%is-asd-file asd)
+         (return (user-error! st (<> "Not an .asd file: " asd))))
+       (match (buf:buffer-resolve-path asd)
+         ((Err msg) (user-error! st msg))
+         ((Ok path)
+          (when (%save-project-files! st term path "Save and Build")
+            (match (build:run! term path output logf entry heap)
+              ((Err msg) (user-error! st msg))
+              ((Ok file) (status:statusbar-set-message! (.ms-status st)
+                                                         (<> "Build succeeded: " file))))))))))
 
 ;;; Quit confirmation
 
@@ -4711,39 +4556,7 @@ TreeFile other than an .asd file, which the tree lists before the sources."
        (Some (ev:EvPaste text)))
       ((input:IEvResize cols rows)
        (Some (ev:EvResize cols rows)))
-      ((input:IEvNone) None)))
-
-;;; Build
-
-  )
-
-;;; CL-side: spawn build subprocess
-
-(cl:defun %spawn-build-process-cl (script-path log-path heap-size)
-  "Spawn mine --run-lisp-script to execute a build script.
-Returns (Some native-box) holding (process . log-stream), or None on error."
-  (cl:handler-case
-      (cl:let* ((abspath (mine/bindings/process:reexec-program))
-                (args (cl:if (cl:and (cl:stringp heap-size)
-                                     (cl:plusp (cl:length heap-size)))
-                             (cl:list "--dynamic-space-size" heap-size
-                                      "--run-lisp-script" script-path)
-                             (cl:list "--run-lisp-script" script-path)))
-                (proc (sb-ext:run-program abspath args
-                        :wait cl:nil
-                        :input cl:nil
-                        :output ':stream
-                        :error ':output
-                        :search cl:t))
-                (log-stream (cl:open log-path :direction ':output
-                                              :if-exists ':supersede
-                                              :if-does-not-exist ':create))
-                (box (mine/app/state::make-%native-box)))
-        (cl:setf (mine/app/state::%native-box-value box) (cl:cons proc log-stream))
-        (Some box))
-    (cl:error (c)
-      (cl:declare (cl:ignore c))
-      None)))
+      ((input:IEvNone) None))))
 
 (cl:defun %read-enclosing-symbol-from-string (text cursor-pos)
   (%coalton-optional-value-or-nil

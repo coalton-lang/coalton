@@ -32,14 +32,14 @@ Only names that already contain a directory component are canonicalized."
 
 ;;; Spawning
 
-(defun spawn-subprocess (program args)
+(defun spawn-subprocess (program args &key merge-stderr)
   "Spawn PROGRAM with ARGS as a child process.
 
 PROGRAM is a pathname string; ARGS is a list of argument strings.
 The child runs asynchronously (:wait nil).
   - stdin  is /dev/null (:input nil)
   - stdout is a readable stream (:output :stream)
-  - stderr is a readable stream (:error :stream)
+  - stderr is a separate readable stream unless MERGE-STDERR is true
 
 Returns the sb-ext:process object."
   (declare (type string program)
@@ -48,7 +48,7 @@ Returns the sb-ext:process object."
                       :wait nil
                       :input nil
                       :output ':stream
-                      :error ':stream
+                      :error (if merge-stderr ':output ':stream)
                       :search t))
 
 ;;; Queries
