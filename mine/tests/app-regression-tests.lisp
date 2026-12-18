@@ -230,7 +230,6 @@
           (%check (and (= 1 (cursor:cursor-position cs)) (string= "old" (gap:gap-to-string gb)))
                   "Pasting a search term did not update the incremental search")
           (funcall handler (mine/event/types:EvKey input:KeyEscape input:ModNone))
-          (mine/app/find:clear-search!)
           (app::%focus-repl! state)
           (%call-with-replaced-runtime-function
            'app::repl-eval! (lambda (st) (declare (ignore st)) (error "Paste submitted REPL input"))

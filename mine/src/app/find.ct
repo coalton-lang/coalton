@@ -1,83 +1,99 @@
 (cl:defpackage #:mine/app/find
   (:use #:coalton #:coalton-prelude)
   (:local-nicknames
-   (#:str #:coalton/string)
-   (#:seq #:coalton/seq)
+   (#:buf #:mine/buffer/buffer)
    (#:gap #:mine/buffer/gap)
-   (#:ed #:mine/pane/editor))
+   (#:int #:coalton/math/integral)
+   (#:vec #:coalton/vector))
   (:export
-   #:find-all-matches
-   #:find-match-index
-   #:find-next-from
-   #:find-prev-from
-   #:clear-search!
-   #:set-search-current!
-   #:find-prompt-string))
+   #:Search #:Direction #:FromCursor #:Next #:Previous
+   #:select-match #:current-position #:find-prompt-string
+   #:valid-for-buffer? #:lower-bound))
 
 (in-package #:mine/app/find)
 
 (coalton-toplevel
 
-  ;;; Search engine
+  (repr :enum)
+  (define-type Direction FromCursor Next Previous)
 
-  (declare find-match-positions (String * String * UFix * seq:Seq UFix -> seq:Seq UFix))
-  (define (find-match-positions needle text start-pos matches)
-    (if (> start-pos (str:length text))
-        matches
-        (match (str:substring-index needle (str:substring text start-pos (str:length text)))
-          ((Some rel-pos)
-           (let found = (+ start-pos rel-pos))
-           (find-match-positions needle text (+ found 1) (seq:push matches found)))
-          ((None) matches))))
+  (define-struct Search
+    "A nonempty query and its sorted match starts. Navigation shares the vector."
+    (document buf:BufferId)
+    (text String)
+    (needle String)
+    (positions (Vector UFix))
+    (selected UFix))
 
-  (declare find-all-matches (gap:GapBuffer * String -> UFix))
-  (define (find-all-matches gb needle)
-    "Find all occurrences of NEEDLE in GB (case-insensitive).
-Stores match positions in editor search state. Returns the total count."
-    (let nlen = (str:length needle))
-    (cond
-      ((== nlen 0)
-       (clear-search!)
-       0)
-      (True
-       (let text = (gap:gap-to-string gb))
-       (let matches = (find-match-positions (str:downcase needle)
-                                            (str:downcase text)
-                                            0
-                                            (seq:new)))
-       (let count = (seq:size matches))
-       (ed:search-state-set! matches nlen)
-       count)))
+  (declare find-all-matches (String * String -> Vector UFix))
+  (define (find-all-matches text needle)
+    "Advance one character past each start, not past the whole match."
+    (let positions = (vec:new))
+    (lisp (-> Void) (text needle positions)
+      (cl:loop :for start := 0 :then (cl:1+ pos)
+               :for pos := (cl:search needle text :start2 start :test #'cl:char-equal)
+               :while pos :do (cl:vector-push-extend pos positions))
+      (cl:values))
+    positions)
 
-  (declare find-match-index (UFix -> UFix))
-  (define (find-match-index cur-pos)
-    "Return the 1-based index of the match at CUR-POS, or 0 if not found."
-    (ed:search-match-index cur-pos))
+  (declare lower-bound (Vector UFix * UFix -> UFix))
+  (define (lower-bound positions pos)
+    "Index of the first start at or after POS, or the number of matches."
+    (rec seek ((lo 0) (hi (vec:length positions)))
+      (if (>= lo hi)
+          lo
+          (let ((mid (+ lo (int:div (- hi lo) 2))))
+            (if (< (vec:index-unsafe mid positions) pos)
+                (seek (+ mid 1) hi)
+                (seek lo mid))))))
 
-  (declare find-next-from (UFix -> Optional UFix))
-  (define (find-next-from start-pos)
-    "Find the next match position at or after START-POS, wrapping around."
-    (ed:search-next-from start-pos))
+  (declare same-document? (Search * buf:BufferId * String -> Boolean))
+  (define (same-document? results document text)
+    (and (== document (.document results)) (== text (.text results))))
 
-  (declare find-prev-from (UFix -> Optional UFix))
-  (define (find-prev-from start-pos)
-    "Find the previous match position before START-POS, wrapping around."
-    (ed:search-prev-from start-pos))
+  (declare valid-for-buffer? (Search * buf:Buffer -> Boolean))
+  (define (valid-for-buffer? results buffer)
+    (same-document? results (buf:buffer-id buffer) (gap:gap-to-string (buf:buffer-gap buffer))))
 
-  (declare clear-search! (Void -> Void))
-  (define (clear-search!)
-    "Clear search highlight state."
-    (ed:search-state-clear!))
+  (declare select-match (Optional Search * buf:Buffer * String * UFix * Direction -> Optional Search))
+  (define (select-match cached buffer needle pos direction)
+    "Search inclusively after a query edit, strictly forward or backward on repeat."
+    (when (== needle "") (return None))
+    (let text = (gap:gap-to-string (buf:buffer-gap buffer)))
+    (let document = (buf:buffer-id buffer))
+    (let positions =
+      (match cached
+        ((Some old)
+         (if (and (== needle (.needle old)) (same-document? old document text))
+             (.positions old)
+             (find-all-matches text needle)))
+        ((None) (find-all-matches text needle))))
+    (let count = (vec:length positions))
+    (let start = (match direction ((Next) (+ pos 1)) (_ pos)))
+    (let index = (lower-bound positions start))
+    (let selected =
+      (cond
+        ((== count 0) 0)
+        (True
+         (match direction
+           ((Previous) (if (== index 0) (- count 1) (- index 1)))
+           (_ (if (== index count) 0 index))))))
+    (Some (Search document text needle positions selected)))
 
-  (declare set-search-current! (UFix -> Void))
-  (define (set-search-current! pos)
-    "Set the current match position for bright highlighting."
-    (ed:search-current-set! pos))
+  (declare current-position (Optional Search -> Optional UFix))
+  (define (current-position results)
+    (match results
+      ((Some hits) (vec:index (.selected hits) (.positions hits)))
+      ((None) None)))
 
-  (declare find-prompt-string (UFix * UFix -> String))
-  (define (find-prompt-string idx total)
-    "Build the find prompt string with match count."
-    (lisp (-> String) (idx total)
-      (cl:if (cl:zerop total)
-             "Find: "
-             (cl:format cl:nil "Find (~D/~D): " idx total)))))
+  (declare find-prompt-string (Optional Search -> String))
+  (define (find-prompt-string results)
+    (match results
+      ((Some hits)
+       (let total = (vec:length (.positions hits)))
+       (when (> total 0)
+         (let idx = (+ 1 (.selected hits)))
+         (return (lisp (-> String) (idx total)
+                   (cl:format cl:nil "Find (~D/~D): " idx total)))))
+      ((None) (values)))
+    "Find: "))
