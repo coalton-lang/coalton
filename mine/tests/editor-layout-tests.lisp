@@ -539,8 +539,8 @@
                          (input:IEvMouse input:MouseDrag input:MouseLeft 20 11)
                          (input:IEvMouse input:MouseRelease input:MouseLeft 20 11)
                          (input:IEvKey input:KeyEnter input:ModNone)))
-      (sb-concurrency:send-message (mine/term/terminal::%terminal-input-runtime-mailbox runtime)
-                                   event))
+      (miser-concurrency:send-message (mine/term/terminal::%terminal-input-runtime-mailbox runtime)
+                                      event))
     (let ((*standard-output* (make-broadcast-stream)))
       (mine/app/help:show-help! term))
     (%check (loop :for y :below 11

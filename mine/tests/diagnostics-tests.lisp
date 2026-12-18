@@ -28,21 +28,13 @@
                  (%muffle-warning-if-possible condition))))
       (unwind-protect
            (handler-case
-               (handler-bind ((sb-ext:compiler-note
-                                (lambda (condition)
-                                  (record condition)))
-                              (sb-c:compiler-error
-                                (lambda (condition)
-                                  (record condition)))
-                              (warning
+               (handler-bind ((warning
                                 (lambda (condition)
                                   (record condition :muffle t)))
                               (error
                                 (lambda (condition)
                                   (record condition))))
                  (setf fasl (compile-file pathname)))
-             (sb-c:compiler-error ()
-               nil)
              (error ()
                nil))
         (when fasl
@@ -212,33 +204,33 @@
   (let* ((file (source:make-source-file #P"/tmp/source-error.ct"))
          (primary (source:make-location file '(24 . 29)))
          (secondary (source:make-location file '(8 . 15)))
-         (wrapped nil))
+         (captured nil))
     (handler-case
         (source:error "type mismatch"
                       (source:note primary "expected String")
                       (source:secondary-note secondary "declared String"))
       (source:source-error (condition)
-        (setf wrapped (make-condition 'sb-c:compiler-error :condition condition))))
-    (let ((diagnostics (diag:condition-diagnostics wrapped :request 9 :group 23)))
+        (setf captured condition)))
+    (let ((diagnostics (diag:condition-diagnostics captured :request 9 :group 23)))
       (%check (= 2 (length diagnostics))
-              "Expected wrapped Coalton diagnostics to preserve note spans: ~S"
+              "Expected Coalton error diagnostics to preserve note spans: ~S"
               diagnostics)
       (%check (equal '(24 8)
                      (mapcar (lambda (item) (getf item ':start)) diagnostics))
-              "Expected wrapped Coalton starts, got ~S"
+              "Expected Coalton error starts, got ~S"
               diagnostics)
       (%check (equal '(29 15)
                      (mapcar (lambda (item) (getf item ':end)) diagnostics))
-              "Expected wrapped Coalton ends, got ~S"
+              "Expected Coalton error ends, got ~S"
               diagnostics)
       (%check (equal '(:primary :secondary)
                      (mapcar (lambda (item) (getf item ':label-kind)) diagnostics))
-              "Expected wrapped Coalton label kinds, got ~S"
+              "Expected Coalton error label kinds, got ~S"
               diagnostics)
       (%check (every (lambda (item)
                        (eq (getf item ':severity) ':error))
                      diagnostics)
-              "Expected wrapped Coalton severities to stay :error: ~S"
+              "Expected Coalton error severities to stay :error: ~S"
               diagnostics))))
 
 (defun check-generic-coalton-toplevel-notes-stay-textual ()
@@ -412,7 +404,7 @@
                            :if-exists ':supersede
                            :element-type '(unsigned-byte 8)))
                (setf worker
-                     (sb-thread:make-thread
+                     (miser-thread:make-thread
                       (lambda ()
                         (server::dispatch-message
                          '(:quick-result 900 "(loop)" "CL-USER")
@@ -430,7 +422,7 @@
                (let ((done nil))
                  (loop :repeat 50
                        :do (cond
-                             ((sb-thread:thread-alive-p worker)
+                             ((miser-thread:thread-alive-p worker)
                               (sleep 0.05))
                              (t
                               (setf done t)
@@ -455,8 +447,8 @@
                                  :test #'equal)
                          "Expected Quick Result to return Interrupted, got ~S"
                          quick-messages)))
-          (when (and worker (sb-thread:thread-alive-p worker))
-            (sb-thread:terminate-thread worker))
+          (when (and worker (miser-thread:thread-alive-p worker))
+            (miser-thread:terminate-thread worker))
           (when quick-stream
             (ignore-errors (close quick-stream)))
           (when interrupt-stream

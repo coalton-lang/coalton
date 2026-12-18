@@ -28,13 +28,11 @@
 (defun run-mine-tests-in-subprocess ()
   (let* ((mine-dir (asdf:system-source-directory "mine-tests"))
          (command
-           (list (or (uiop:getenv "SBCL_BIN") "sbcl")
-                 "--dynamic-space-size" "4096"
-                 "--noinform"
-                 "--no-userinit"
-                 "--no-sysinit"
-                 "--non-interactive"
-                 "--load" (namestring (merge-pathnames "tests/run.lisp" mine-dir)))))
+           (list (or (uiop:getenv "MISER_BIN")
+                     (let ((exe (miser-sys:executable-pathname)))
+                       (and exe (namestring exe)))
+                     "miser")
+                 (namestring (merge-pathnames "tests/run.lisp" mine-dir)))))
     (multiple-value-bind (_output _error-output exit-code)
         (uiop:run-program command
                           :output *standard-output*
@@ -65,6 +63,7 @@
                   check-bracketed-paste-across-reads
                   check-best-effort-escape-deadline
                   check-terminal-input-zero-timeout-is-nonblocking
+                  check-terminal-input-eof-signals-terminal-eof
                   check-indent-hunchentoot-style-handler-body
                   check-indent-multiple-value-bind-special-form
                   check-indent-lambda-list-keyword-alignment

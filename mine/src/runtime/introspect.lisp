@@ -33,12 +33,14 @@
         (t ':symbol)))
 
 (defun %get-arglist (sym)
-  "Get the arglist for SYM using sb-introspect, returning a string or NIL."
+  "Get the arglist for SYM using miser-ext, returning a string or NIL."
   (when (fboundp sym)
     (handler-case
-        (let ((arglist (sb-introspect:function-lambda-list sym)))
-          (let ((*package* (symbol-package sym)))
-            (princ-to-string arglist)))
+        (multiple-value-bind (arglist known)
+            (miser-ext:function-lambda-list sym)
+          (when known
+            (let ((*package* (symbol-package sym)))
+              (princ-to-string arglist))))
       (error () nil))))
 
 (defun %get-documentation (sym)
@@ -101,7 +103,7 @@ Keys: :name, :package, :type, :documentation, :arglist, :value, :coalton-type."
 
 (defun function-arglist (function-name package-name)
   "Return the arglist of FUNCTION-NAME as a string.
-Looks up the symbol in PACKAGE-NAME, then queries sb-introspect.
+Looks up the symbol in PACKAGE-NAME, then queries miser-ext.
 For Coalton functions, also tries the Coalton environment."
   (let ((sym (%find-symbol-in-package function-name package-name)))
     (cond

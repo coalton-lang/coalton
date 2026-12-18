@@ -20,17 +20,10 @@
       "[unknown-build]"))
 
 (defun build ()
-  ;; Load SBCL contrib modules so they are available in the saved image.
-  ;; sb-alien is part of core SBCL and is always available.
-  ;; sb-perf is Linux-only.  sb-simd is an x86-64 contrib except on
-  ;; BSD-family SBCL ports where it is built into the core and REQUIRE
-  ;; does not know about it.
-  (let ((modules '("sb-bsd-sockets" "sb-cltl2"
-                    "sb-concurrency" "sb-cover" "sb-introspect"
-                    "sb-md5" "sb-posix" "sb-queue"
-                    "sb-rotate-byte" "sb-sprof"
-                    #+(and x86-64 (not bsd)) "sb-simd"
-                    #+linux  "sb-perf")))
+  ;; Bake Miser's shipped modules and ASDF into the saved image so the
+  ;; standalone executable has zero external module dependencies at runtime.
+  (let ((modules '("asdf" "miser-socket" "miser-thread" "miser-concurrency"
+                   "miser-gray" "miser-term" "miser-ffi" "miser-prof")))
     (dolist (name modules)
       (require name))
     ;; Register each with ASDF as immutable now, since `require' may
@@ -38,21 +31,17 @@
     ;; immutability loop below.
     (dolist (name modules)
       (asdf:register-immutable-system name)))
-  ;; Reset platform state that won't survive the image save
+  ;; Reset transient terminal state before saving the image.
   (mine/bindings/terminal:terminal-reset-for-image-save)
-  ;; Remove Quicklisp from the image so the runtime can detect whether
-  ;; the *user* has it installed, rather than always finding the
-  ;; build-time copy.
-  (setf *features* (remove ':quicklisp *features*))
-  (when (find-package "QUICKLISP-CLIENT")
-    (delete-package "QUICKLISP-CLIENT"))
-  (when (find-package "QUICKLISP")
-    (delete-package "QUICKLISP"))
+  ;; Reject accidental host Quicklisp contamination instead of mutating packages.
+  (when (or (member ':quicklisp *features*)
+            (find-package "QUICKLISP")
+            (find-package "QUICKLISP-CLIENT"))
+    (error "Refusing to build mine executable from a session with Quicklisp loaded."))
   ;; Clear ASDF state that contains build-machine paths.  Without this,
-  ;; *central-registry* keeps the builder's Quicklisp path and the
-  ;; output-translations point at the builder's FASL cache, causing
-  ;; errors (e.g. trying to create /home/runner/) on the end-user's
-  ;; machine.  The runtime re-populates these from the user's config.
+  ;; *central-registry* and output-translations point at the builder's
+  ;; directories, causing errors on the end-user's machine.  The runtime
+  ;; re-populates these from the user's config.
   (setf asdf:*central-registry* nil)
   (asdf:clear-output-translations)
   (asdf:clear-source-registry)
@@ -87,28 +76,17 @@
                                                   :if-exists ':supersede
                                                   :if-does-not-exist ':create)
                                  (format f "MINE ERROR: ~A~%~%Backtrace:~%" c)
-                                 (sb-debug:print-backtrace :stream f :count 30)))
+                                 (miser-ext:backtrace :stream f :count 30)))
                              ;; Restore terminal and print to stdout
                              (ignore-errors
                                (mine/bindings/terminal:terminal-disable-raw-mode))
                              (format t "~&MINE ERROR: ~A~%Written to mine-error.log~%" c)
-                             (sb-ext:exit :code 1))))
+                             (miser-sys:exit :code 1))))
                       (mine/app/mine:mine-main))
-                    (sb-ext:exit))))
-    ;; When MINE_SAVE_CORE is set, save a bare core image instead of a
-    ;; standalone executable.  The build script then embeds the core
-    ;; into a proper Mach-O / PE section via
-    ;; make-embedded-core-executable.lisp, producing a binary that can
-    ;; be code-signed (Apple notarization, Windows Authenticode).
-    ;; The build scripts set this env var when SBCL_SRC_DIR points to an
-    ;; SBCL source tree containing the embedding tool.
-    (cond
-      ((uiop:getenvp "MINE_SAVE_CORE")
-       (format t "~&;; Saving mine.core for embedded-core linking~%")
-       (sb-ext:save-lisp-and-die "mine.core" :toplevel toplevel :purify t))
-      (t
-       (sb-ext:save-lisp-and-die
-        #+win32 "mine.exe" #-win32 "mine"
-        :toplevel toplevel
-        :executable t
-        :purify t)))))
+                    (miser-sys:exit))))
+    ;; Save at level 0 so mine keeps the compiler, debugger, debug info,
+    ;; docstrings, MISER-EXE, and the Coalton compiler.
+    (miser-exe:save-executable
+     #+win32 "mine.exe" #-win32 "mine"
+     :toplevel toplevel
+     :level 0)))

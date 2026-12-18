@@ -1876,7 +1876,7 @@ Uses the preceding (in-package ...) form to determine the compilation package."
     (render-app st term)
     (match (build:prompt term project system)
       ((None) (status:statusbar-set-message! (.ms-status st) "Build cancelled"))
-      ((Some (Tuple (Tuple asd output) (Tuple logf (Tuple entry heap))))
+      ((Some (Tuple (Tuple asd output) (Tuple logf entry)))
        (when (== entry "")
          (return (user-error! st "Build cancelled: entry point is required")))
        (unless (%is-asd-file asd)
@@ -1885,7 +1885,8 @@ Uses the preceding (in-package ...) form to determine the compilation package."
          ((Err msg) (user-error! st msg))
          ((Ok path)
           (when (%save-project-files! st term path "Save and Build")
-            (match (build:run! term path output logf entry heap)
+            (match (build:run! term path output logf entry
+                               (.config-project-roots (.ms-config st)))
               ((Err msg) (user-error! st msg))
               ((Ok file) (status:statusbar-set-message! (.ms-status st)
                                                          (<> "Build succeeded: " file))))))))))
@@ -4105,14 +4106,14 @@ TreeFile other than an .asd file, which the tree lists before the sources."
       (cl:format cl:*error-output* "  Windows: Windows Terminal  built into Windows 11~%")
       (cl:format cl:*error-output* "           WezTerm           https://wezfurlong.org/wezterm/~2%")
       (cl:format cl:*error-output* "Or run with --best-effort to skip this check (some features may not work).~%")
-      (sb-ext:exit :code 1)
+      (miser-sys:exit :code 1)
       (cl:values)))
 
   (declare mine-main (Void -> Void))
   (define (mine-main)
     "Entry point for the mine IDE."
     (let args = (lisp (-> (List String)) ()
-                  (cl:mapcar #'cl:identity sb-ext:*posix-argv*)))
+                  (cl:mapcar #'cl:identity miser-sys:*command-line*)))
     (let best-effort = (any (fn (a) (== a "--best-effort")) args))
     (cond
       ((any (fn (a) (== a "--runtime-server")) args)
@@ -4130,14 +4131,13 @@ TreeFile other than an .asd file, which the tree lists before the sources."
          ((Ok config)
           (let text = (cfg:font-config config))
           (lisp (-> Void) (text)
-            (cl:write-sequence (sb-ext:string-to-octets text :external-format ':utf-8)
-                               cl:*standard-output*)
+            (cl:write-string text cl:*standard-output*)
             (cl:finish-output)
             (cl:values)))
          ((Err message)
           (lisp (-> Void) (message)
             (cl:format cl:*error-output* "~A~%" message)
-            (sb-ext:exit :code 1)))))
+            (miser-sys:exit :code 1)))))
       ;; TUI modes require kitty keyboard protocol (unless --best-effort)
       ((and (not best-effort) (not (term:probe-kitty-keyboard)))
        (%print-kitty-required-and-abort))
@@ -4151,6 +4151,19 @@ TreeFile other than an .asd file, which the tree lists before the sources."
   (declare %tui-loop ((List String) * Boolean -> Void))
   (define (%tui-loop args setup?)
     "Run the TUI, restarting after the setup wizard if requested."
+    (lisp (-> Void) (args setup?)
+      (cl:handler-case
+          (%tui-loop-once args setup?)
+        (mine/term/terminal:terminal-eof ()
+          (cl:setf *restart-into-setup* cl:nil)))
+      (cl:values))
+    (when (lisp (-> Boolean) ()
+            (cl:prog1 *restart-into-setup*
+              (cl:setf *restart-into-setup* nil)))
+      (%tui-loop args True)))
+
+  (declare %tui-loop-once ((List String) * Boolean -> Void))
+  (define (%tui-loop-once args setup?)
     (let path = ".mine")
     (let loaded = (cfg:load-config path))
     ;; A malformed file must reach the alert, never the setup writer.
@@ -4161,11 +4174,7 @@ TreeFile other than an .asd file, which the tree lists before the sources."
     (lisp (-> Void) (args term settings)
       (cl:unwind-protect (%run-tui-with-terminal args term settings)
         (term:terminal-shutdown term))
-      (cl:values))
-    (when (lisp (-> Boolean) ()
-            (cl:prog1 *restart-into-setup*
-              (cl:setf *restart-into-setup* nil)))
-      (%tui-loop args True)))
+      (cl:values)))
 
   (declare start-update-check! (MineState -> Void))
   (define (start-update-check! st)
@@ -4525,6 +4534,20 @@ FALLBACK-PACKAGE-NAME applies while PACKAGE-NAME does not exist in the runtime."
       (cl:let ((req-id (next-request-id! st)))
         (session:send-background st req-id (msg:ReqHeapInfo req-id) requests:PendingHeap)))))
 
+(cl:defun %format-heap-usage (used total)
+  (cl:let ((pct (cl:if (cl:plusp total) (cl:round (cl:* 100 (cl:/ used total))) 0)))
+    (cl:cond
+      ((cl:>= total 1073741824)
+       (cl:format cl:nil "~,1F/~,1F GB (~D%)"
+                  (cl:/ used 1073741824.0d0)
+                  (cl:/ total 1073741824.0d0)
+                  pct))
+      (cl:t
+       (cl:format cl:nil "~,1F/~,1F MB (~D%)"
+                  (cl:/ used 1048576.0d0)
+                  (cl:/ total 1048576.0d0)
+                  pct)))))
+
 (cl:defun %apply-heap-response (st payload)
   (cl:when (cl:eq (cl:first payload) ':ok)
     (cl:let ((pair (cl:second payload)))
@@ -4532,10 +4555,7 @@ FALLBACK-PACKAGE-NAME applies while PACKAGE-NAME does not exist in the runtime."
                        (cl:integerp (cl:cdr pair)) (cl:plusp (cl:cdr pair)))
         (requests:request-set-heap-text!
          (mine/app/state:get-requests st)
-         (cl:format cl:nil "~,1F/~,1F GB (~D%)"
-                    (cl:/ (cl:car pair) 1073741824.0d0)
-                    (cl:/ (cl:cdr pair) 1073741824.0d0)
-                    (cl:round (cl:* 100 (cl:/ (cl:car pair) (cl:cdr pair))))))))))
+         (%format-heap-usage (cl:car pair) (cl:cdr pair)))))))
 
 (cl:defun %request-remote-definition (st sym-name pkg-name cur-path cur-pos)
   (cl:let ((req-id (next-request-id! st))

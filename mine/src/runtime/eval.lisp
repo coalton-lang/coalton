@@ -180,7 +180,7 @@ errors, and deliberately does not enter the interactive debugger."
         (values nil "Read error: unexpected end of input"))
       (package-error (c)
         (values nil (format nil "Package error: ~A" c)))
-      (sb-sys:interactive-interrupt (c)
+      (miser-sys:interactive-interrupt (c)
         (declare (ignore c))
         (values nil "Interrupted."))
       (error (c)
@@ -188,20 +188,29 @@ errors, and deliberately does not enter the interactive debugger."
 
 (defun compile-file-for-beam (path)
   "Return a loadable FASL or NIL, leaving any previous FASL intact on failure."
-  ;; SBCL can write a FASL even when FAILURE-P is true. Let UIOP publish
-  ;; only successful output, independently of the user's ASDF settings.
+  ;; Let UIOP publish only successful output, independently of user ASDF settings.
+  ;; Catch compile/read errors inside COMPILE-FILE while stream and compiler
+  ;; source locations are still live.
   (let ((uiop:*compile-file-failure-behaviour* ':error)
         (uiop:*compile-file-warnings-behaviour* ':warn))
-    (uiop:compile-file* path
-                        :output-file (compile-file-pathname path)
-                        :external-format (coalton-impl/source:source-external-format))))
+    (handler-bind (((or program-error uiop:compile-file-error)
+                     (lambda (condition)
+                       (when mine/protocol/server::*beam-compile-error-hook*
+                         (funcall mine/protocol/server::*beam-compile-error-hook* condition))
+                       (return-from compile-file-for-beam nil)))
+                   ((or reader-error end-of-file)
+                     (lambda (condition)
+                       (when mine/protocol/server::*beam-compile-error-hook*
+                         (funcall mine/protocol/server::*beam-compile-error-hook* condition)))))
+      (uiop:compile-file* path
+                          :output-file (compile-file-pathname path)
+                          :external-format (coalton-impl/source:source-external-format)))))
 
 (defun compile-string-source-prefix (package-name)
   "Return the exact source prefix written ahead of debug-compile-string input."
   (let ((pkg (find-evaluation-package package-name)))
     (with-standard-io-syntax
-      ;; SBCL package names are base strings, which readable printing writes
-      ;; in #A syntax that the Coalton source reader rejects.
+      ;; Print the package name as a plain string without host-specific #A syntax.
       (let ((*print-readably* nil))
         (format nil "(in-package ~S)~%" (package-name pkg))))))
 
@@ -240,6 +249,8 @@ return expression values (load returns T)."
       (write-string file-prefix tmp-stream)
       (write-string form-string tmp-stream)
       :close-stream
+      (when mine/protocol/server::*beam-compile-source-hook*
+        (funcall mine/protocol/server::*beam-compile-source-hook* tmp-path))
       (let* ((*standard-output* (if tis
                                    stdout-capture
                                    (make-broadcast-stream

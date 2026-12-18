@@ -6,31 +6,12 @@
 
 (in-package #:mine/protocol/server)
 
-(eval-when (:compile-toplevel :load-toplevel :execute)
-  (require ':sb-introspect))
-
 ;;; Uninteresting warnings
-;;;
-;;; SBCL signals style-warnings (REDEFINITION-WITH-DEFUN, etc.) that are
-;;; noisy but harmless during normal ASDF compile-file + load cycles.
-;;; SLIME/SWANK silences these globally via swank-asdf; ASDF's own
-;;; compile-file* / load* muffle them when *uninteresting-conditions* is
-;;; set.  We muffle the same set at the compiler level (declaim) and
-;;; omit them from the REPL and compiler diagnostics.
-
-(declaim (sb-ext:muffle-conditions sb-kernel:redefinition-with-defun
-                                   sb-kernel:redefinition-with-defgeneric
-                                   sb-kernel:redefinition-with-defmethod
-                                   sb-kernel::redefinition-with-defmacro
-                                   sb-kernel:uninteresting-redefinition
-                                   sb-ext:implicit-generic-function-warning
-                                   sb-int:package-at-variance))
 
 (defun %uninteresting-warning-p (w)
   "Return T if W is a warning that ASDF/SWANK would normally muffle."
-  (typep w '(or sb-kernel:redefinition-warning
-                sb-ext:implicit-generic-function-warning
-                sb-int:package-at-variance)))
+  (declare (ignore w))
+  nil)
 
 ;;; Wire format
 
@@ -59,7 +40,7 @@ Returns the parsed S-expression, or NIL on EOF/error."
         (let ((n (read-sequence header stream)))
           (when (< n 6)
             (return-from read-message nil)))
-        (let* ((header-string (sb-ext:octets-to-string
+        (let* ((header-string (miser-ext:octets-to-string
                                header :external-format ':utf-8))
                (length (parse-integer header-string :radix 16)))
           (when (or (null length) (<= length 0))
@@ -70,7 +51,7 @@ Returns the parsed S-expression, or NIL on EOF/error."
             (let ((n (read-sequence payload stream)))
               (when (< n length)
                 (return-from read-message nil)))
-            (let ((text (sb-ext:octets-to-string
+            (let ((text (miser-ext:octets-to-string
                          payload :external-format ':utf-8)))
               ;; Parse the S-expression
               (handler-case
@@ -100,11 +81,11 @@ Returns the parsed S-expression, or NIL on EOF/error."
   (let ((text (encode-protocol-sexp sexp)))
     (when (> (length text) *frame-payload-limit*)
       (return-from %encode-frame nil))
-    (let* ((octets (sb-ext:string-to-octets text :external-format ':utf-8))
+    (let* ((octets (miser-ext:string-to-octets text :external-format ':utf-8))
            (length (length octets)))
       (when (<= length *frame-payload-limit*)
-        (let ((header (sb-ext:string-to-octets (format nil "~6,'0X" length)
-                                               :external-format ':utf-8)))
+        (let ((header (miser-ext:string-to-octets (format nil "~6,'0X" length)
+                                                  :external-format ':utf-8)))
           (concatenate '(vector (unsigned-byte 8)) header octets))))))
 
 (defun write-message (stream sexp)
@@ -123,7 +104,7 @@ Returns the parsed S-expression, or NIL on EOF/error."
       (return-from write-message nil))
     ;; User-created output threads can share a connection. Defer interrupts
     ;; until its writer lock is released, so debugger writes cannot nest.
-    (sb-sys:without-interrupts
+    (miser-thread:without-interrupts
       (mine/bindings/thread:with-mutex ((%stream-write-lock stream))
         (when reply-id
           (%retire-active-request reply-id))
@@ -154,7 +135,7 @@ Returns the parsed S-expression, or NIL on EOF/error."
 (defun %remember-active-request (id)
   "Remember that ID is running on the current thread."
   (mine/bindings/thread:with-mutex (*active-request-threads-lock*)
-    (setf (gethash id *active-request-threads*) sb-thread:*current-thread*)))
+    (setf (gethash id *active-request-threads*) miser-thread:*current-thread*)))
 
 (defun %forget-active-request (id)
   "Forget the runtime thread for ID."
@@ -164,7 +145,7 @@ Returns the parsed S-expression, or NIL on EOF/error."
 (defun %retire-active-request (id)
   "Stop accepting interrupts for ID only when its owning thread replies."
   (mine/bindings/thread:with-mutex (*active-request-threads-lock*)
-    (when (eq (gethash id *active-request-threads*) sb-thread:*current-thread*)
+    (when (eq (gethash id *active-request-threads*) miser-thread:*current-thread*)
       (remhash id *active-request-threads*))))
 
 (defmacro %with-active-request ((id) &body body)
@@ -184,19 +165,19 @@ Returns the parsed S-expression, or NIL on EOF/error."
   "Interrupt the thread handling ID without signaling the whole runtime process."
   (let ((thread (%active-request-thread id)))
     (when (and thread
-               (not (eq thread sb-thread:*current-thread*))
-               (sb-thread:thread-alive-p thread))
-      (sb-thread:interrupt-thread
+               (not (eq thread miser-thread:*current-thread*))
+               (miser-thread:thread-alive-p thread))
+      (miser-thread:interrupt-thread
        thread
        (lambda ()
          ;; A delayed interrupt must not spill into the next request on this thread.
-         (when (eq (%active-request-thread id) sb-thread:*current-thread*)
-           (error 'sb-sys:interactive-interrupt))))
+         (when (eq (%active-request-thread id) miser-thread:*current-thread*)
+           (error 'miser-sys:interactive-interrupt))))
       t)))
 
 ;;; TUI output stream
 
-(defclass tui-output-stream (sb-gray:fundamental-character-output-stream)
+(defclass tui-output-stream (miser-gray:fundamental-character-output-stream)
   ((wire-stream :initarg :wire-stream :reader tos-wire-stream)
    (msg-id :initarg :msg-id :reader tos-msg-id)
    (buffer :initform (make-array 0 :element-type 'character :adjustable t :fill-pointer 0)
@@ -212,51 +193,51 @@ Returns the parsed S-expression, or NIL on EOF/error."
                        (list ':notify (list ':output-chunk (tos-msg-id stream) text))))))
   nil)
 
-(defmethod sb-gray:stream-write-char ((stream tui-output-stream) char)
+(defmethod miser-gray:stream-write-char ((stream tui-output-stream) char)
   (vector-push-extend char (tos-buffer stream))
   (setf (tos-column stream) (if (char= char #\Newline) 0 (1+ (tos-column stream))))
   (when (or (char= char #\Newline) (>= (length (tos-buffer stream)) 4096))
     (%flush-tui-output stream))
   char)
 
-(defmethod sb-gray:stream-write-string ((stream tui-output-stream) string &optional (start 0) end)
+(defmethod miser-gray:stream-write-string ((stream tui-output-stream) string &optional (start 0) end)
   (loop for i from start below (or end (length string))
-        do (sb-gray:stream-write-char stream (char string i)))
+        do (miser-gray:stream-write-char stream (char string i)))
   string)
 
-(defmethod sb-gray:stream-force-output ((stream tui-output-stream))
+(defmethod miser-gray:stream-force-output ((stream tui-output-stream))
   (%flush-tui-output stream))
 
-(defmethod sb-gray:stream-finish-output ((stream tui-output-stream))
+(defmethod miser-gray:stream-finish-output ((stream tui-output-stream))
   (%flush-tui-output stream))
 
-(defmethod sb-gray:stream-line-column ((stream tui-output-stream))
+(defmethod miser-gray:stream-line-column ((stream tui-output-stream))
   (tos-column stream))
 
 
 ;;; Output and errors outside requests
 
 (defclass background-output-stream (tui-output-stream)
-  ((lock :initform (sb-thread:make-mutex :name "mine background output") :reader bos-lock))
+  ((lock :initform (miser-thread:make-mutex :name "mine background output") :reader bos-lock))
   (:documentation "A TUI output stream that any thread may write, for output outside requests.
 Output is dropped once the editor's connection is gone."))
 
-(defmethod sb-gray:stream-write-char :around ((stream background-output-stream) char)
-  (sb-thread:with-recursive-lock ((bos-lock stream))
+(defmethod miser-gray:stream-write-char :around ((stream background-output-stream) char)
+  (miser-thread:with-recursive-lock ((bos-lock stream))
     (handler-case (call-next-method) (error () char))))
 
-(defmethod sb-gray:stream-write-string :around ((stream background-output-stream) string
-                                                &optional start end)
+(defmethod miser-gray:stream-write-string :around ((stream background-output-stream) string
+                                                   &optional start end)
   (declare (ignore start end))
-  (sb-thread:with-recursive-lock ((bos-lock stream))
+  (miser-thread:with-recursive-lock ((bos-lock stream))
     (handler-case (call-next-method) (error () string))))
 
-(defmethod sb-gray:stream-force-output :around ((stream background-output-stream))
-  (sb-thread:with-recursive-lock ((bos-lock stream))
+(defmethod miser-gray:stream-force-output :around ((stream background-output-stream))
+  (miser-thread:with-recursive-lock ((bos-lock stream))
     (handler-case (call-next-method) (error () nil))))
 
-(defmethod sb-gray:stream-finish-output :around ((stream background-output-stream))
-  (sb-thread:with-recursive-lock ((bos-lock stream))
+(defmethod miser-gray:stream-finish-output :around ((stream background-output-stream))
+  (miser-thread:with-recursive-lock ((bos-lock stream))
     (handler-case (call-next-method) (error () nil))))
 
 (defvar *runtime-output-streams* nil
@@ -271,24 +252,24 @@ has the port, so their output was lost and could eventually block the writer."
   (let ((stream (make-instance 'background-output-stream :wire-stream wire-stream :msg-id 0)))
     (unless *runtime-output-streams*
       (setf *runtime-output-streams*
-            (mapcar (lambda (name) (cons name (sb-ext:symbol-global-value name)))
+            (mapcar (lambda (name) (cons name (miser-ext:symbol-global-value name)))
                     '(*standard-output* *error-output* *trace-output*))))
     (dolist (entry *runtime-output-streams*)
-      (setf (sb-ext:symbol-global-value (car entry)) stream))))
+      (setf (miser-ext:symbol-global-value (car entry)) stream))))
 
 (defun %restore-runtime-output ()
   (dolist (entry *runtime-output-streams*)
-    (setf (sb-ext:symbol-global-value (car entry)) (cdr entry)))
+    (setf (miser-ext:symbol-global-value (car entry)) (cdr entry)))
   (setf *runtime-output-streams* nil))
 
 (defun report-unhandled-error (condition hook)
   "Report an error that no handler in its thread took, and abort that thread.
-Installed as SB-EXT:*INVOKE-DEBUGGER-HOOK* in the runtime. The saved image runs
-with the debugger disabled, which would otherwise exit the runtime, losing its
-state, whenever a thread outside a request signaled an unhandled error."
+Installed as MISER-EXT:*INVOKE-DEBUGGER-HOOK* in the runtime. The saved image
+runs with the debugger disabled, which would otherwise exit the runtime, losing
+its state, whenever a thread outside a request signaled an unhandled error."
   (declare (ignore hook))
-  (let ((output (sb-ext:symbol-global-value '*error-output*))
-        (name (sb-thread:thread-name sb-thread:*current-thread*)))
+  (let ((output (miser-ext:symbol-global-value '*error-output*))
+        (name (miser-thread:thread-name miser-thread:*current-thread*)))
     (ignore-errors
       (format output "~&;; Unhandled error in ~:[an unnamed thread~;thread ~:*~S~], ~
                       which was aborted:~%;;   ~A~%"
@@ -297,7 +278,7 @@ state, whenever a thread outside a request signaled an unhandled error."
   (let ((restart (find-restart 'abort condition)))
     (if restart
         (invoke-restart restart)
-        (sb-thread:abort-thread))))
+        (miser-thread:abort-thread))))
 
 (defun %drain-runtime-output (stream)
   "Flush live output, or return text from a legacy string capture."
@@ -326,7 +307,7 @@ state, whenever a thread outside a request signaled an unhandled error."
 
 ;;; TUI input stream (Gray stream for interactive IO)
 
-(defclass tui-input-stream (sb-gray:fundamental-character-input-stream)
+(defclass tui-input-stream (miser-gray:fundamental-character-input-stream)
   ((wire-stream    :initarg :wire-stream    :accessor tis-wire-stream)
    (msg-id         :initarg :msg-id         :accessor tis-msg-id)
    (stdout-capture :initarg :stdout-capture :accessor tis-stdout-capture)
@@ -365,7 +346,7 @@ Returns the input text string, or NIL for EOF/abort."
           (t
            (%reject-unexpected-message-during-wait wire msg "input")))))))
 
-(defmethod sb-gray:stream-read-char ((stream tui-input-stream))
+(defmethod miser-gray:stream-read-char ((stream tui-input-stream))
   "Read submitted lines as a single character stream, including their newlines."
   (cond
     ((tis-unread-char stream)
@@ -383,14 +364,14 @@ Returns the input text string, or NIL for EOF/abort."
          (t
           (setf (tis-buffer stream) (concatenate 'string text (string #\Newline))
                 (tis-buffer-pos stream) 0)
-          (sb-gray:stream-read-char stream)))))))
+          (miser-gray:stream-read-char stream)))))))
 
-(defmethod sb-gray:stream-read-line ((stream tui-input-stream))
+(defmethod miser-gray:stream-read-line ((stream tui-input-stream))
   "Read through the shared character buffer so mixed reads preserve input."
   (let ((eof-p nil))
     (values
      (with-output-to-string (out)
-       (loop for ch = (sb-gray:stream-read-char stream)
+       (loop for ch = (miser-gray:stream-read-char stream)
              do (cond
                   ((eq ch ':eof)
                    (setf eof-p t)
@@ -401,18 +382,18 @@ Returns the input text string, or NIL for EOF/abort."
                    (write-char ch out)))))
      eof-p)))
 
-(defmethod sb-gray:stream-unread-char ((stream tui-input-stream) char)
+(defmethod miser-gray:stream-unread-char ((stream tui-input-stream) char)
   "Push back CHAR, including a newline or a character crossing a refill."
   (when (tis-unread-char stream)
     (error "Cannot unread more than one character"))
   (setf (tis-unread-char stream) char)
   nil)
 
-(defmethod sb-gray:stream-listen ((stream tui-input-stream))
+(defmethod miser-gray:stream-listen ((stream tui-input-stream))
   (or (not (null (tis-unread-char stream)))
       (< (tis-buffer-pos stream) (length (tis-buffer stream)))))
 
-(defmethod sb-gray:stream-clear-input ((stream tui-input-stream))
+(defmethod miser-gray:stream-clear-input ((stream tui-input-stream))
   (setf (tis-buffer stream) ""
         (tis-buffer-pos stream) 0
         (tis-unread-char stream) nil)
@@ -432,10 +413,9 @@ Returns :quit if the server should shut down, T otherwise."
          (write-message stream `(:return ,id (:ok :pong)))))
 
       (:heap-info
-       (let* ((id (second msg))
-              (used (sb-kernel:dynamic-usage))
-              (total (sb-ext:dynamic-space-size)))
-         (write-message stream `(:return ,id (:ok ,(cons used total))))))
+       (let ((id (second msg)))
+         (multiple-value-bind (used total) (miser-ext:dynamic-usage)
+           (write-message stream `(:return ,id (:ok ,(cons used total)))))))
 
       (:quit
        (let ((id (second msg)))
@@ -695,13 +675,14 @@ indentation only when the runtime can expose a macro lambda list containing
         (when (and (integerp property) (>= property 0))
           (list (1+ property) nil nil nil nil)))
       (when (macro-function sym)
-        (let* ((lambda-list
-                 (ignore-errors
-                   (sb-introspect:function-lambda-list (macro-function sym))))
-               (body-start (and (listp lambda-list)
-                                (%lambda-list-body-start lambda-list))))
-          (when body-start
-            (list body-start nil nil nil nil))))))
+        (multiple-value-bind (lambda-list known)
+            (ignore-errors
+              (miser-ext:function-lambda-list (macro-function sym)))
+          (let ((body-start (and known
+                                 (listp lambda-list)
+                                 (%lambda-list-body-start lambda-list))))
+            (when body-start
+              (list body-start nil nil nil nil)))))))
 
 (defun %indent-rule-spec-for-head (head package-name)
   "Return a protocol-friendly indentation rule spec for HEAD."
@@ -961,7 +942,7 @@ user package changes are visible."
          (frames
            (handler-case
                (let ((bt (with-output-to-string (s)
-                           (sb-debug:print-backtrace :stream s :count 20))))
+                           (miser-ext:backtrace :stream s :count 20))))
                  (loop :for line :in (split-string-by-newline bt)
                        :for i :from 0
                        :when (plusp (length line))
@@ -1048,13 +1029,13 @@ user package changes are visible."
      condition)
     (t nil)))
 
-(defun %seen-source-condition-p (state source-condition)
-  (and source-condition
-       (gethash source-condition (%diagnostic-seen-source-conditions state))))
+(defun %seen-condition-p (state condition)
+  (and condition
+       (gethash condition (%diagnostic-seen-source-conditions state))))
 
-(defun %remember-source-condition! (state source-condition)
-  (when source-condition
-    (setf (gethash source-condition (%diagnostic-seen-source-conditions state)) t)))
+(defun %remember-condition! (state condition)
+  (when condition
+    (setf (gethash condition (%diagnostic-seen-source-conditions state)) t)))
 
 (defun %authoritative-error-summary-match-p (state summary)
   (and (stringp summary)
@@ -1087,7 +1068,7 @@ user package changes are visible."
   "Normalize CONDITION and append any diagnostics into STATE."
   (handler-case
       (let ((source-condition (%coalton-source-condition condition)))
-        (unless (%seen-source-condition-p state source-condition)
+        (unless (%seen-condition-p state condition)
           (let* ((group (svref state 1))
                  (items (mine/protocol/diagnostics:condition-diagnostics
                          condition
@@ -1099,8 +1080,8 @@ user package changes are visible."
             (when (and items
                        (not (%shadowed-by-authoritative-source-error-p
                              state condition items)))
+              (%remember-condition! state condition)
               (when source-condition
-                (%remember-source-condition! state source-condition)
                 (%record-authoritative-error-summaries! state items))
               (incf (svref state 1))
               (setf (svref state 0)
@@ -1117,8 +1098,7 @@ user package changes are visible."
 (defun %handle-compile-warning (warning id state &rest location)
   (unless (%uninteresting-warning-p warning)
     (apply #'%collect-diagnostics warning id state location))
-  ;; SBCL counts even a filtered PACKAGE-AT-VARIANCE as a compilation
-  ;; failure unless the warning is muffled.
+  ;; Muffle the warning so compile-file does not treat it as an unhandled failure.
   (let ((restart (find-restart 'muffle-warning warning)))
     (when restart
       (invoke-restart restart))))
@@ -1132,6 +1112,31 @@ user package changes are visible."
                    (stringp summary)
                    (plusp (length summary)))
           :return summary))
+
+(defvar *beam-compile-error-hook* nil
+  "Optional hook called with a compile-time error before COMPILE-FILE-FOR-BEAM returns NIL.")
+
+(defvar *beam-compile-source-hook* nil
+  "Optional hook called with the temporary compile file path before COMPILE-FILE-FOR-BEAM.")
+
+(defvar *compiled-source-records* (make-hash-table :test #'equal)
+  "Maps resolved source pathnames of compiled snapshots to byte-offset/target metadata.")
+
+(defun %record-compiled-source! (path &key target-file (offset-base 0) (synthetic-prefix 0))
+  "Record byte-to-char offset mapping (and optional target document mapping) for PATH."
+  (let* ((resolved (or (ignore-errors (truename path))
+                       (ignore-errors (merge-pathnames path))))
+         (key (and resolved (mine/protocol/diagnostics::%resolve-source-file resolved))))
+    (when key
+      (let ((st (mine/protocol/diagnostics::%cached-file-source-text key)))
+        (when (or st target-file)
+          (setf (gethash key *compiled-source-records*)
+                (list ':byte-offsets (and st (coalton-impl/source::source-text-byte-offsets st))
+                      ':target-file (and (stringp target-file)
+                                         (plusp (length target-file))
+                                         target-file)
+                      ':offset-base (or offset-base 0)
+                      ':synthetic-prefix (or synthetic-prefix 0))))))))
 
 (defun %source-diagnostic-hook (request-id state &key file-override (offset-base 0) (synthetic-prefix 0))
   "Return a Coalton source diagnostic hook that feeds directly into STATE."
@@ -1205,7 +1210,7 @@ user package changes are visible."
              (write-message stream `(:return ,id (:error ,error-text))))
             (t
              (write-message stream `(:return ,id (:ok ,display)))))))
-    (sb-sys:interactive-interrupt (c)
+    (miser-sys:interactive-interrupt (c)
       (declare (ignore c))
       (write-message stream `(:return ,id (:error "Interrupted."))))
     (error (c)
@@ -1230,83 +1235,93 @@ Uses compile-file + load for correct eval-when toplevel semantics."
         (diag-state (%make-diagnostic-state))
         (file-override (and (stringp document-key) (plusp (length document-key)) document-key))
         (synthetic-prefix (or client-prefix-length 0)))
-    (catch '%debugger-abort
-      (handler-bind
-          ((serious-condition
-             (lambda (condition)
-               (unless (or (typep condition 'reader-error)
-                           (typep condition 'end-of-file)
-                           (typep condition 'package-error))
-                 (%collect-diagnostics condition id diag-state
-                                       :file-override file-override
-                                       :offset-base position
-                                       :synthetic-prefix synthetic-prefix)
-                 (%flush-stderr-capture stderr-capture stream)
-                 (%flush-diagnostics stream diag-state)
-                 (%enter-debugger id condition stream))))
-           ((or sb-c:compiler-error sb-ext:compiler-note)
-             (lambda (condition)
-               (%collect-diagnostics condition id diag-state
-                                     :file-override file-override
-                                     :offset-base position
-                                     :synthetic-prefix synthetic-prefix)))
-           (warning
-             (lambda (w)
-               (%handle-compile-warning w id diag-state
-                                        :file-override file-override
-                                        :offset-base position
-                                        :synthetic-prefix synthetic-prefix))))
-        (let ((*error-output* stderr-capture))
-          (restart-case
-              (handler-case
-                  ;; Package lookup and source preparation can fail before
-                  ;; compilation starts; they need the same reply boundary.
-                  (multiple-value-bind (compile-string runtime-prefix-length)
-                      (%wrap-coalton-input form-string package-name auto-coalton-p)
-                    (setf synthetic-prefix
-                          (+ (length (mine/runtime/eval:compile-string-source-prefix package-name))
-                             (or client-prefix-length 0) runtime-prefix-length))
-                    (let ((coalton-impl/source:*source-diagnostic-hook*
-                            (%source-diagnostic-hook id diag-state
-                                                     :file-override file-override
-                                                     :offset-base position
-                                                     :synthetic-prefix synthetic-prefix)))
-                      (multiple-value-bind (result output)
-                          (mine/runtime/eval:debug-compile-string
-                           compile-string package-name stream id
-                           (%auto-coalton-context-p package-name auto-coalton-p))
-                        (%finish-compilation stream id diag-state result output))))
-                (reader-error (c)
-                  (%collect-diagnostics c id diag-state
-                                        :file-override file-override
-                                        :offset-base position
-                                        :synthetic-prefix synthetic-prefix)
-                  (%flush-stderr-capture stderr-capture stream)
-                  (%flush-diagnostics stream diag-state)
-                  (write-message stream `(:return ,id (:error ,(format nil "Read error: ~A" c)))))
-                (end-of-file (c)
-                  (declare (ignore c))
-                  (%flush-stderr-capture stderr-capture stream)
-                  (%flush-diagnostics stream diag-state)
-                  (write-message stream `(:return ,id (:error "Read error: unexpected end of input"))))
-                (package-error (c)
-                  (%collect-diagnostics c id diag-state
-                                        :file-override file-override
-                                        :offset-base position
-                                        :synthetic-prefix synthetic-prefix)
-                  (%flush-stderr-capture stderr-capture stream)
-                  (%flush-diagnostics stream diag-state)
-                  (write-message stream `(:return ,id (:error ,(format nil "Package error: ~A" c))))))
-            (abort ()
-              :report "Abort compilation and return to REPL"
-              (%flush-stderr-capture stderr-capture stream)
-              (%flush-diagnostics stream diag-state)
-              (write-message stream `(:return ,id (:error "Aborted."))))
-            (continue ()
-              :report "Continue, returning NIL"
-              (%flush-stderr-capture stderr-capture stream)
-              (%flush-diagnostics stream diag-state)
-              (write-message stream `(:return ,id (:ok "T"))))))))))
+    (coalton-impl/source:with-source-text-cache
+      (catch '%debugger-abort
+        (handler-bind
+            ((serious-condition
+               (lambda (condition)
+                 (unless (or (typep condition 'reader-error)
+                             (typep condition 'end-of-file)
+                             (typep condition 'package-error))
+                   (%collect-diagnostics condition id diag-state
+                                         :file-override file-override
+                                         :offset-base position
+                                         :synthetic-prefix synthetic-prefix)
+                   (%flush-stderr-capture stderr-capture stream)
+                   (%flush-diagnostics stream diag-state)
+                   (%enter-debugger id condition stream))))
+             (warning
+               (lambda (w)
+                 (%handle-compile-warning w id diag-state
+                                          :file-override file-override
+                                          :offset-base position
+                                          :synthetic-prefix synthetic-prefix))))
+          (let ((*error-output* stderr-capture))
+            (restart-case
+                (handler-case
+                    ;; Package lookup and source preparation can fail before
+                    ;; compilation starts; they need the same reply boundary.
+                    (multiple-value-bind (compile-string runtime-prefix-length)
+                        (%wrap-coalton-input form-string package-name auto-coalton-p)
+                      (setf synthetic-prefix
+                            (+ (length (mine/runtime/eval:compile-string-source-prefix package-name))
+                               (or client-prefix-length 0) runtime-prefix-length))
+                      (let ((coalton-impl/source:*source-diagnostic-hook*
+                              (%source-diagnostic-hook id diag-state
+                                                       :file-override file-override
+                                                       :offset-base position
+                                                       :synthetic-prefix synthetic-prefix))
+                            (*beam-compile-error-hook*
+                              (lambda (condition)
+                                (%collect-diagnostics condition id diag-state
+                                                      :file-override file-override
+                                                      :offset-base position
+                                                      :synthetic-prefix synthetic-prefix)))
+                            (*beam-compile-source-hook*
+                              (lambda (tmp-path)
+                                (%record-compiled-source! tmp-path
+                                                          :target-file file-override
+                                                          :offset-base position
+                                                          :synthetic-prefix synthetic-prefix))))
+                        (multiple-value-bind (result output)
+                            (mine/runtime/eval:debug-compile-string
+                             compile-string package-name stream id
+                             (%auto-coalton-context-p package-name auto-coalton-p))
+                          (%finish-compilation stream id diag-state result output))))
+                  (reader-error (c)
+                    (%collect-diagnostics c id diag-state
+                                          :file-override file-override
+                                          :offset-base position
+                                          :synthetic-prefix synthetic-prefix)
+                    (%flush-stderr-capture stderr-capture stream)
+                    (%flush-diagnostics stream diag-state)
+                    (write-message stream `(:return ,id (:error ,(format nil "Read error: ~A" c)))))
+                  (end-of-file (c)
+                    (%collect-diagnostics c id diag-state
+                                          :file-override file-override
+                                          :offset-base position
+                                          :synthetic-prefix synthetic-prefix)
+                    (%flush-stderr-capture stderr-capture stream)
+                    (%flush-diagnostics stream diag-state)
+                    (write-message stream `(:return ,id (:error "Read error: unexpected end of input"))))
+                  (package-error (c)
+                    (%collect-diagnostics c id diag-state
+                                          :file-override file-override
+                                          :offset-base position
+                                          :synthetic-prefix synthetic-prefix)
+                    (%flush-stderr-capture stderr-capture stream)
+                    (%flush-diagnostics stream diag-state)
+                    (write-message stream `(:return ,id (:error ,(format nil "Package error: ~A" c))))))
+              (abort ()
+                :report "Abort compilation and return to REPL"
+                (%flush-stderr-capture stderr-capture stream)
+                (%flush-diagnostics stream diag-state)
+                (write-message stream `(:return ,id (:error "Aborted."))))
+              (continue ()
+                :report "Continue, returning NIL"
+                (%flush-stderr-capture stderr-capture stream)
+                (%flush-diagnostics stream diag-state)
+                (write-message stream `(:return ,id (:ok "T")))))))))))
 
 (defun %ct-file-p (filename)
   "Return T if FILENAME has a .ct extension."
@@ -1327,46 +1342,52 @@ Binds IO streams so interactive reads (y-or-n-p, read, etc.) work via the TUI."
          (tis (make-instance 'tui-input-stream
                 :wire-stream stream :msg-id id
                 :stdout-capture stdout-capture)))
-    (handler-case
-        (handler-bind
-            ((warning
-               (lambda (w)
-                 (%handle-compile-warning w id diag-state)))
-             ((or sb-ext:compiler-note sb-c:compiler-error error)
-               (lambda (c)
-                 (%collect-diagnostics c id diag-state))))
-          (let* ((*standard-output* stdout-capture)
-                 (*standard-input* tis)
-                 (*query-io* (make-two-way-stream tis *standard-output*))
-                 (*terminal-io* (make-two-way-stream tis *standard-output*))
-                 (coalton-impl/source:*source-diagnostic-hook*
-                   (%source-diagnostic-hook id diag-state))
-                 (path (pathname filename))
-                 (ok (cond
-                       ((%ct-file-p filename)
-                        (let ((*readtable* (named-readtables:ensure-readtable 'coalton:coalton)))
-                          (load path :external-format (coalton-impl/source:source-external-format))))
-                       (t
-                        (let ((fasl (mine/runtime/eval:compile-file-for-beam path)))
-                          (and fasl (or (not load-p) (load fasl))))))))
-            (%finish-compilation stream id diag-state
-                                 (and ok (format nil "Compiled ~A (~D diagnostic~:P)"
-                                                 filename (%diagnostic-count diag-state)))
-                                 (%drain-runtime-output stdout-capture))))
-      (sb-sys:interactive-interrupt ()
-        (%drain-runtime-output stdout-capture)
-        (%flush-diagnostics stream diag-state)
-        (write-message stream (list ':return id (list ':error "Interrupted."))))
-      ((or sb-c:compiler-error error) (c)
-        ;; Send any captured output even on error
-        (let ((output (%drain-runtime-output stdout-capture)))
-          (when (plusp (length output))
-            (dolist (line (split-string-by-newline output))
-              (write-message stream `(:notify (:output ,line))))))
-        (%flush-diagnostics stream diag-state)
-        (write-message stream
-                       `(:return ,id
-                         (:error ,(format nil "~A" c))))))))
+    (coalton-impl/source:with-source-text-cache
+      (handler-case
+          (handler-bind
+              ((warning
+                 (lambda (w)
+                   (%handle-compile-warning w id diag-state)))
+               (error
+                 (lambda (c)
+                   (%collect-diagnostics c id diag-state))))
+            (let* ((*standard-output* stdout-capture)
+                   (*standard-input* tis)
+                   (*query-io* (make-two-way-stream tis *standard-output*))
+                   (*terminal-io* (make-two-way-stream tis *standard-output*))
+                   (coalton-impl/source:*source-diagnostic-hook*
+                     (%source-diagnostic-hook id diag-state))
+                   (*beam-compile-error-hook*
+                     (lambda (condition)
+                       (%collect-diagnostics condition id diag-state)))
+                   (path (pathname filename))
+                   (ok (progn
+                         (%record-compiled-source! path)
+                         (cond
+                           ((%ct-file-p filename)
+                            (let ((*readtable* (named-readtables:ensure-readtable 'coalton:coalton)))
+                              (load path :external-format (coalton-impl/source:source-external-format))))
+                           (t
+                            (let ((fasl (mine/runtime/eval:compile-file-for-beam path)))
+                              (and fasl (or (not load-p) (load fasl)))))))))
+              (%finish-compilation stream id diag-state
+                                   (and ok (format nil "Compiled ~A (~D diagnostic~:P)"
+                                                   filename (%diagnostic-count diag-state)))
+                                   (%drain-runtime-output stdout-capture))))
+        (miser-sys:interactive-interrupt ()
+          (%drain-runtime-output stdout-capture)
+          (%flush-diagnostics stream diag-state)
+          (write-message stream (list ':return id (list ':error "Interrupted."))))
+        (error (c)
+          ;; Send any captured output even on error
+          (let ((output (%drain-runtime-output stdout-capture)))
+            (when (plusp (length output))
+              (dolist (line (split-string-by-newline output))
+                (write-message stream `(:notify (:output ,line))))))
+          (%flush-diagnostics stream diag-state)
+          (write-message stream
+                         `(:return ,id
+                           (:error ,(format nil "~A" c)))))))))
 
 (defun handle-beam-system (id system-name asd-path stream)
   (call-with-tui-io stream id (lambda () (%handle-beam-system id system-name asd-path stream))))
@@ -1375,78 +1396,77 @@ Binds IO streams so interactive reads (y-or-n-p, read, etc.) work via the TUI."
   "Handle a :beam-system request with structured diagnostics and debugger support."
   (let ((stderr-capture *standard-output*)
         (diag-state (%make-diagnostic-state)))
-    (catch '%debugger-abort
-      (handler-bind
-          ((serious-condition
-             (lambda (condition)
-               (unless (or (typep condition 'reader-error)
-                           (typep condition 'end-of-file)
-                           (typep condition 'package-error))
-                 (%collect-diagnostics condition id diag-state)
-                 (%flush-stderr-capture stderr-capture stream)
-                 (%flush-diagnostics stream diag-state)
-                 (%enter-debugger id condition stream))))
-           (sb-c:compiler-error
-             (lambda (c)
-               (%collect-diagnostics c id diag-state)))
-           (sb-ext:compiler-note
-             (lambda (n)
-               (%collect-diagnostics n id diag-state)))
-           (warning
-             (lambda (w)
-               (%handle-compile-warning w id diag-state))))
-        (let ((*standard-output* stderr-capture)
-              (*error-output* stderr-capture)
-              (*trace-output* stderr-capture)
-              (coalton-impl/source:*source-diagnostic-hook*
-                (%source-diagnostic-hook id diag-state)))
-          (restart-case
-              (handler-case
-                  (multiple-value-bind (ok err)
-                      (mine/runtime/asdf:beam-system
-                       system-name
-                       (and (stringp asd-path) (plusp (length asd-path)) asd-path))
-                    (let ((output (%drain-runtime-output stderr-capture))
-                          (diagnostic-error (%diagnostic-error-summary diag-state)))
-                      (when (plusp (length output))
-                        (dolist (line (split-string-by-newline output))
-                          (write-message stream `(:notify (:output ,line)))))
-                      (%flush-diagnostics stream diag-state)
-                      (cond
-                        (ok
-                         (write-message stream
-                                        `(:return ,id (:ok ,(format nil "Loaded system ~A" system-name)))))
-                        (t
-                         (write-message stream
-                                        `(:return ,id
-                                          (:error ,(or diagnostic-error
-                                                       err
-                                                       (format nil "Failed to load system ~A" system-name)))))))))
-                (reader-error (c)
-                  (%collect-diagnostics c id diag-state)
-                  (%flush-stderr-capture stderr-capture stream)
-                  (%flush-diagnostics stream diag-state)
-                  (write-message stream `(:return ,id (:error ,(format nil "Read error: ~A" c)))))
-                (end-of-file (c)
-                  (declare (ignore c))
-                  (%flush-stderr-capture stderr-capture stream)
-                  (%flush-diagnostics stream diag-state)
-                  (write-message stream `(:return ,id (:error "Read error: unexpected end of input"))))
-                (package-error (c)
-                  (%collect-diagnostics c id diag-state)
-                  (%flush-stderr-capture stderr-capture stream)
-                  (%flush-diagnostics stream diag-state)
-                  (write-message stream `(:return ,id (:error ,(format nil "Package error: ~A" c))))))
-            (abort ()
-              :report "Abort system load and return to REPL"
-              (%flush-stderr-capture stderr-capture stream)
-              (%flush-diagnostics stream diag-state)
-              (write-message stream `(:return ,id (:error "Aborted."))))
-            (continue ()
-              :report "Continue, returning NIL"
-              (%flush-stderr-capture stderr-capture stream)
-              (%flush-diagnostics stream diag-state)
-              (write-message stream `(:return ,id (:ok "T"))))))))))
+    (coalton-impl/source:with-source-text-cache
+      (catch '%debugger-abort
+        (handler-bind
+            ((serious-condition
+               (lambda (condition)
+                 (cond
+                   ((or (typep condition 'reader-error)
+                        (typep condition 'end-of-file))
+                    (%collect-diagnostics condition id diag-state))
+                   ((typep condition 'package-error)
+                    nil)
+                   (t
+                    (%collect-diagnostics condition id diag-state)
+                    (%flush-stderr-capture stderr-capture stream)
+                    (%flush-diagnostics stream diag-state)
+                    (%enter-debugger id condition stream)))))
+             (warning
+               (lambda (w)
+                 (%handle-compile-warning w id diag-state))))
+          (let ((*standard-output* stderr-capture)
+                (*error-output* stderr-capture)
+                (*trace-output* stderr-capture)
+                (coalton-impl/source:*source-diagnostic-hook*
+                  (%source-diagnostic-hook id diag-state)))
+            (restart-case
+                (handler-case
+                    (multiple-value-bind (ok err)
+                        (mine/runtime/asdf:beam-system
+                         system-name
+                         (and (stringp asd-path) (plusp (length asd-path)) asd-path))
+                      (let ((output (%drain-runtime-output stderr-capture))
+                            (diagnostic-error (%diagnostic-error-summary diag-state)))
+                        (when (plusp (length output))
+                          (dolist (line (split-string-by-newline output))
+                            (write-message stream `(:notify (:output ,line)))))
+                        (%flush-diagnostics stream diag-state)
+                        (cond
+                          (ok
+                           (write-message stream
+                                          `(:return ,id (:ok ,(format nil "Loaded system ~A" system-name)))))
+                          (t
+                           (write-message stream
+                                          `(:return ,id
+                                            (:error ,(or diagnostic-error
+                                                         err
+                                                         (format nil "Failed to load system ~A" system-name)))))))))
+                  (reader-error (c)
+                    (%collect-diagnostics c id diag-state)
+                    (%flush-stderr-capture stderr-capture stream)
+                    (%flush-diagnostics stream diag-state)
+                    (write-message stream `(:return ,id (:error ,(format nil "Read error: ~A" c)))))
+                  (end-of-file (c)
+                    (%collect-diagnostics c id diag-state)
+                    (%flush-stderr-capture stderr-capture stream)
+                    (%flush-diagnostics stream diag-state)
+                    (write-message stream `(:return ,id (:error "Read error: unexpected end of input"))))
+                  (package-error (c)
+                    (%collect-diagnostics c id diag-state)
+                    (%flush-stderr-capture stderr-capture stream)
+                    (%flush-diagnostics stream diag-state)
+                    (write-message stream `(:return ,id (:error ,(format nil "Package error: ~A" c))))))
+              (abort ()
+                :report "Abort system load and return to REPL"
+                (%flush-stderr-capture stderr-capture stream)
+                (%flush-diagnostics stream diag-state)
+                (write-message stream `(:return ,id (:error "Aborted."))))
+              (continue ()
+                :report "Continue, returning NIL"
+                (%flush-stderr-capture stderr-capture stream)
+                (%flush-diagnostics stream diag-state)
+                (write-message stream `(:return ,id (:ok "T")))))))))))
 
 (defun handle-type-of (id symbol-name package-name stream)
   "Handle a :type-of request."
@@ -1482,8 +1502,57 @@ Returns (((:file . path) (:offset . n))) or NIL."
                               (cons ':offset char-offset)))))))))
     (error () nil)))
 
+(defun %format-miser-source (file byte-pos)
+  "Format a (FILE BYTE-POS) pair from MISER-EXT:DEFINITION-SOURCE for the client."
+  (let ((path (mine/protocol/diagnostics::%resolve-source-file file)))
+    (when path
+      (let* ((record (gethash path *compiled-source-records*))
+             (byte-offsets (and record (getf record ':byte-offsets)))
+             (target-file (and record (getf record ':target-file)))
+             (char-offset
+               (cond
+                 ((not (and (integerp byte-pos) (>= byte-pos 0)))
+                  0)
+                 ((and byte-offsets (not (probe-file path)))
+                  (coalton-impl/source::byte-offset-to-char-offset byte-offsets byte-pos))
+                 ((probe-file path)
+                  (mine/protocol/diagnostics::%byte-offset-to-char-offset path byte-pos))
+                 (byte-offsets
+                  (coalton-impl/source::byte-offset-to-char-offset byte-offsets byte-pos))
+                 (t
+                  byte-pos)))
+             (final-file (or target-file path))
+             (final-offset
+               (if target-file
+                   (+ (or (getf record ':offset-base) 0)
+                      (max 0 (- char-offset (or (getf record ':synthetic-prefix) 0))))
+                   char-offset)))
+        (list (cons ':file final-file)
+              (cons ':form-path nil)
+              (cons ':offset final-offset))))))
+
+(defun %find-miser-definition-sources (sym)
+  "Query MISER-EXT:DEFINITION-SOURCE for SYM across definition kinds."
+  (let ((sources nil)
+        (seen (make-hash-table :test #'equal)))
+    (dolist (kind '(:function :macro :generic-function :compiler-macro
+                    :variable :constant :symbol-macro :class :structure
+                    :condition :type :setf-expander :method-combination))
+      (handler-case
+          (multiple-value-bind (file pos)
+              (miser-ext:definition-source sym kind)
+            (let ((entry (%format-miser-source file pos)))
+              (when entry
+                (let ((key (cons (cdr (assoc ':file entry))
+                                 (cdr (assoc ':offset entry)))))
+                  (unless (gethash key seen)
+                    (setf (gethash key seen) t)
+                    (push entry sources))))))
+        (error () nil)))
+    (nreverse sources)))
+
 (defun handle-find-definition (id symbol-name package-name stream)
-  "Handle a :find-definition request. Tries Coalton source first, then sb-introspect."
+  "Handle a :find-definition request. Tries Coalton source first, then miser-ext."
   (handler-case
       (let* ((sym (%find-symbol-flexibly symbol-name package-name)))
         (cond
@@ -1500,20 +1569,11 @@ Returns (((:file . path) (:offset . n))) or NIL."
                 (write-message stream
                                `(:return ,id (:ok ,coalton-sources))))
                (t
-                ;; Fall back to sb-introspect
-                (let ((all-sources nil))
-                  (dolist (type '(:function :variable :type :method-combination
-                                  :class :compiler-macro :structure))
-                    (handler-case
-                        (let ((s (sb-introspect:find-definition-sources-by-name
-                                  sym type)))
-                          (setf all-sources (nconc all-sources s)))
-                      (error () nil)))
+                (let ((all-sources (%find-miser-definition-sources sym)))
                   (cond
                     (all-sources
                      (write-message stream
-                                    `(:return ,id
-                                      (:ok ,(%format-sources all-sources)))))
+                                    `(:return ,id (:ok ,all-sources))))
                     (t
                      (write-message stream
                                     `(:return ,id
@@ -1522,18 +1582,6 @@ Returns (((:file . path) (:offset . n))) or NIL."
       (write-message stream
                      `(:return ,id
                        (:error ,(format nil "~A" c)))))))
-
-(defun %format-sources (sources)
-  "Format definition sources into alist form for the client."
-  (mapcar (lambda (source)
-            (let ((pathname (sb-introspect:definition-source-pathname source))
-                  (form-path (sb-introspect:definition-source-form-path source))
-                  (char-offset
-                    (sb-introspect:definition-source-character-offset source)))
-              `((:file . ,(when pathname (namestring pathname)))
-                (:form-path . ,form-path)
-                (:offset . ,char-offset))))
-          sources))
 
 (defun %coalton-env ()
   "Return the Coalton global environment."
@@ -1603,7 +1651,7 @@ Coalton home package) also pass.  CL-only symbols pass only in non-Coalton packa
                  (push (list (concatenate 'string (%symbol-insertion-spelling name) ":")
                              "pkg" "")
                        matches))))
-        (dolist (pair (sb-ext:package-local-nicknames buf-pkg))
+        (dolist (pair (miser-ext:package-local-nicknames buf-pkg))
           (consider (car pair)))
         (dolist (pkg (list-all-packages))
           (dolist (name (cons (package-name pkg) (package-nicknames pkg)))

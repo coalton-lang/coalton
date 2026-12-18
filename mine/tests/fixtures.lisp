@@ -12,14 +12,13 @@
   "Deliver a batch through the same mailbox and decoder used by the UI loop."
   (let ((mailbox (session::readers-mailbox (session::ensure-readers state))))
     (dolist (message messages)
-      (sb-concurrency:send-message mailbox message)))
+      (miser-concurrency:send-message mailbox message)))
   (app::process-protocol-messages! state))
 
 (defun %test-clipboard-command (form)
   "Run a real command without accessing the system clipboard."
-  (list (namestring sb-ext:*runtime-pathname*)
-        (list "--noinform" "--no-sysinit" "--no-userinit" "--non-interactive"
-              "--eval" (with-standard-io-syntax (prin1-to-string form)))))
+  (list (namestring (miser-sys:executable-pathname))
+        (list "-e" (with-standard-io-syntax (prin1-to-string form)))))
 
 (defun %random-name-suffix ()
   "A random 64-bit integer from the operating system, to make the names of temporary files and directories unique."

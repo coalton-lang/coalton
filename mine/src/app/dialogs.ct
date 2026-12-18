@@ -730,10 +730,10 @@ scroll; any other key closes."
 ;;; Build Executable dialog
 
   (declare build-form-dialog
-           (term:Terminal * String * String * String * String * String
-                          -> Optional (Tuple (Tuple String String) (Tuple String (Tuple String String)))))
-  (define (build-form-dialog term init-asd init-output init-log init-entry init-heap)
-    "Show a 5-field form for Build Executable. Returns field values or None on cancel."
+           (term:Terminal * String * String * String * String
+                          -> Optional (Tuple (Tuple String String) (Tuple String String))))
+  (define (build-form-dialog term init-asd init-output init-log init-entry)
+    "Show a 4-field form for Build Executable. Returns field values or None on cancel."
     (let scr = (.terminal-screen term))
     (let cols = (term:terminal-cols term))
     (let rows = (term:terminal-rows term))
@@ -752,7 +752,7 @@ scroll; any other key closes."
     (let btn-sel = (color:Style color:text-fg
                                 color:accent-fg color:AttrBold))
     (let box-w = (min 70 (- cols 4)))
-    (let box-h = 12)
+    (let box-h = 11)
     (let bx = (lisp (-> UFix) (cols box-w) (cl:max 0 (cl:floor (cl:- cols box-w) 2))))
     (let by = (lisp (-> UFix) (rows box-h) (cl:max 0 (cl:floor (cl:- rows box-h) 2))))
     ;; Create 4 input widgets
@@ -760,15 +760,13 @@ scroll; any other key closes."
     (let iw1 = (widget-input:input-widget-new "" label-s field-s))
     (let iw2 = (widget-input:input-widget-new "" label-s field-s))
     (let iw3 = (widget-input:input-widget-new "" label-s field-s))
-    (let iw4 = (widget-input:input-widget-new "" label-s field-s))
     (widget-input:input-widget-set-text! iw0 init-asd)
     (widget-input:input-widget-set-text! iw1 init-output)
     (widget-input:input-widget-set-text! iw2 init-log)
     (widget-input:input-widget-set-text! iw3 init-entry)
-    (widget-input:input-widget-set-text! iw4 init-heap)
-    ;; field-idx: 0-4 = text fields, 5 = Build button, 6 = Cancel button
+    ;; field-idx: 0-3 = text fields, 4 = Build button, 5 = Cancel button
     (%build-form-loop term scr bx by box-w box-h
-                      iw0 iw1 iw2 iw3 iw4
+                      iw0 iw1 iw2 iw3
                       bg border-s label-s field-s active-s btn-s btn-sel
                       0))
 
@@ -776,11 +774,10 @@ scroll; any other key closes."
            (screen:Screen * UFix * UFix * UFix * UFix *
                           widget-input:InputWidget * widget-input:InputWidget *
                           widget-input:InputWidget * widget-input:InputWidget *
-                          widget-input:InputWidget *
                           color:Style * color:Style * color:Style * color:Style * color:Style *
                           color:Style * color:Style * UFix -> Void))
   (define (%build-form-render scr bx by box-w box-h
-                              iw0 iw1 iw2 iw3 iw4
+                              iw0 iw1 iw2 iw3
                               bg border-s label-s field-s active-s btn-s btn-sel
                               field-idx)
     (let inner-w = (- box-w 2))
@@ -798,39 +795,35 @@ scroll; any other key closes."
     (screen:screen-set-string scr (+ by 4) (+ bx 2) "Output file: " label-s)
     (screen:screen-set-string scr (+ by 5) (+ bx 2) "Build log:   " label-s)
     (screen:screen-set-string scr (+ by 6) (+ bx 2) "Entry point: " label-s)
-    (screen:screen-set-string scr (+ by 7) (+ bx 2) "Heap (MB):   " label-s)
     ;; Field backgrounds
     (render:fill-rect scr (wt:Rect fx (+ by 3) field-w 1) #\Space (if (== field-idx 0) active-s field-s))
     (render:fill-rect scr (wt:Rect fx (+ by 4) field-w 1) #\Space (if (== field-idx 1) active-s field-s))
     (render:fill-rect scr (wt:Rect fx (+ by 5) field-w 1) #\Space (if (== field-idx 2) active-s field-s))
     (render:fill-rect scr (wt:Rect fx (+ by 6) field-w 1) #\Space (if (== field-idx 3) active-s field-s))
-    (render:fill-rect scr (wt:Rect fx (+ by 7) field-w 1) #\Space (if (== field-idx 4) active-s field-s))
     ;; Render each field's text
     (widget-input:input-widget-render iw0 scr (wt:Rect fx (+ by 3) field-w 1))
     (widget-input:input-widget-render iw1 scr (wt:Rect fx (+ by 4) field-w 1))
     (widget-input:input-widget-render iw2 scr (wt:Rect fx (+ by 5) field-w 1))
     (widget-input:input-widget-render iw3 scr (wt:Rect fx (+ by 6) field-w 1))
-    (widget-input:input-widget-render iw4 scr (wt:Rect fx (+ by 7) field-w 1))
     ;; Re-render active field last so its cursor position wins
-    (when (< field-idx 5)
+    (when (< field-idx 4)
       (match field-idx
         (0 (widget-input:input-widget-render iw0 scr (wt:Rect fx (+ by 3) field-w 1)))
         (1 (widget-input:input-widget-render iw1 scr (wt:Rect fx (+ by 4) field-w 1)))
         (2 (widget-input:input-widget-render iw2 scr (wt:Rect fx (+ by 5) field-w 1)))
-        (3 (widget-input:input-widget-render iw3 scr (wt:Rect fx (+ by 6) field-w 1)))
-        (_ (widget-input:input-widget-render iw4 scr (wt:Rect fx (+ by 7) field-w 1)))))
+        (_ (widget-input:input-widget-render iw3 scr (wt:Rect fx (+ by 6) field-w 1)))))
     ;; Buttons
-    (let btn-y = (+ by 9))
+    (let btn-y = (+ by 8))
     (let build-label = " Build ")
     (let cancel-label = " Cancel ")
     (let btn-area-start = (+ bx (lisp (-> UFix) (inner-w)
                                   (cl:max 1 (cl:floor (cl:- inner-w 20) 2)))))
     (screen:screen-set-string scr btn-y btn-area-start build-label
-                              (if (== field-idx 5) btn-sel btn-s))
+                              (if (== field-idx 4) btn-sel btn-s))
     (screen:screen-set-string scr btn-y (+ btn-area-start 10) cancel-label
-                              (if (== field-idx 6) btn-sel btn-s))
+                              (if (== field-idx 5) btn-sel btn-s))
     ;; Hide cursor if on a button
-    (when (>= field-idx 5)
+    (when (>= field-idx 4)
       (screen:screen-hide-cursor scr))
     (values))
 
@@ -838,26 +831,25 @@ scroll; any other key closes."
            (term:Terminal * screen:Screen * UFix * UFix * UFix * UFix *
                           widget-input:InputWidget * widget-input:InputWidget *
                           widget-input:InputWidget * widget-input:InputWidget *
-                          widget-input:InputWidget *
                           color:Style * color:Style * color:Style * color:Style * color:Style *
                           color:Style * color:Style * UFix
-                          -> Optional (Tuple (Tuple String String) (Tuple String (Tuple String String)))))
+                          -> Optional (Tuple (Tuple String String) (Tuple String String))))
   (define (%build-form-loop term scr bx by box-w box-h
-                            iw0 iw1 iw2 iw3 iw4
+                            iw0 iw1 iw2 iw3
                             bg border-s label-s field-s active-s btn-s btn-sel
                             field-idx)
     (%build-form-render scr bx by box-w box-h
-                        iw0 iw1 iw2 iw3 iw4
+                        iw0 iw1 iw2 iw3
                         bg border-s label-s field-s active-s btn-s btn-sel
                         field-idx)
     (term:terminal-flush term)
     (let ev = (term:terminal-wait-for-key term))
-    (let next-field = (if (< field-idx 6) (+ field-idx 1) 0))
-    (let field = (match field-idx (0 iw0) (1 iw1) (2 iw2) (3 iw3) (_ iw4)))
+    (let next-field = (if (< field-idx 5) (+ field-idx 1) 0))
+    (let field = (match field-idx (0 iw0) (1 iw1) (2 iw2) (_ iw3)))
     (let recur =
       (fn (fi)
         (%build-form-loop term scr bx by box-w box-h
-                          iw0 iw1 iw2 iw3 iw4
+                          iw0 iw1 iw2 iw3
                           bg border-s label-s field-s active-s btn-s btn-sel
                           fi)))
     (let result =
@@ -865,8 +857,7 @@ scroll; any other key closes."
         (Some (Tuple (Tuple (widget-input:input-widget-text iw0)
                             (widget-input:input-widget-text iw1))
                      (Tuple (widget-input:input-widget-text iw2)
-                            (Tuple (widget-input:input-widget-text iw3)
-                                   (widget-input:input-widget-text iw4)))))))
+                            (widget-input:input-widget-text iw3))))))
     (match ev
       ;; Escape -> cancel
       ((input:IEvKey (input:KeyEscape) _) None)
@@ -895,35 +886,35 @@ scroll; any other key closes."
       ;; Down -> next field
       ((input:IEvKey (input:KeyDown) _)
        (cond
-         ((< field-idx 5) (recur (+ field-idx 1)))
+         ((< field-idx 4) (recur (+ field-idx 1)))
          (True (recur field-idx))))
       ;; Up -> prev field
       ((input:IEvKey (input:KeyUp) _)
        (cond
-         ((and (> field-idx 0) (<= field-idx 5)) (recur (- field-idx 1)))
+         ((and (> field-idx 0) (<= field-idx 4)) (recur (- field-idx 1)))
          (True (recur field-idx))))
       ;; Enter
       ((input:IEvKey (input:KeyEnter) _)
        (cond
          ;; On a text field or Build button -> submit
-         ((<= field-idx 5) (result))
+         ((<= field-idx 4) (result))
          ;; On Cancel button -> cancel
          (True None)))
       ((input:IEvPaste text)
-       (when (< field-idx 5)
+       (when (< field-idx 4)
          (widget-input:input-widget-insert-string! field text))
        (recur field-idx))
       ;; Text editing keys -> delegate to active widget if on a text field
       ((input:IEvKey key mod)
        (cond
-         ((< field-idx 5)
+         ((< field-idx 4)
           (widget-input:input-widget-handle-key! field key mod)
           (recur field-idx))
          ;; On buttons, Left/Right switch between them
          (True
           (match key
-            ((input:KeyLeft) (recur 5))
-            ((input:KeyRight) (recur 6))
+            ((input:KeyLeft) (recur 4))
+            ((input:KeyRight) (recur 5))
             (_ (recur field-idx))))))
       ;; Mouse clicks
       ((input:IEvMouse (input:MousePress) _ click-col click-row)
@@ -931,13 +922,13 @@ scroll; any other key closes."
        (let label-w = 14)
        (let fx = (+ bx (+ 1 label-w)))
        (let field-w = (- inner-w label-w))
-       (let btn-y = (+ by 9))
+       (let btn-y = (+ by 8))
        (let btn-area-start = (+ bx (lisp (-> UFix) (inner-w)
                                      (cl:max 1 (cl:floor (cl:- inner-w 20) 2)))))
        (cond
          ;; Click on text fields
          ((and (>= click-col fx) (< click-col (+ fx field-w))
-               (and (>= click-row (+ by 3)) (<= click-row (+ by 7))))
+               (and (>= click-row (+ by 3)) (<= click-row (+ by 6))))
           (recur (- click-row (+ by 3))))
          ;; Click on Build button
          ((and (== click-row btn-y)
@@ -960,12 +951,12 @@ scroll; any other key closes."
        (let nc = (term:terminal-cols term))
        (let nr = (term:terminal-rows term))
        (let new-box-w = (min 70 (- nc 4)))
-       (let new-box-h = 12)
+       (let new-box-h = 11)
        (let new-bx = (lisp (-> UFix) (nc new-box-w) (cl:max 0 (cl:floor (cl:- nc new-box-w) 2))))
        (let new-by = (lisp (-> UFix) (nr new-box-h) (cl:max 0 (cl:floor (cl:- nr new-box-h) 2))))
        (screen:screen-clear (.terminal-screen term))
        (%build-form-loop term (.terminal-screen term) new-bx new-by new-box-w new-box-h
-                         iw0 iw1 iw2 iw3 iw4
+                         iw0 iw1 iw2 iw3
                          bg border-s label-s field-s active-s btn-s btn-sel
                          field-idx))
       ;; Ignore other events

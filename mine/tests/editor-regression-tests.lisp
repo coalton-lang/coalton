@@ -134,12 +134,19 @@
                      "Refreshing from disk must discard undo operations for the old document")))
       (when (probe-file path) (delete-file path)))))
 
+#-win32
+(defun %unix-file-mode (path)
+  (let ((output (uiop:run-program
+                 (list "stat" #+darwin "-f" #+darwin "%Lp" #-darwin "-c" #-darwin "%a" path)
+                 :output ':string)))
+    (parse-integer (string-trim '(#\Space #\Tab #\Newline #\Return) output) :radix 8)))
+
 (defun check-editor-save-preserves-original-on-failure ()
   (with-test-directory (directory)
     (let ((path (namestring (merge-pathnames "script" directory)))
           (manager (mine/buffer/manager:bufmgr-new)))
       (%editor-write-source path "original")
-      #-win32 (sb-posix:chmod path #o750)
+      #-win32 (uiop:run-program (list "chmod" "750" path))
       (let ((buffer (%editor-result-ok (mine/buffer/manager:bufmgr-open-file! manager path))))
         (ops:insert-string! buffer (buf:buffer-undo buffer) (cursor:cursor-new)
                             (string (code-char #x3bb)))
@@ -156,7 +163,7 @@
           (%check (and (not (buf:buffer-dirty? buffer))
                        (string= (gap:gap-to-string (buf:buffer-gap buffer))
                                 (uiop:read-file-string path :external-format ':utf-8))
-                       #-win32 (= #o750 (logand #o777 (sb-posix:stat-mode (sb-posix:stat path)))))
+                       #-win32 (= #o750 (logand #o777 (%unix-file-mode path))))
                   "Retry did not install the edited script with its original permissions"))))))
 
 (defun check-editor-save-detects-external-changes ()

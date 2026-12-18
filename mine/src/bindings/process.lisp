@@ -1,6 +1,6 @@
-;;;; process.lisp -- SBCL-specific subprocess bindings.
+;;;; process.lisp -- Miser subprocess bindings.
 ;;;;
-;;;; Thin wrappers around sb-ext:run-program for use from Coalton
+;;;; Thin wrappers around miser-sys:run-program for use from Coalton
 ;;;; via the `lisp` escape hatch.
 
 (in-package #:mine/bindings/process)
@@ -26,8 +26,9 @@
 Bare command names are left untouched so `run-program' can search PATH.
 Only names that already contain a directory component are canonicalized."
   (%resolve-reexec-program
-   (or (sb-ext:posix-getenv "MINE_LAUNCHER")
-       (first sb-ext:*posix-argv*)
+   (or (first miser-sys:*command-line*)
+       (let ((exe (miser-sys:executable-pathname)))
+         (and exe (namestring exe)))
        "mine")))
 
 ;;; Spawning
@@ -41,36 +42,47 @@ The child runs asynchronously (:wait nil).
   - stdout is a readable stream (:output :stream)
   - stderr is a separate readable stream unless MERGE-STDERR is true
 
-Returns the sb-ext:process object."
+Returns the miser-sys:process object."
   (declare (type string program)
            (type list args))
-  (sb-ext:run-program program args
-                      :wait nil
-                      :input nil
-                      :output ':stream
-                      :error (if merge-stderr ':output ':stream)
-                      :search t))
+  (miser-sys:run-program (cons program args)
+                         :wait nil
+                         :input nil
+                         :output ':stream
+                         :error (if merge-stderr ':output ':stream)
+                         :search t))
 
 ;;; Queries
 
 (defun process-alive-p (process)
   "Return T if PROCESS is still running, NIL otherwise."
-  (sb-ext:process-alive-p process))
+  (miser-sys:process-alive-p process))
 
 (defun process-exit-code (process)
   "Return the exit code of PROCESS, or NIL if it has not yet exited."
-  (if (sb-ext:process-alive-p process)
+  (if (miser-sys:process-alive-p process)
       nil
-      (sb-ext:process-exit-code process)))
+      (miser-sys:process-exit-code process)))
 
-;;; Control -- process-kill is in process-unix.lisp / process-win32.lisp
+;;; Control
+
+(defun process-kill (process)
+  "Terminate PROCESS and reap it once termination succeeds.
+On Unix, sends SIGTERM first and escalates to SIGKILL after 1 second.
+On Windows, terminates immediately."
+  (when (miser-sys:process-kill process 15)
+    #-win32
+    (progn
+      (loop :repeat 10
+            :while (miser-sys:process-alive-p process)
+            :do (sleep 0.1))
+      (when (miser-sys:process-kill process 9)
+        (miser-sys:process-wait process)))
+    #+win32
+    (miser-sys:process-wait process))
+  (values))
 
 (defun process-wait (process)
   "Non-blocking wait: check whether PROCESS has exited.
-Returns T if the process has exited, NIL if still running.
-Does not block -- uses a zero timeout."
-  (handler-case
-      (sb-ext:process-wait process nil)
-    ;; process-wait can signal if the process is already dead
-    (error () t))
-  (not (sb-ext:process-alive-p process)))
+Returns T if the process has exited, NIL if still running."
+  (not (miser-sys:process-alive-p process)))

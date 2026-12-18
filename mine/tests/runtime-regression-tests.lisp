@@ -50,7 +50,7 @@
      (error () t))
    "Protocol reader accepted trailing data"))
 
-(defclass runtime-octet-output-stream (sb-gray:fundamental-binary-output-stream)
+(defclass runtime-octet-output-stream (miser-gray:fundamental-binary-output-stream)
   ((octets :initform (make-array 0 :element-type '(unsigned-byte 8)
                                  :adjustable t :fill-pointer 0)
            :reader runtime-stream-octets)
@@ -60,14 +60,14 @@
 (defmethod stream-element-type ((stream runtime-octet-output-stream))
   '(unsigned-byte 8))
 
-(defmethod sb-gray:stream-write-byte ((stream runtime-octet-output-stream) byte)
+(defmethod miser-gray:stream-write-byte ((stream runtime-octet-output-stream) byte)
   (vector-push-extend byte (runtime-stream-octets stream))
   (let ((hook (runtime-stream-write-hook stream)))
     (when hook
       (setf (runtime-stream-write-hook stream) nil)
       (funcall hook)))
   (when (runtime-stream-yield-p stream)
-    (sb-thread:thread-yield))
+    (miser-thread:thread-yield))
   byte)
 
 (defun %runtime-decode-frames (stream)
@@ -77,22 +77,22 @@
     (loop while (< position (length octets))
           do (%runtime-check (<= (+ position 6) (length octets))
                              "Incomplete protocol frame header")
-             (let* ((header (sb-ext:octets-to-string octets :external-format ':utf-8
-                                                           :start position :end (+ position 6)))
+             (let* ((header (miser-ext:octets-to-string octets :external-format ':utf-8
+                                                               :start position :end (+ position 6)))
                     (length (parse-integer header :radix 16))
                     (end (+ position 6 length)))
                (%runtime-check (<= end (length octets)) "Incomplete protocol frame payload")
                (push (mine/protocol/server::decode-protocol-sexp
-                      (sb-ext:octets-to-string octets :external-format ':utf-8
-                                                    :start (+ position 6) :end end))
+                      (miser-ext:octets-to-string octets :external-format ':utf-8
+                                                         :start (+ position 6) :end end))
                      messages)
                (setf position end)))
     (nreverse messages)))
 
 (defun check-runtime-protocol-frames-defer-interrupts ()
   (let* ((stream (make-instance 'runtime-octet-output-stream))
-         (paused (sb-thread:make-semaphore))
-         (resume (sb-thread:make-semaphore))
+         (paused (miser-thread:make-semaphore))
+         (resume (miser-thread:make-semaphore))
          (iterations 16)
          (output '(:notify (:output-chunk 301 "output λ")))
          (debug '(:debug 301 "interrupt" nil nil))
@@ -101,7 +101,7 @@
     (unwind-protect
          (progn
            (setf thread
-                 (sb-thread:make-thread
+                 (miser-thread:make-thread
                   (lambda ()
                     (handler-case
                         (dotimes (i iterations)
@@ -109,25 +109,25 @@
                                 (lambda ()
                                   ;; Queue the interrupt after the first byte,
                                   ;; without relying on scheduler timing.
-                                  (sb-thread:signal-semaphore paused)
+                                  (miser-thread:signal-semaphore paused)
                                   (%runtime-check
-                                   (sb-thread:wait-on-semaphore resume :timeout 1)
+                                   (miser-thread:wait-on-semaphore resume :timeout 1)
                                    "Interrupted writer was not resumed")))
                           (%runtime-check (mine/protocol/server::write-message stream output)
                                           "Output frame write failed"))
                       (serious-condition (condition) (setf worker-error condition))))
                   :name "mine-frame-interrupt-regression"))
            (dotimes (i iterations)
-             (%runtime-check (sb-thread:wait-on-semaphore paused :timeout 1)
+             (%runtime-check (miser-thread:wait-on-semaphore paused :timeout 1)
                              "Writer did not reach a partial frame: ~A" worker-error)
-             (sb-thread:interrupt-thread
+             (miser-thread:interrupt-thread
               thread
               (lambda ()
                 (%runtime-check (mine/protocol/server::write-message stream debug)
                                 "Interrupt frame write failed")))
-             (sb-thread:signal-semaphore resume))
+             (miser-thread:signal-semaphore resume))
            (%runtime-check
-            (not (eq ':timeout (sb-thread:join-thread thread :timeout 1 :default ':timeout)))
+            (not (eq ':timeout (miser-thread:join-thread thread :timeout 1 :default ':timeout)))
             "Interrupted frame writer did not finish")
            (%runtime-check (null worker-error) "Frame writer failed: ~A" worker-error)
            (let ((messages (%runtime-decode-frames stream)))
@@ -137,8 +137,8 @@
                              "Interrupt frames were lost: ~S" messages)
              (%runtime-check (= (* 2 iterations) (length messages))
                              "Unexpected protocol frames: ~S" messages)))
-      (when (and thread (sb-thread:thread-alive-p thread))
-        (sb-thread:terminate-thread thread)))))
+      (when (and thread (miser-thread:thread-alive-p thread))
+        (miser-thread:terminate-thread thread)))))
 
 (defun check-runtime-protocol-frames-serialize-writers ()
   (let ((stream (make-instance 'runtime-octet-output-stream :yield-p t))
@@ -148,7 +148,7 @@
          (progn
            (dotimes (i 3)
              (let ((index i))
-               (push (sb-thread:make-thread
+               (push (miser-thread:make-thread
                       (lambda ()
                         (handler-case
                             (dotimes (j 8)
@@ -162,7 +162,7 @@
                      threads)))
            (dolist (thread threads)
              (%runtime-check
-              (not (eq ':timeout (sb-thread:join-thread thread :timeout 1 :default ':timeout)))
+              (not (eq ':timeout (miser-thread:join-thread thread :timeout 1 :default ':timeout)))
               "Concurrent frame writer did not finish"))
            (%runtime-check (every #'null worker-errors)
                            "Concurrent frame writers failed: ~S" worker-errors)
@@ -174,8 +174,8 @@
                             messages :test #'equal))
                 "Concurrent writer ~D lost frames" i))))
       (dolist (thread threads)
-        (when (sb-thread:thread-alive-p thread)
-          (sb-thread:terminate-thread thread))))))
+        (when (miser-thread:thread-alive-p thread)
+          (miser-thread:terminate-thread thread))))))
 
 (defun check-runtime-terminal-reply-retires-request ()
   (let ((stream (make-instance 'runtime-octet-output-stream)))
@@ -190,7 +190,7 @@
               stream '(:eval 303 "1" "CL-USER") "input")
              (mine/protocol/server::dispatch-message '(:interrupt-request 304 999) stream)
              (%runtime-check
-              (eq sb-thread:*current-thread* (mine/protocol/server::%active-request-thread 302))
+              (eq miser-thread:*current-thread* (mine/protocol/server::%active-request-thread 302))
               "Unrelated replies retired the active request")
              (setf (runtime-stream-write-hook stream)
                    (lambda ()
@@ -217,19 +217,19 @@
 
 (defun check-runtime-unrelated-reply-preserves-active-request ()
   (let ((stream (make-instance 'runtime-octet-output-stream))
-        (ready (sb-thread:make-semaphore))
-        (finish (sb-thread:make-semaphore))
+        (ready (miser-thread:make-semaphore))
+        (finish (miser-thread:make-semaphore))
         (thread nil))
     (unwind-protect
          (progn
            (setf thread
-                 (sb-thread:make-thread
+                 (miser-thread:make-thread
                   (lambda ()
                     (mine/protocol/server::%with-active-request (303)
-                      (sb-thread:signal-semaphore ready)
-                      (sb-thread:wait-on-semaphore finish :timeout 1)))
+                      (miser-thread:signal-semaphore ready)
+                      (miser-thread:wait-on-semaphore finish :timeout 1)))
                   :name "mine-unrelated-reply-regression"))
-           (%runtime-check (sb-thread:wait-on-semaphore ready :timeout 1)
+           (%runtime-check (miser-thread:wait-on-semaphore ready :timeout 1)
                            "Other request did not become active")
            (mine/protocol/server::%reject-unexpected-message-during-wait
             stream '(:eval 303 "1" "CL-USER") "the debugger")
@@ -238,10 +238,10 @@
            (mine/protocol/server::dispatch-message '(:interrupt-request 303 999) stream)
            (%runtime-check (eq thread (mine/protocol/server::%active-request-thread 303))
                            "Interrupt reply retired another thread's request"))
-      (sb-thread:signal-semaphore finish)
+      (miser-thread:signal-semaphore finish)
       (when thread
         (%runtime-check
-         (not (eq ':timeout (sb-thread:join-thread thread :timeout 1 :default ':timeout)))
+         (not (eq ':timeout (miser-thread:join-thread thread :timeout 1 :default ':timeout)))
          "Other request did not finish")))))
 
 (defun %call-with-replaced-runtime-function (name replacement function)
@@ -462,6 +462,10 @@
              (beam (list ':compile-string 55 "(defun target () (let ((unused 1)) 42))"
                          "buffer://beam" name 0 0)
                    ':ok ':style-warning)
+             (beam (list ':compile-string 551
+                         "(defmacro warn-now () (warn \"ordinary compile warning\") 42) (defun target () (warn-now))"
+                         "buffer://beam" name 0 0)
+                   ':ok ':warning)
              (beam (list ':compile-string 56 broken "buffer://beam" name 0 0) ':error ':error)
              (uiop:with-temporary-file (:stream source :pathname path :type "lisp"
                                         :prefix "mine-beam-failure-")
@@ -474,6 +478,89 @@
                                       "Beam File published a failed compilation"))
                  (uiop:delete-file-if-exists (compile-file-pathname path)))))
         (delete-package package)))))
+
+(defun check-runtime-beam-reader-and-eof-locations ()
+  (let* ((name (symbol-name (gensym "MINE-BEAM-READ-")))
+         (package (make-package name :use '("CL"))))
+    (unwind-protect
+         (progn
+           ;; Reader error inside compile-file must keep its live stream location
+           ;; and must not emit duplicate diagnostics after unwinding.
+           (let* ((messages (%collect-server-messages
+                             (lambda (stream)
+                               (server::dispatch-message
+                                (list ':compile-string 560 "(+ 1 #\\NoSuchChar)" "buffer://read" name 100 0)
+                                stream))))
+                  (diags (remove nil (mapcar #'%message-diagnostic-plist messages))))
+             (%runtime-check (= 1 (length diags))
+                             "Expected 1 reader-error diagnostic, got ~S" diags)
+             (%runtime-check (> (getf (first diags) ':start) 100)
+                             "Reader-error diagnostic lost offset-base location: ~S" (first diags)))
+           ;; Unexpected EOF inside compile-file must emit a diagnostic at live stream EOF.
+           (let* ((messages (%collect-server-messages
+                             (lambda (stream)
+                               (server::dispatch-message
+                                (list ':compile-string 561 "(defun incomplete (x)" "buffer://eof" name 100 0)
+                                stream))))
+                  (diags (remove nil (mapcar #'%message-diagnostic-plist messages))))
+             (%runtime-check (= 1 (length diags))
+                             "Expected 1 EOF diagnostic, got ~S" diags)
+             (%runtime-check (> (getf (first diags) ':start) 100)
+                             "EOF diagnostic lost offset-base location: ~S" (first diags))))
+      (delete-package package))))
+
+(defun check-runtime-definition-char-offset-after-temp-delete ()
+  (let* ((name (symbol-name (gensym "MINE-DEF-UTF8-")))
+         (package (make-package name :use '("CL"))))
+    (unwind-protect
+         (progn
+           ;; Unsaved Beam File with multi-byte UTF-8 prefix: temp file deleted before M-.
+           (let* ((prefix (format nil "(in-package ~S)~%;; ~C~%" name (code-char #x03BB)))
+                  (body "(defun file-target () 1)")
+                  (source (concatenate 'string prefix body))
+                  (expected-char-offset (length prefix))
+                  (deleted-path nil))
+             (uiop:with-temporary-file (:stream out :pathname path :type "lisp"
+                                        :external-format ':utf-8)
+               (write-string source out)
+               :close-stream
+               (setf deleted-path (namestring (truename path)))
+               (unwind-protect
+                    (%collect-server-messages
+                     (lambda (stream)
+                       (server::dispatch-message (list ':compile-file 562 deleted-path t) stream)))
+                 (uiop:delete-file-if-exists (compile-file-pathname path))))
+             (%runtime-check (not (probe-file deleted-path)) "Test temp file still existed")
+             (let* ((messages (%collect-server-messages
+                               (lambda (stream)
+                                 (server::dispatch-message
+                                  (list ':find-definition 563 "FILE-TARGET" name) stream))))
+                    (reply (car (last messages)))
+                    (entries (and (eq ':ok (first (third reply))) (second (third reply))))
+                    (entry (first entries)))
+               (%runtime-check (eql expected-char-offset (cdr (assoc ':offset entry)))
+                               "Deleted temp file definition returned byte offset instead of char offset ~D: ~S"
+                               expected-char-offset entry)))
+           ;; Beam Form with multi-byte UTF-8 prefix and non-zero position base.
+           (let* ((form-prefix (format nil ";; ~C~%" (code-char #x03BB)))
+                  (form (concatenate 'string form-prefix "(defun form-target () 2)"))
+                  (expected-offset (+ 100 (length form-prefix))))
+             (%collect-server-messages
+              (lambda (stream)
+                (server::dispatch-message
+                 (list ':compile-string 564 form "buffer://unicode-form" name 100 0) stream)))
+             (let* ((messages (%collect-server-messages
+                               (lambda (stream)
+                                 (server::dispatch-message
+                                  (list ':find-definition 565 "FORM-TARGET" name) stream))))
+                    (reply (car (last messages)))
+                    (entries (and (eq ':ok (first (third reply))) (second (third reply))))
+                    (entry (first entries)))
+               (%runtime-check (and (equal "buffer://unicode-form" (cdr (assoc ':file entry)))
+                                    (eql expected-offset (cdr (assoc ':offset entry))))
+                               "Beam Form definition lost document/char offset ~D: ~S"
+                               expected-offset entry))))
+      (delete-package package))))
 
 (defun check-runtime-beam-after-removing-export ()
   (flet ((beam (request)
@@ -513,8 +600,8 @@
                     "Coalton wrapping must be selected separately for each form")))
 
 (defun check-runtime-coalton-compile-string-package-prefix ()
-  ;; SBCL package names are base strings. Printed readably, they use #A
-  ;; syntax, which the Coalton source reader rejects in the IN-PACKAGE prefix.
+  ;; Package names must be printed as plain strings without host-specific #A syntax,
+  ;; which the Coalton source reader rejects in the IN-PACKAGE prefix.
   (let* ((name (symbol-name (gensym "MINE-BEAM-SQUARE-")))
          (messages
            (%call-with-runtime-messages
@@ -579,7 +666,7 @@
                  (%call-with-runtime-messages
                   (lambda ()
                     (setf thread
-                          (sb-thread:make-thread
+                          (miser-thread:make-thread
                            (lambda ()
                              (handler-case
                                  (mine/protocol/server::dispatch-message
@@ -594,7 +681,7 @@
                     (%runtime-check (mine/protocol/server::%interrupt-active-request 71)
                                     "Request-scoped interrupt was not delivered")
                     (%runtime-check
-                     (not (eq ':timeout (sb-thread:join-thread thread :timeout 5 :default ':timeout)))
+                     (not (eq ':timeout (miser-thread:join-thread thread :timeout 5 :default ':timeout)))
                      "Interrupted evaluation did not finish"))
                   '((:debug-abort 71)))))
            (%runtime-check (null worker-error) "Worker failed: ~A" worker-error)
@@ -602,8 +689,8 @@
                            "Completed request remained interruptible")
            (%runtime-check (equal '(:return 71 (:error "Aborted.")) (car (last messages)))
                            "Interrupted REPL evaluation should recover through its debugger"))
-      (when (and thread (sb-thread:thread-alive-p thread))
-        (sb-thread:terminate-thread thread)))))
+      (when (and thread (miser-thread:thread-alive-p thread))
+        (miser-thread:terminate-thread thread)))))
 
 (defun check-runtime-registers-every-foreground-request ()
   (dolist (entry '((mine/protocol/server::handle-compile-string
@@ -616,7 +703,7 @@
      (first entry)
      (lambda (&rest args)
        (declare (ignore args))
-       (%runtime-check (eq sb-thread:*current-thread*
+       (%runtime-check (eq miser-thread:*current-thread*
                            (mine/protocol/server::%active-request-thread 72))
                        "Foreground request was not registered"))
      (lambda () (mine/protocol/server::dispatch-message (second entry) ':test-wire)))
@@ -791,7 +878,7 @@
            (dolist (symbol (list case-symbol colon-symbol public private))
              (setf (symbol-function symbol) (lambda (value) value)))
            (export public target)
-           (sb-ext:add-package-local-nickname "nick:Case" target context)
+           (miser-ext:add-package-local-nickname "nick:Case" target context)
            (%runtime-check
             (eq case-symbol (mine/protocol/server::%find-symbol-flexibly "|case:Name|" context-name))
             "Escaped symbol spelling or exact package identity was lost")
@@ -846,7 +933,7 @@
       (delete-package context)
       (delete-package target))))
 
-;;; A separate SBCL process exercises the real socket/Windows lifecycle.  Only
+;;; A separate Miser process exercises the real socket/Windows lifecycle. Only
 ;;; the saved-image launcher is substituted: start, interrupt, and stop use the
 ;;; production manager, client, protocol server, and OS process adapters.
 
@@ -863,7 +950,7 @@
     (with-standard-io-syntax
       (dolist (form
                 (append
-                 (list '(require ':asdf)
+                 (list '(require "asdf")
                        `(asdf:initialize-source-registry
                          '(:source-registry
                            ,@(mapcar (lambda (path) (list ':directory path))
@@ -887,28 +974,27 @@
                   'mine/bindings/process:spawn-subprocess
                   (lambda (program args)
                     (declare (ignore program args))
-                    (let ((process (sb-ext:run-program
-                                    (namestring sb-ext:*runtime-pathname*)
-                                    (list "--noinform" "--no-userinit" "--no-sysinit"
-                                          "--script" (namestring bootstrap-path))
+                    (let ((process (miser-sys:run-program
+                                    (list (namestring (miser-sys:executable-pathname))
+                                          (namestring bootstrap-path))
                                     :input nil :output ':stream :error error-path
                                     :if-error-exists ':supersede :wait nil :search t))
                           (ready-p nil))
                       (unwind-protect
                            (progn
-                             ;; Loading source into pristine SBCL takes longer than
+                             ;; Loading source into pristine Miser takes longer than
                              ;; launching the production saved image. Leave the port
                              ;; unread so the real lifecycle handshake still reads it.
-                             (sb-ext:with-timeout 60
-                               (loop until (listen (sb-ext:process-output process))
-                                     do (%runtime-check (sb-ext:process-alive-p process)
+                             (miser-thread:with-timeout 60
+                               (loop until (listen (miser-sys:process-output process))
+                                     do (%runtime-check (miser-sys:process-alive-p process)
                                                         "Runtime child exited while loading")
                                         (sleep 0.01)))
                              (setf ready-p t)
                              process)
                         (unless ready-p
                           (mine/bindings/process:process-kill process)
-                          (sb-ext:process-close process)))))
+                          (miser-sys:process-close process)))))
                   (lambda ()
                     (%runtime-check (mine/protocol/lifecycle::%runtime-do-start manager)
                                     "Controlled runtime process did not start")
@@ -918,12 +1004,12 @@
                         condition (uiop:read-file-string error-path))))
           (let ((process (mine/protocol/lifecycle::%runtime-manager-process manager)))
             (mine/protocol/lifecycle::%runtime-do-stop manager)
-            (when process (sb-ext:process-close process))))))))
+            (when process (miser-sys:process-close process))))))))
 
 (defun %runtime-read-until (manager predicate)
   (let ((stream (mine/protocol/client::%connection-stream
                  (mine/protocol/lifecycle::%runtime-manager-connection manager))))
-    (sb-ext:with-timeout 5
+    (miser-thread:with-timeout 5
       (loop for message = (mine/protocol/server::read-message stream)
             do (%runtime-check message "Runtime connection ended unexpectedly")
             when (funcall predicate message) return message))))
@@ -1027,7 +1113,7 @@
      ;; New threads do not see a request's stream bindings.
      (%runtime-process-send-eval
       manager 112
-      "(sb-thread:join-thread (sb-thread:make-thread (lambda () (format t \"thread-said-hello~%\"))))")
+      "(miser-thread:join-thread (miser-thread:make-thread (lambda () (format t \"thread-said-hello~%\"))))")
      (%runtime-read-until manager (lambda (message)
                                    (%runtime-output-chunk-containing-p message "thread-said-hello")))
      (%runtime-process-return manager 112)
@@ -1035,7 +1121,7 @@
      ;; in its thread takes used to exit the runtime.
      (%runtime-process-send-eval
       manager 113
-      "(sb-thread:join-thread (sb-thread:make-thread (lambda () (error \"thread-went-wrong\"))) :default nil)")
+      "(miser-thread:join-thread (miser-thread:make-thread (lambda () (error \"thread-went-wrong\"))) :default nil)")
      (%runtime-read-until manager (lambda (message)
                                    (%runtime-output-chunk-containing-p message "thread-went-wrong")))
      (%runtime-process-return manager 113)
@@ -1049,7 +1135,7 @@
        ;; An editor that dies without stopping the runtime only closes its sockets.
        (close (mine/protocol/client::%connection-stream connection))
        (%runtime-check (loop :repeat 500
-                             :thereis (not (sb-ext:process-alive-p process))
+                             :thereis (not (miser-sys:process-alive-p process))
                              :do (sleep 0.01))
                        "The runtime outlived its connection to the editor")))))
 
@@ -1057,7 +1143,7 @@
   (%call-with-runtime-process
    (lambda (manager)
      (let* ((old-process (mine/protocol/lifecycle::%runtime-manager-process manager))
-            (old-output (sb-ext:process-output old-process))
+            (old-output (miser-sys:process-output old-process))
             (old-connection (mine/protocol/lifecycle::%runtime-manager-connection manager))
             (old-background (mine/protocol/lifecycle::%runtime-manager-background-connection manager))
             (old-stream (mine/protocol/client::%connection-stream old-connection))
@@ -1065,11 +1151,11 @@
        ;; This is the state after a foreground transport failure, before the
        ;; child has exited or released either manager-owned connection.
        (mine/protocol/client:connection-deactivate! old-connection)
-       (%runtime-check (sb-ext:process-alive-p old-process)
+       (%runtime-check (miser-sys:process-alive-p old-process)
                        "Expected the disconnected child to remain alive before replacement")
        (%runtime-check (mine/protocol/lifecycle:runtime-start! manager)
                        "Could not replace the disconnected runtime")
-       (%runtime-check (not (sb-ext:process-alive-p old-process))
+       (%runtime-check (not (miser-sys:process-alive-p old-process))
                        "Runtime startup orphaned its previous child")
        (%runtime-check (not (open-stream-p old-output))
                        "Runtime startup left the previous process output handle open")
@@ -1099,27 +1185,60 @@
           (lambda (program args)
             (declare (ignore program args))
             (setf process
-                  (sb-ext:run-program
-                   (namestring sb-ext:*runtime-pathname*)
-                   '("--noinform" "--no-userinit" "--no-sysinit" "--non-interactive"
-                     "--eval" "(progn (format t \"1~%\") (force-output) (sleep 30))")
+                  (miser-sys:run-program
+                   (list (namestring (miser-sys:executable-pathname))
+                         "-e" "(progn (format t \"1~%\") (force-output) (sleep 30))")
                    :input nil :output ':stream :error ':stream :wait nil :search t)))
           (lambda ()
             (%call-with-replaced-runtime-function
              'mine/protocol/lifecycle::%runtime-open-connection
-             (lambda (port) (declare (ignore port)) (error 'sb-ext:timeout))
+             (lambda (port) (declare (ignore port)) (error 'miser-thread:timeout))
              (lambda ()
                (let ((*error-output* (make-string-output-stream)))
                  (%runtime-check (not (mine/protocol/lifecycle::%runtime-do-start manager))
                                  "Timed-out startup should report failure"))))
-            (%runtime-check (and process (not (sb-ext:process-alive-p process)))
+            (%runtime-check (and process (not (miser-sys:process-alive-p process)))
                             "Failed startup left its child process running")
             (%runtime-check (null (mine/protocol/lifecycle::%runtime-manager-process manager))
                             "Failed startup retained its process handle")))
       (mine/protocol/lifecycle::%runtime-do-stop manager)
       (when process
         (mine/bindings/process:process-kill process)
-        (sb-ext:process-close process)))))
+        (miser-sys:process-wait process)
+        (miser-sys:process-close process))))
+  ;; Also verify the startup pipe read itself enforces the timeout on a silent child.
+  (let ((manager (mine/protocol/lifecycle::make-%runtime-manager))
+        (process nil))
+    (unwind-protect
+         (%call-with-replaced-runtime-function
+          'mine/bindings/process:spawn-subprocess
+          (lambda (program args)
+            (declare (ignore program args))
+            (setf process
+                  (miser-sys:run-program
+                   (list (namestring (miser-sys:executable-pathname))
+                         "-e" "(sleep 30)")
+                   :input nil :output ':stream :error ':stream :wait nil :search t)))
+          (lambda ()
+            (let ((mine/protocol/lifecycle::*runtime-start-timeout-seconds* 0.25)
+                  (*error-output* (make-string-output-stream))
+                  (start (get-internal-real-time)))
+              (%runtime-check (not (mine/protocol/lifecycle::%runtime-do-start manager))
+                              "Silent child startup should time out and report failure")
+              (let ((elapsed (/ (- (get-internal-real-time) start)
+                                (float internal-time-units-per-second))))
+                (%runtime-check (< elapsed 3.0)
+                                "Silent child startup read did not honor timeout (elapsed ~,2Fs)"
+                                elapsed)))
+            (%runtime-check (and process (not (miser-sys:process-alive-p process)))
+                            "Silent child remained alive after handshake timeout")
+            (%runtime-check (null (mine/protocol/lifecycle::%runtime-manager-process manager))
+                            "Timed-out startup retained its process handle")))
+      (mine/protocol/lifecycle::%runtime-do-stop manager)
+      (when process
+        (mine/bindings/process:process-kill process)
+        (miser-sys:process-wait process)
+        (miser-sys:process-close process)))))
 
 (defun check-runtime-interrupt-timeout-is-recoverable ()
   (let* ((connection (mine/protocol/client::make-%connection
@@ -1127,7 +1246,7 @@
          (manager (mine/protocol/lifecycle::make-%runtime-manager :connection connection)))
     (%call-with-replaced-runtime-function
      'mine/protocol/lifecycle::%runtime-open-connection
-     (lambda (port) (declare (ignore port)) (error 'sb-ext:timeout))
+     (lambda (port) (declare (ignore port)) (error 'miser-thread:timeout))
      (lambda ()
        (%runtime-check (not (mine/protocol/lifecycle:runtime-interrupt! manager))
                        "An interrupt transport timeout should report failure")))
@@ -1153,6 +1272,8 @@
                   check-runtime-package-identity-and-success-reporting
                   check-runtime-compile-preparation-errors-return-replies
                   check-runtime-beam-preserves-working-definition
+                  check-runtime-beam-reader-and-eof-locations
+                  check-runtime-definition-char-offset-after-temp-delete
                   check-runtime-beam-after-removing-export
                   check-runtime-coalton-multiform-eval
                   check-runtime-coalton-compile-string-package-prefix

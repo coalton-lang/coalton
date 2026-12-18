@@ -13,7 +13,7 @@
                              connection (mine/protocol/messages:ReqEval
                                          (mine/protocol/messages:RequestId id) source "CL-USER" coalton:False))))
                   (read-until (predicate)
-                    (sb-ext:with-timeout 10
+                    (miser-thread:with-timeout 10
                       (loop for message = (mine/protocol/server::read-message stream)
                             do (assert message) when (funcall predicate message) return message))))
              (send-eval 1 "(defun mine-image-smoke-value () 42) (mine-image-smoke-value)")
@@ -41,4 +41,4 @@
              (format t "~&Saved mine executable: startup, multi-form eval, streaming, scoped interrupt, recovery passed.~%"))))
     (let ((process (mine/protocol/lifecycle::%runtime-manager-process manager)))
       (mine/protocol/lifecycle::%runtime-do-stop manager)
-      (when process (sb-ext:process-close process)))))
+      (when process (miser-sys:process-close process)))))

@@ -15,11 +15,8 @@
 
 (in-package #:mine/app/runtime-session)
 
-(eval-when (:compile-toplevel :load-toplevel :execute)
-  (require ':sb-concurrency))
-
 (defstruct readers
-  (mailbox (sb-concurrency:make-mailbox :name "mine-proto"))
+  (mailbox (miser-concurrency:make-mailbox :name "mine-proto"))
   foreground
   background)
 
@@ -33,7 +30,7 @@
 (defun read-responses (conn stream mailbox)
   "Readers only enqueue wire data. Each captures the mailbox of its own session."
   (loop :for message = (server::read-message stream)
-        :do (sb-concurrency:send-message mailbox (or message (make-reader-loss :connection conn)))
+        :do (miser-concurrency:send-message mailbox (or message (make-reader-loss :connection conn)))
             (mine/term/terminal:terminal-post-wakeup)
         :while message))
 
@@ -72,7 +69,7 @@
   (let ((readers (state::%native-box-value (state:get-protocol-readers st)))
         (manager (state:get-runtime-mgr st)))
     (when readers
-      (loop :for raw :in (sb-concurrency:receive-pending-messages (readers-mailbox readers))
+      (loop :for raw :in (miser-concurrency:receive-pending-messages (readers-mailbox readers))
             :for response = (decode-message manager raw)
             :when response :collect response))))
 
@@ -117,11 +114,11 @@
     (when (and (lifecycle:runtime-process-alive? manager) (plusp port))
       (unwind-protect
            (handler-case
-               (sb-ext:with-timeout timeout-seconds
+               (miser-thread:with-timeout timeout-seconds
                  (setf conn (lifecycle::%runtime-open-connection port))
                  (when (client:connection-send-checked! conn request)
                    (server::read-message (client::%connection-stream conn))))
-             (sb-ext:timeout () nil)
+             (miser-thread:timeout () nil)
              (#.mine/bindings/socket:+socket-error+ () nil)
              (stream-error () nil))
         (when conn

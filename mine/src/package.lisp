@@ -1,29 +1,8 @@
 ;;;; package.lisp -- CL binding and runtime package definitions for mine.
 ;;;;
 ;;;; Only defines packages needed by mine/runtime (the server-only system).
-;;;; Editor-only binding packages (platform, terminal, signal) define their
-;;;; own packages in their respective .lisp files.
-
-;;; Remove Quicklisp packages inherited from the user's SBCL environment.
-;;; Mine loads Quicklisp on demand via :repl-init, so these must not persist
-;;; in the saved image -- otherwise the runtime subprocess inherits stale
-;;; packages that conflict with a fresh load of quicklisp/setup.lisp.
-
-(setf *features* (remove ':quicklisp *features*))
-;; Clear ASDF's loaded-system state so :repl-init can reload from scratch.
-;; Without this, ASDF considers quicklisp "already loaded" and skips the
-;; load-op, leaving the QUICKLISP package undefined.
-(dolist (sys '("quicklisp" "quicklisp-abcl" "quicklisp-slime-helper"))
-  (ignore-errors (asdf:clear-system sys)))
-(dolist (pkg (list-all-packages))
-  (let ((name (package-name pkg)))
-    (when (or (search "QUICKLISP" name :test #'char-equal)
-              (and (>= (length name) 3)
-                   (string-equal "QL-" name :end2 3))
-              (string-equal name "QL"))
-      (dolist (user (package-used-by-list pkg))
-        (ignore-errors (unuse-package pkg user)))
-      (ignore-errors (delete-package pkg)))))
+;;;; Editor-only binding packages (terminal) define their own packages in
+;;;; their respective .lisp files.
 
 ;;; CL binding packages (used via `lisp` escape from Coalton)
 

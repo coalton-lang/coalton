@@ -25,23 +25,17 @@
 (cl:defun char-cell-width-cl (ch)
   "Return the display width of CH in terminal cells."
   (cl:declare (cl:type cl:character ch))
-  (cl:cond
-    ((cl:< (cl:char-code ch) 32) 0)
-    ((cl:plusp (sb-unicode:combining-class ch)) 0)
-    ((cl:let ((eaw (sb-unicode:east-asian-width ch)))
-       (cl:or (cl:eq eaw ':w) (cl:eq eaw ':f)))
-     2)
-    (cl:t 1)))
+  (miser-term:char-display-width ch))
 
 (cl:defun combining-char-p-cl (ch)
-  "True when CH is a combining character according to SBCL's Unicode table."
+  "True when CH is a combining character according to Miser's Unicode table."
   (cl:declare (cl:type cl:character ch))
-  (cl:plusp (sb-unicode:combining-class ch)))
+  (miser-term:combining-char-p ch))
 
 (cl:defun string-cell-width-cl (text)
   "Return the display width of TEXT in terminal cells."
   (cl:declare (cl:type cl:string text))
-  (cl:loop :for ch :across text :sum (char-cell-width-cl ch)))
+  (miser-term:string-display-width text))
 
 (cl:defun string-chars-fitting-cl (s start columns)
   "Return the number of chars from S[START..] that fit in COLUMNS terminal columns."

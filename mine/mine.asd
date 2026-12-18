@@ -3,7 +3,7 @@
 ;;; Runtime server (no terminal dependency)
 (asdf:defsystem "mine/runtime"
   :description "Runtime server for the mine IDE."
-  :depends-on ("coalton" "coalton/xmath" "sb-bsd-sockets" "sb-introspect")
+  :depends-on ("coalton" "coalton/xmath" "miser-socket" "miser-thread" "miser-gray")
   :defsystem-depends-on ("coalton-asdf")
   :pathname "src/"
   :serial t
@@ -15,8 +15,6 @@
     :serial t
     :components ((:file "socket")
                  (:file "process")
-                 (:file "process-unix" :if-feature :unix)
-                 (:file "process-win32" :if-feature :win32)
                  (:file "thread")))
 
    ;; Protocol
@@ -43,20 +41,17 @@
   :author "Coalton contributors (https://github.com/coalton-lang/coalton)"
   :license "MIT"
   :defsystem-depends-on ("coalton-asdf")
-  :depends-on ("mine/runtime")
+  :depends-on ("mine/runtime" "miser-concurrency" "miser-term")
   :in-order-to ((asdf:test-op (asdf:test-op "mine-tests")))
   :pathname "src/"
   :serial t
   :components
   ((:file "version")
 
-   ;; CL bindings -- editor-only (platform, terminal)
+   ;; CL bindings -- editor-only (terminal)
    (:module "bindings"
     :serial t
-    :components ((:file "platform-package")
-                 (:file "platform-unix" :if-feature :unix)
-                 (:file "platform-win32" :if-feature :win32)
-                 (:file "terminal")))
+    :components ((:file "terminal")))
 
    ;; Shared text layout helpers
    (:module "text"
