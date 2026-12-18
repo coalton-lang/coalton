@@ -17,7 +17,7 @@
    #:ActionBuildExecutable
    #:ActionOpenFile #:ActionSave #:ActionSaveAll #:ActionCloseFile
    #:ActionFind #:ActionBeamFile #:ActionBeamToplevelForm #:ActionQuickResult #:ActionClearDiagnostics
-   #:ActionJumpToDefinition #:ActionJumpBack #:ActionGotoLine
+   #:ActionJumpToDefinition #:ActionJumpBack
    #:ActionShowRepl #:ActionFocusEditor #:ActionHideRepl #:ActionInterruptRepl #:ActionClearRepl #:ActionRestartRepl
    #:ActionClearCache
    #:ActionSetupWizard
@@ -26,7 +26,6 @@
    #:ActionToggleLineWrap
    #:ActionOpenFiles
    #:ActionNewProject
-   #:ActionAddFile #:ActionAddDependency
    #:ActionEditProject
    #:ActionInsertSymbol
    #:MenuBar
@@ -63,7 +62,6 @@
     ActionSaveAll
     ActionCloseFile
     ActionFind
-    ActionGotoLine
     ActionBeamFile
     ActionBeamToplevelForm
     ActionQuickResult
@@ -83,8 +81,6 @@
     ActionToggleLineWrap
     ActionOpenFiles
     ActionNewProject
-    ActionAddFile
-    ActionAddDependency
     ActionEditProject
     ActionInsertSymbol)
 

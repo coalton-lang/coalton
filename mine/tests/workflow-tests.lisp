@@ -51,10 +51,13 @@
   (let* ((text (format nil "(in-package #:correct)~%; (in-package #:wrong)~%(defun f () \")\")"))
          (gb (gap:gap-from-string text))
          (start (search "(defun" text))
-         (range (app::%find-compile-target-cl gb (+ start 14))))
-    (%check (equal (cons start (length text)) range)
+         (range (coalton-impl/runtime/optional:unwrap-cl-some
+                 (app::%find-compile-target gb (+ start 14)))))
+    (%check (and (= start (coalton-prelude:fst range))
+                 (= (length text) (coalton-prelude:snd range)))
             "Beam target was cut at a parenthesis inside a string: ~S" range)
-    (%check (string= "CORRECT" (app::%find-in-package-before gb start))
+    (%check (string= "CORRECT" (coalton-impl/runtime/optional:unwrap-cl-some
+                                (app::%find-buffer-package gb start)))
             "A comment changed the beaming package"))
   (let* ((text "'(a (b))")
          (gb (gap:gap-from-string text))

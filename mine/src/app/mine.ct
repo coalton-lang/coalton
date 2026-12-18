@@ -72,25 +72,6 @@
     (lifecycle:runtime-stop! (mine/app/state:get-runtime-mgr st))
     (%clear-runtime-session! st)))
 
-(cl:defun %read-form-head-cl (text)
-  (cl:let ((form-name (%coalton-optional-value-or-nil
-                      (source:source-first-head (source:scan-source text)))))
-    (cl:when form-name (cl:string-downcase form-name))))
-
-(cl:defun %classify-form-head-cl (form-head)
-  "Return a keyword describing how FORM-HEAD should be treated by Beam Toplevel Form."
-  (cl:cond
-    ((cl:not (cl:stringp form-head)) ':other)
-    ((cl:string= form-head "progn") ':progn-wrapper)
-    ((cl:member form-head '("coalton" "coalton-toplevel") :test #'cl:string=)
-     ':coalton-wrapper)
-    ((cl:and (cl:>= (cl:length form-head) 7)
-             (cl:string= "coalton" form-head :end2 7))
-     ':coalton-verbatim)
-    ((cl:member form-head '("in-package" "defpackage") :test #'cl:string=)
-     ':package-form)
-    (cl:t ':other)))
-
 (cl:defun %format-elapsed (secs)
   "Format SECS (a non-negative integer) as a human-readable duration string."
   (cl:if (cl:< secs 60)
@@ -1042,10 +1023,9 @@ Otherwise, send it to the runtime for evaluation (non-blocking)."
          ((Some current)
           (when (requests:snapshot-matches? snapshot current)
             (let prefix = (requests:snapshot-prefix snapshot))
-            (let cursor = (requests:snapshot-cursor snapshot))
             (let is-repl = (== (requests:snapshot-origin snapshot) requests:ReplOrigin))
-            (lisp (-> Void) (st payload prefix cursor is-repl)
-              (%handle-completion-response st payload prefix cursor is-repl) (cl:values))))
+            (lisp (-> Void) (st payload prefix is-repl)
+              (%handle-completion-response st payload prefix is-repl) (cl:values))))
          ((None) (values)))))
     (values))
 
@@ -2468,13 +2448,6 @@ Return False, changing nothing, when no non-empty selection is active."
                          (cl:* (cl:1+ (cl:floor col tab-w)) tab-w)))
               (cl:t
                (cl:return col))))))))
-
-  (declare gap-char-at-cl (gap:GapBuffer * UFix -> Char))
-  (define (gap-char-at-cl gb pos)
-    "Get char at POS in gap buffer, returning NUL if out of bounds."
-    (match (gap:gap-char-at gb pos)
-      ((Some c) c)
-      ((None) (lisp (-> Char) () (cl:code-char 0)))))
 
   (declare %indent-default-package (MineState * buf:Buffer -> String))
   (define (%indent-default-package st buffer)
@@ -4232,8 +4205,6 @@ Enter or Space inserts the matching Unicode character at the cursor."
           ((menubar:ActionCloseProject) has-project)
           ((menubar:ActionBuildExecutable) has-project)
           ((menubar:ActionEditProject) has-project)
-          ((menubar:ActionAddFile) has-project)
-          ((menubar:ActionAddDependency) has-project)
           ;; File menu: require open buffer
           ((menubar:ActionSave) has-buffer)
           ((menubar:ActionSaveAll) (mgr:bufmgr-any-dirty? (.ms-bufmgr st)))
@@ -4354,8 +4325,6 @@ Enter or Space inserts the matching Unicode character at the cursor."
           (status:statusbar-set-message! (.ms-status st) "Runtime restarted"))
          (True
           (user-error! st "Failed to restart runtime"))))
-      ((menubar:ActionGotoLine)
-       (user-error! st "Go to Line is not yet implemented"))
       ((menubar:ActionClearCache)
        (render-app st term)
        (when (dialogs:confirm-dialog term "Empty the FASL cache?" "Empty" "Cancel"
@@ -4400,8 +4369,6 @@ Enter or Space inserts the matching Unicode character at the cursor."
             "Line wrap: off")))
       ((menubar:ActionOpenFiles)
        (toggle-open-files! st))
-      ((menubar:ActionAddFile) (values))
-      ((menubar:ActionAddDependency) (values))
       ((menubar:ActionEditProject)
        (match (cell:read (.ms-project-asd-path st))
          ((None) (user-error! st "No project open"))
@@ -5008,16 +4975,6 @@ Returns (Some native-box) holding (process . log-stream), or None on error."
       (cl:cons (requests:location-document (cl:car stack))
                (requests:location-position (cl:car stack))))))
 
-;;; Find compile target (enclosing top-level form, descending through wrappers)
-
-(cl:defun %find-compile-target-cl (gb pos)
-  "CL adapter for the shared, literal-aware form selector."
-  (cl:let ((target-range (%coalton-optional-value-or-nil (%find-compile-target gb pos))))
-    (cl:when target-range
-      (cl:cons (coalton-prelude:fst target-range) (coalton-prelude:snd target-range)))))
-
-(cl:defun %find-in-package-before (gb pos)
-  (%coalton-optional-value-or-nil (%find-buffer-package gb pos)))
 ;;; Async protocol message processing (CL side)
 
 (cl:defun %ensure-proto-mailbox (st)
@@ -5790,36 +5747,10 @@ FALLBACK-PACKAGE-NAME applies while PACKAGE-NAME does not exist in the runtime."
                                          (requests:snapshot-package snapshot) 200))
           (%pop-pending-request st rid))))))
 
-(cl:defun %completion-context-editor (st)
-  "Return (values prefix pkg-name cursor-pos) for the editor."
-  (cl:let* ((bufmgr (mine/app/state:get-bufmgr st))
-            (buf (%coalton-optional-value-or-nil
-                  (mine/buffer/manager:bufmgr-current bufmgr))))
-    (cl:if buf
-           (cl:let* ((gb (mine/buffer/buffer:buffer-gap buf))
-                     (cs (mine/app/state:get-cursor-state st))
-                     (cur-pos (mine/edit/cursor:cursor-position cs))
-                     (prefix (mine/app/completion:extract-symbol-prefix gb cur-pos))
-                     (buf-text (mine/buffer/gap:gap-to-string gb))
-                     (default-pkg (coalton/cell:read (mine/app/state:get-repl-package-cell st)))
-                     (pkg (%detect-buffer-package buf-text default-pkg cur-pos)))
-             (cl:values prefix pkg cur-pos))
-           (cl:values nil "CL-USER" 0))))
-
-(cl:defun %completion-context-repl (st)
-  "Return (values prefix pkg-name cursor-pos) for the REPL input."
-  (cl:let* ((rp (mine/app/state:get-repl-pane st))
-            (text (mine/pane/repl:repl-pane-get-input rp))
-            (cursor (mine/pane/repl:repl-pane-input-cursor rp))
-            (prefix (mine/app/completion:extract-symbol-prefix-input text cursor))
-            (pkg (coalton/cell:read (mine/app/state:get-repl-package-cell st))))
-    (cl:values prefix pkg cursor)))
-
-(cl:defun %handle-completion-response (st payload saved-prefix saved-cursor is-repl)
+(cl:defun %handle-completion-response (st payload saved-prefix is-repl)
   "Process the :complete response: build candidates, compute common prefix,
 insert the unambiguous part, and open the popup.
 Server returns names already qualified (e.g. \"vec:push-extend\")."
-  (cl:declare (cl:ignore saved-cursor))
   ;; Ignore if a completion popup is already active (duplicate request)
   (cl:when (mine/app/completion:completion-active? (mine/app/state:get-completion st))
     (cl:return-from %handle-completion-response))
