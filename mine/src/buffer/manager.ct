@@ -2,7 +2,6 @@
   (:use #:coalton #:coalton-prelude)
   (:local-nicknames
    (#:buf #:mine/buffer/buffer)
-   (#:gap #:mine/buffer/gap)
    (#:cell #:coalton/cell)
    (#:hm #:coalton/hashmap)
    (#:iter #:coalton/iterator)
@@ -20,6 +19,7 @@
    #:bufmgr-find-by-document-key
    #:bufmgr-current
    #:bufmgr-switch!
+   #:bufmgr-dirty-buffers
    #:bufmgr-any-dirty?
    #:bufmgr-path-dirty?))
 
@@ -70,33 +70,12 @@ If the file does not exist, creates an empty buffer with that path (not written 
 
   ;;; Save
 
-  (declare bufmgr-save! (BufferManager * buf:BufferId -> Result String Unit))
+  (declare bufmgr-save! (BufferManager * buf:BufferId -> Result buf:SaveError Unit))
   (define (bufmgr-save! mgr bid)
-    "Save a buffer to its path. Returns Err if no path is set or on I/O error."
+    "Save a buffer unless the file has changed since it was loaded or saved."
     (match (bufmgr-get mgr bid)
-      ((None) (Err "Buffer not found"))
-      ((Some b)
-       (match (buf:buffer-path b)
-         ((None) (Err "Buffer has no file path"))
-         ((Some fpath)
-          (let contents = (gap:gap-to-string (buf:buffer-gap b)))
-          (let result =
-            (lisp (-> (Result String Unit)) (fpath contents)
-              (cl:handler-case
-                  (cl:progn
-                    (cl:with-open-file (s fpath :direction ':output
-                                                :if-exists ':supersede
-                                                :if-does-not-exist ':create
-                                                :external-format (coalton-impl/source:source-external-format))
-                      (cl:write-string contents s))
-                    (Ok Unit))
-                (cl:error (c)
-                  (Err (cl:format cl:nil "~A" c))))))
-          (match result
-            ((Ok _)
-             (buf:buffer-mark-clean! b)
-             (Ok Unit))
-            ((Err e) (Err e))))))))
+      ((None) (Err (buf:SaveFailure "Buffer not found")))
+      ((Some b) (buf:buffer-save-if-unchanged! b (buf:buffer-disk-text b)))))
 
   ;;; Close
 
@@ -204,18 +183,15 @@ Returns True if closed successfully."
     (cell:write! (.current mgr) (Some bid))
     (values))
 
-  (declare any-dirty-in (iter:Iterator (Tuple UFix buf:Buffer) -> Boolean))
-  (define (any-dirty-in entries)
-    (match (iter:next! entries)
-      ((Some (Tuple _ b))
-       (or (buf:buffer-dirty? b)
-           (any-dirty-in entries)))
-      ((None) False)))
+  (declare bufmgr-dirty-buffers (BufferManager -> List buf:Buffer))
+  (define (bufmgr-dirty-buffers mgr)
+    "Snapshot all modified documents, including inactive ones."
+    (iter:collect! (iter:filter! buf:buffer-dirty? (hm:values-iter (cell:read (.buffers mgr))))))
 
   (declare bufmgr-any-dirty? (BufferManager -> Boolean))
   (define (bufmgr-any-dirty? mgr)
     "Return True if any open buffer is dirty."
-    (any-dirty-in (hm:entries (cell:read (.buffers mgr)))))
+    (iter:any! buf:buffer-dirty? (hm:values-iter (cell:read (.buffers mgr)))))
 
   (declare bufmgr-path-dirty? (BufferManager * String -> Boolean))
   (define (bufmgr-path-dirty? mgr fpath)

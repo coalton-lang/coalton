@@ -1342,12 +1342,12 @@ Uses a dedicated Beam request so diagnostics can stream independently."
        (list:filter buf:buffer-dirty?
                     (mgr:bufmgr-buffers-under-path (.ms-bufmgr st) project-dir)))))
 
-  (declare beam-project! (MineState * term:Terminal -> Void))
-  (define (beam-project! st term)
-    "Beam the project system, first offering to save unsaved project files.
-ASDF loads the project from disk, so unsaved edits would otherwise be ignored."
+  (declare %save-project-files! (MineState * term:Terminal * String -> Boolean))
+  (define (%save-project-files! st term button)
+    "Before an operation that reads the project from disk, offer to save its edits.
+Return False on cancellation or a failed save."
     (match (%unsaved-project-buffers st)
-      ((Nil) (load-project-system! st))
+      ((Nil) True)
       (unsaved
        (let count = (length unsaved))
        (let names = (list:sort (map buf:buffer-name unsaved)))
@@ -1355,16 +1355,17 @@ ASDF loads the project from disk, so unsaved edits would otherwise be ignored."
          (if (<= count 5)
              names
              (append (list:take 4 names)
-                     (make-list (<> "and " (<> (into (- count 4)) " more"))))))
+                     [(<> "and " (<> (into (- count 4)) " more"))])))
        (render-app st term)
-       (when (and (dialogs:confirm-dialog term
-                                          "Project files have unsaved changes."
-                                          "Save and Beam"
-                                          "Cancel"
-                                          help-lines
-                                          (fn (t) (render-app st t)))
-                  (list:all (fn (buffer) (%save-document! st buffer)) unsaved))
-         (load-project-system! st)))))
+       (and (dialogs:confirm-dialog term "Project files have unsaved changes."
+                                    button "Cancel" help-lines
+                                    (fn (t) (render-app st t)))
+            (%save-documents! st term unsaved)))))
+
+  (declare beam-project! (MineState * term:Terminal -> Void))
+  (define (beam-project! st term)
+    (when (%save-project-files! st term "Save and Beam")
+      (load-project-system! st)))
 
 ;;; Debugger helpers (Coalton wrappers around thin CL)
 
@@ -2932,15 +2933,6 @@ or when the package it names does not exist yet."
           (values))
          ((None) (values))))
 
-      ;; Ctrl+s -> save current file
-      ((input:KeyCtrl #\s)
-       (match (mgr:bufmgr-current (.ms-bufmgr st))
-         ((Some buf)
-          (match (mgr:bufmgr-save! (.ms-bufmgr st) (buf:buffer-id buf))
-            ((Ok _) (status:statusbar-set-message! (.ms-status st) "Saved"))
-            ((Err msg) (user-error! st msg))))
-         ((None)
-          (user-error! st "No file open"))))
       ((input:KeyCtrl #\f) (start-find! st))
       ;; Everything else -> ignore
       (_ (values))))
@@ -3218,7 +3210,7 @@ or when the package it names does not exist yet."
          (%close-open-file! st term)))
       ((input:KeyChar #\s)
        (when (tree:tree-pane-in-open-section? (.ms-tree st))
-         (%save-open-file! st)))
+         (%save-open-file! st term)))
       ((input:KeyChar #\r)
        (when (tree:tree-pane-in-open-section? (.ms-tree st))
          (%refresh-open-file! st term)))
@@ -3434,8 +3426,10 @@ or when the package it names does not exist yet."
          ;; Ctrl+q -> handled in make-handler (needs term for rendering)
          ((input:KeyCtrl #\q) (values))
 
-         ;; F2 -> save (always)
-         ((input:KeyF 2) (save-current-file! st))
+         ((input:KeyF 2) (save-current-file! st term))
+         ((input:KeyCtrl #\s)
+          (when (== (focus:focus-current (.ms-focus st)) focus:FocusEditor)
+            (save-current-file! st term)))
 
          ;; Ctrl+r -> toggle REPL
          ((input:KeyCtrl #\r) (toggle-repl! st))
@@ -3760,35 +3754,64 @@ Return False if no scrollbar is grabbed."
 
 ;;; Extracted command functions (used by menu actions and key bindings)
 
-  (declare %save-document! (MineState * buf:Buffer -> Boolean))
-  (define (%save-document! st buf)
+  (declare %save-document! (MineState * term:Terminal * buf:Buffer -> Boolean))
+  (define (%save-document! st term buf)
     "Save BUF, refreshing the project tree when it is the project .asd.
-Return False after reporting a failed save."
-    (match (mgr:bufmgr-save! (.ms-bufmgr st) (buf:buffer-id buf))
+Return False on cancellation or after reporting a failed save."
+    (let result =
+      (match (mgr:bufmgr-save! (.ms-bufmgr st) (buf:buffer-id buf))
+        ((Err (buf:SaveConflict current))
+         (let message =
+           (match (Tuple (buf:buffer-disk-text buf) current)
+             ((Tuple _ (None)) "File was deleted from disk.")
+             ((Tuple (None) _) "File was created on disk.")
+             (_ "File changed on disk.")))
+         (let button = (if (coalton/optional:some? current) "Overwrite" "Recreate"))
+         (let path = (buf:buffer-document-key buf))
+         (let label = (if (<= (+ (str:length path) 8) (term:terminal-cols term))
+                          path (buf:buffer-name buf)))
+         (render-app st term)
+         (unless (dialogs:confirm-dialog term message button "Cancel" [label]
+                                         (fn (t) (render-app st t)))
+           (status:statusbar-set-message! (.ms-status st) "Save cancelled")
+           (return False))
+         ;; Consent applies to this version, not to another edit during the dialog.
+         (buf:buffer-save-if-unchanged! buf current))
+        (result result)))
+    (match result
       ((Ok _)
        (status:statusbar-set-message! (.ms-status st) "Saved")
-       ;; If this is the project .asd, refresh the tree
-       (match (Tuple (buf:buffer-path buf) (cell:read (.ms-project-asd-path st)))
-         ((Tuple (Some saved-path) (Some asd-path))
-          (when (== saved-path asd-path)
+       (match (cell:read (.ms-project-asd-path st))
+         ((Some asd-path)
+          (when (== (Some (buf:buffer-document-key buf)) (normalize-document-key asd-path))
             (match (parser:parse-asd-to-tree asd-path)
               ((Some root-node)
+               (let open? = (tree:tree-pane-in-open-section? (.ms-tree st)))
                (tree:tree-pane-set-root! (.ms-tree st) root-node)
+               (when open? (tree:tree-pane-switch-to-open-section! (.ms-tree st)))
                (status:statusbar-set-message! (.ms-status st) "Saved — project refreshed"))
               ((None)
                (user-error! st "Saved, but .asd has errors (project tree not updated)")))))
-         (_ (values)))
+         ((None) (values)))
        True)
-      ((Err msg)
-       (user-error! st msg)
+      ((Err (buf:SaveConflict _))
+       (user-error! st (<> "File changed again during save: " (buf:buffer-name buf)))
+       False)
+      ((Err (buf:SaveFailure msg))
+       (user-error! st (<> (buf:buffer-name buf) (<> ": " msg)))
        False)))
 
-  (declare save-current-file! (MineState -> Void))
-  (define (save-current-file! st)
+  (declare %save-documents! (MineState * term:Terminal * List buf:Buffer -> Boolean))
+  (define (%save-documents! st term buffers)
+    "Stop at the first cancelled or failed save."
+    (list:all (fn (buf) (%save-document! st term buf)) buffers))
+
+  (declare save-current-file! (MineState * term:Terminal -> Void))
+  (define (save-current-file! st term)
     (match (mgr:bufmgr-current (.ms-bufmgr st))
       ((Some buf)
-       (%save-document! st buf)
-       (values))
+       (when (%save-document! st term buf)
+         (%commit-preview! st)))
       ((None)
        (user-error! st "No file open"))))
 
@@ -4015,17 +4038,16 @@ Enter or Space inserts the matching Unicode character at the cursor."
           ;; No buffer — just remove from list
           (tree:tree-pane-remove-open-file! (.ms-tree st) fpath))))))
 
-  (declare %save-open-file! (MineState -> Void))
-  (define (%save-open-file! st)
+  (declare %save-open-file! (MineState * term:Terminal -> Void))
+  (define (%save-open-file! st term)
     "Save the selected open file."
     (match (tree:tree-pane-selected-path (.ms-tree st))
       ((None) (values))
       ((Some fpath)
        (match (mgr:bufmgr-find-by-path (.ms-bufmgr st) fpath)
          ((Some buf)
-          (match (mgr:bufmgr-save! (.ms-bufmgr st) (buf:buffer-id buf))
-            ((Ok _) (status:statusbar-set-message! (.ms-status st) "Saved"))
-            ((Err msg) (user-error! st msg))))
+          (%save-document! st term buf)
+          (values))
          ((None)
           (user-error! st "No buffer to save"))))))
 
@@ -4250,7 +4272,7 @@ Enter or Space inserts the matching Unicode character at the cursor."
           ((menubar:ActionAddDependency) has-project)
           ;; File menu: require open buffer
           ((menubar:ActionSave) has-buffer)
-          ((menubar:ActionSaveAll) has-buffer)
+          ((menubar:ActionSaveAll) (mgr:bufmgr-any-dirty? (.ms-bufmgr st)))
           ((menubar:ActionCloseFile) has-buffer)
           ;; Editor menu: require open buffer
           ((menubar:ActionFind) has-buffer)
@@ -4342,9 +4364,10 @@ Enter or Space inserts the matching Unicode character at the cursor."
        (build-executable! st term))
       ((menubar:ActionOpenFile)
        (prompt-open-file! st))
-      ((menubar:ActionSave) (save-current-file! st))
+      ((menubar:ActionSave) (save-current-file! st term))
       ((menubar:ActionSaveAll)
-       (user-error! st "Save All is not yet implemented"))
+       (when (%save-documents! st term (mgr:bufmgr-dirty-buffers (.ms-bufmgr st)))
+         (status:statusbar-set-message! (.ms-status st) "All files saved")))
       ((menubar:ActionCloseFile)
        (close-current-file! st term))
       ((menubar:ActionFind) (start-find! st))

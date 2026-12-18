@@ -13,7 +13,8 @@
    #:Buffer
    #:buffer-new #:buffer-new-file #:buffer-from-file
    #:buffer-read-file #:buffer-resolve-path #:buffer-file-exists?
-   #:buffer-refresh-from-file!
+   #:buffer-refresh-from-file! #:buffer-disk-text #:buffer-save-if-unchanged!
+   #:SaveError #:SaveConflict #:SaveFailure
    #:buffer-replace-range! #:buffer-sync-dirty!
    #:buffer-id #:buffer-name #:buffer-path #:buffer-document-key
    #:buffer-gap #:buffer-undo #:buffer-dirty? #:buffer-mode
@@ -91,6 +92,7 @@ for missing files keeps a document's identity when its file is created or delete
     (id       BufferId)
     (name     (Cell String))
     (path     (Cell (Optional String)))
+    (baseline (Cell (Optional String)))
     (gap      gap:GapBuffer)
     (undo     undo:UndoTree)
     (dirty    (Cell Boolean))
@@ -106,6 +108,7 @@ for missing files keeps a document's identity when its file is created or delete
     (Buffer bid
             (cell:new bname)
             (cell:new None)
+            (cell:new None)
             (gap:gap-new)
             (undo:undo-tree-new)
             (cell:new False)
@@ -116,9 +119,9 @@ for missing files keeps a document's identity when its file is created or delete
   (declare buffer-new-file (BufferId * String -> Buffer))
   (define (buffer-new-file bid fpath)
     "Create an empty buffer for a new file at FPATH (not yet on disk)."
-    (make-file-buffer bid fpath ""))
+    (make-file-buffer bid fpath None))
 
-  (declare make-file-buffer (BufferId * String * String -> Buffer))
+  (declare make-file-buffer (BufferId * String * Optional String -> Buffer))
   (define (make-file-buffer bid fpath contents)
     (let bname = (lisp (-> String) (fpath)
                    (cl:file-namestring fpath)))
@@ -126,7 +129,8 @@ for missing files keeps a document's identity when its file is created or delete
     (Buffer bid
             (cell:new bname)
             (cell:new (Some fpath))
-            (gap:gap-from-string contents)
+            (cell:new contents)
+            (gap:gap-from-string (coalton/optional:from-some-or "" contents))
             (undo:undo-tree-new)
             (cell:new False)
             (cell:new False)
@@ -177,12 +181,7 @@ for missing files keeps a document's identity when its file is created or delete
     "Read source text without confusing an I/O or decoding error with an empty file."
     (lisp (-> (Result String String)) (fpath)
       (cl:handler-case
-          (cl:with-open-file (s fpath :direction ':input
-                                      :element-type 'cl:character
-                                      :external-format (coalton-impl/source:source-external-format))
-            (Ok (cl:with-output-to-string (out)
-                  (cl:loop :for ch = (cl:read-char s cl:nil cl:nil)
-                           :while ch :do (cl:write-char ch out)))))
+          (Ok (uiop:read-file-string fpath :external-format (coalton-impl/source:source-external-format)))
         (cl:error (condition)
           (Err (cl:format cl:nil "~A" condition))))))
 
@@ -194,7 +193,17 @@ for missing files keeps a document's identity when its file is created or delete
       ((Ok path)
        (match (buffer-read-file path)
          ((Err message) (Err message))
-         ((Ok contents) (Ok (make-file-buffer bid path contents)))))))
+         ((Ok contents) (Ok (make-file-buffer bid path (Some contents))))))))
+
+  (declare buffer-disk-text (Buffer -> Optional String))
+  (define (buffer-disk-text buffer)
+    "The text last loaded or saved, or None if the file did not exist."
+    (cell:read (.baseline buffer)))
+
+  (declare record-disk-text! (Buffer * String -> Void))
+  (define (record-disk-text! buffer text)
+    (cell:write! (.baseline buffer) (Some text))
+    (buffer-mark-clean! buffer))
 
   (declare buffer-refresh-from-file! (Buffer -> Result String Unit))
   (define (buffer-refresh-from-file! buffer)
@@ -209,8 +218,36 @@ for missing files keeps a document's identity when its file is created or delete
           (undo:undo-reset! (buffer-undo buffer))
           ;; Refresh changes the document even though its new contents are clean.
           (buffer-mark-dirty! buffer)
-          (buffer-mark-clean! buffer)
+          (record-disk-text! buffer text)
           (Ok Unit))))))
+
+  (define-type SaveError
+    (SaveConflict (Optional String))
+    (SaveFailure String))
+
+  (declare buffer-save-if-unchanged! (Buffer * Optional String -> Result SaveError Unit))
+  (define (buffer-save-if-unchanged! buffer expected)
+    "Save only over EXPECTED. A conflict returns the version found on disk."
+    (match (buffer-path buffer)
+      ((None) (Err (SaveFailure "Buffer has no file path")))
+      ((Some path)
+       (let text = (gap:gap-to-string (buffer-gap buffer)))
+       (let result =
+         (lisp (-> (Result SaveError Unit)) (path text expected)
+           (cl:handler-case
+               (cl:multiple-value-bind (saved current)
+                   (mine/utils/file-system:write-file-atomically
+                    path text :external-format (coalton-impl/source:source-external-format)
+                    :expected (cl:unless (coalton-impl/runtime/optional:cl-none-p expected)
+                                (coalton-impl/runtime/optional:unwrap-cl-some expected)))
+                 (cl:if saved
+                        (Ok Unit)
+                        (Err (SaveConflict (cl:if current (Some current) None)))))
+             (cl:error (condition)
+               (Err (SaveFailure (cl:format cl:nil "~A" condition)))))))
+       (when (coalton/result:ok? result)
+         (record-disk-text! buffer text))
+       result)))
 
   ;;; Accessors
 

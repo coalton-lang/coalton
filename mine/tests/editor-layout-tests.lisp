@@ -160,7 +160,7 @@
 
 (defun check-editor-render-context-isolation ()
   (let* ((ep (mine/pane/editor:editor-pane-new))
-         (buffer (buf::make-file-buffer (buf:BufferId 0) "test.txt" "abc"))
+         (buffer (buf::make-file-buffer (buf:BufferId 0) "test.txt" (coalton:Some "abc")))
          (gb (buf:buffer-gap buffer))
          (cs (cursor:cursor-new))
          (rect (wt:Rect 1 1 18 2))
