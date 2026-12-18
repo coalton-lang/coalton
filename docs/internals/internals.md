@@ -121,6 +121,13 @@ Type checking relies mainly on:
 
 There are other modules to handle more specific things, but the bulk of the "type calculus" is defined above.
 
+`apply-substitution` uses the first `ty=` binding for a variable and does not
+substitute into its replacement. To refine earlier bindings, pass the new
+substitutions first to `compose-substitution-lists`. Treat a substitution list
+as immutable during traversal: recursive calls share its validation and may
+index it by variable ID. A different list, such as one filtered to exclude
+`forall` binders, cannot reuse that index.
+
 `infer-bindings-type` checks bindings in dependency groups (strongly connected
 components). Each completed top-level group returns fully substituted typed
 nodes and closed type schemes. Its substitutions are local to that group and

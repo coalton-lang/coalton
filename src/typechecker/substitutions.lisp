@@ -29,15 +29,61 @@
   (from (util:required 'from) :type tyvar :read-only t)
   (to   (util:required 'to)   :type ty    :read-only t))
 
+(defvar *active-substitutions* nil
+  "The substitution list already checked for the current traversal.")
+
+(defvar *substitution-index* nil)
+
+(defvar *linear-lookups-left* 0)
+
 (defun substitution-list-p (thing)
-  (and (alexandria:proper-list-p thing)
-       (every (lambda (x) (typep x 'substitution)) thing)))
+  (or (eq thing *active-substitutions*)
+      (and (alexandria:proper-list-p thing)
+           (every #'substitution-p thing))))
 
 (deftype substitution-list ()
   '(satisfies substitution-list-p))
 
 (define-condition substitution-list-merge-error (coalton-internal-type-error)
   ())
+
+(defun index-substitutions (subs)
+  ;; Start at the first possible match. Distinct kinds or rigidity can
+  ;; share an ID, and the first TY= binding must still win.
+  (let ((index (make-hash-table :test #'eql :size (length subs))))
+    (loop :for tail :on subs
+          :for id := (tyvar-id (substitution-from (car tail)))
+          :unless (gethash id index)
+            :do (setf (gethash id index) tail))
+    index))
+
+(declaim (inline substitution-candidates))
+(defun substitution-candidates (subs id)
+  (cond
+    ((or (null subs) (not (eq subs *active-substitutions*))) subs)
+    ((plusp *linear-lookups-left*)
+     (decf *linear-lookups-left*)
+     subs)
+    (t
+     (unless *substitution-index*
+       (setf *substitution-index* (index-substitutions subs)))
+     (gethash id *substitution-index*))))
+
+(defmacro with-substitution-index ((subs) &body body)
+  "Share validation and lookup work while traversing with the list in SUBS."
+  (check-type subs symbol)
+  (alexandria:with-gensyms (walk)
+    `(flet ((,walk () ,@body))
+       (cond
+         ((or (eq ,subs *active-substitutions*) (null (nthcdr 16 ,subs)))
+          (,walk))
+         (t
+          (check-type ,subs substitution-list)
+          ;; Even a large substitution often visits only a few variables.
+          (let ((*active-substitutions* ,subs)
+                (*substitution-index* nil)
+                (*linear-lookups-left* 4))
+            (,walk)))))))
 
 (defun apply-substitution-to-list (subst-list list)
   "Apply SUBST-LIST to each element of LIST, returning LIST itself when no
@@ -56,9 +102,12 @@ element changes."
 (defun substitute-part (subst-list part)
   "Apply SUBST-LIST to PART, a type or a list of types, returning PART itself
 when nothing in it changes."
-  (if (listp part)
-      (apply-substitution-to-list subst-list part)
-      (apply-substitution subst-list part)))
+  (cond
+    ((null part) nil)
+    ((consp part)
+     (with-substitution-index (subst-list)
+       (apply-substitution-to-list subst-list part)))
+    (t (apply-substitution subst-list part))))
 
 (defmacro rebuild-if-changed ((subst-list original) (&rest parts) &body rebuild)
   "Apply SUBST-LIST to the PARTS of ORIGINAL, and rebuild ORIGINAL only if that
@@ -100,14 +149,12 @@ Substitution returns its argument when nothing in it changes."
   (declare (type substitution-list s1)
            (type substitution-list s2)
            (values substitution-list))
-  (append
-   (mapcar
-    (lambda (s)
-      (rebuild-if-changed (s1 s)
-          ((to (substitution-to s)))
-        (make-substitution :from (substitution-from s) :to to)))
-    s2)
-   s1))
+  (with-substitution-index (s1)
+    (flet ((refine (s)
+             (rebuild-if-changed (s1 s)
+                 ((to (substitution-to s)))
+               (make-substitution :from (substitution-from s) :to to))))
+      (nconc (mapcar #'refine s2) s1))))
 
 (defun representative-renamings (variables subs)
   "Name new variable representatives in SUBS after their original VARIABLES, in priority order."
@@ -123,10 +170,12 @@ Substitution returns its argument when nothing in it changes."
   (:documentation "Apply the substitutions defined in SUBST-LIST on TYPE.")
   ;; For a type variable, substitute if it is in SUBST-LIST, otherwise return the original type
   (:method (subst-list (type tyvar))
-    (let ((subst (find type subst-list :key #'substitution-from :test #'ty=)))
-      (if subst
-          (substitution-to subst)
-          type)))
+    (let ((id (tyvar-id type)))
+      (loop :for subst :in (substitution-candidates subst-list id)
+            :for from := (substitution-from subst)
+            :when (and (= id (tyvar-id from)) (ty= type from))
+              :return (substitution-to subst)
+            :finally (return type))))
   ;; For a type application, recurse down into all the types
   (:method (subst-list (type tapp))
     (let ((applied-type (rebuild-if-changed (subst-list type)
@@ -179,7 +228,9 @@ Substitution returns its argument when nothing in it changes."
     type)
   ;; Allow for calling on lists
   (:method (subst-list (type-list list))
-    (mapcar (lambda (x) (apply-substitution subst-list x)) type-list)))
+    (when type-list
+      (with-substitution-index (subst-list)
+        (mapcar (lambda (x) (apply-substitution subst-list x)) type-list)))))
 
 
 (defun pprint-substitution (stream sub &optional colon-p at-sign-p)

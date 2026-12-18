@@ -6478,6 +6478,25 @@ for the types in INSTANCES (:integer and :string), and then FORMS."
                       (define bad .field)"))
     (signals tc:tc-error (check-coalton-types program))))
 
+(deftest test-bulk-substitution-preserves-variable-identity ()
+  (let* ((vars (loop :repeat 64 :collect (tc:make-variable)))
+         (a (first vars))
+         (aliased (tc:push-type-alias a tc:*integer-type*))
+         (rigid (tc:make-tyvar :id (tc:tyvar-id a) :kind tc:+kstar+ :rigid-p t))
+         (bound (tc:make-forall-ty :binders (list a) :type (tc:qualify nil a)))
+         (subs (append (loop :for (from to) :on vars :while to
+                             :collect (tc:make-substitution :from from :to to))
+                       (list (tc:make-substitution :from a :to tc:*string-type*)
+                             (tc:make-substitution :from rigid :to tc:*boolean-type*)))))
+    (destructuring-bind (chain alias skolem quantified free)
+        (tc:apply-substitution subs (list vars aliased rigid bound a))
+      ;; Follow each binding only once and leave the last variable alone.
+      (is (equal chain (append (rest vars) (last vars))))
+      (is (eq alias (second vars)))
+      (is (eq skolem tc:*boolean-type*))
+      (is (eq a (tc:forall-ty-body quantified)))
+      (is (eq free (second vars))))))
+
 (deftest test-type-equality-and-arrow-normalization ()
   ;; Predicate and qualified type equality must respect list lengths.
   (let* ((ty tc:*integer-type*)
