@@ -66,7 +66,7 @@
              (mine/protocol/lifecycle::%runtime-manager-port runtime)
              (mine/protocol/lifecycle::%runtime-manager-port manager))
        (let* ((started (get-internal-real-time))
-              (reply (app::%sync-runtime-request
+              (reply (session:sync-request
                       state (mine/protocol/messages:ReqEval
                              (mine/protocol/messages:RequestId 501)
                              "(sleep 3)" "CL-USER" coalton:False)

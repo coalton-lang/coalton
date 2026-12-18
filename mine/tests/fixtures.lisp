@@ -8,6 +8,13 @@
   (app::%coalton-optional-value-or-nil
    (mine/buffer/manager:bufmgr-current (mine/app/state:get-bufmgr state))))
 
+(defun %receive-runtime-messages (state &rest messages)
+  "Deliver a batch through the same mailbox and decoder used by the UI loop."
+  (let ((mailbox (session::readers-mailbox (session::ensure-readers state))))
+    (dolist (message messages)
+      (sb-concurrency:send-message mailbox message)))
+  (app::process-protocol-messages! state))
+
 (defun %test-clipboard-command (form)
   "Run a real command without accessing the system clipboard."
   (list (namestring sb-ext:*runtime-pathname*)

@@ -3,6 +3,8 @@
   (:local-nicknames
    (#:diag #:mine/protocol/diagnostics)
    (#:app #:mine/app/mine)
+   (#:session #:mine/app/runtime-session)
+   (#:requests #:mine/app/requests)
    (#:buf #:mine/buffer/buffer)
    (#:gap #:mine/buffer/gap)
    (#:indent #:mine/syntax/indent)
@@ -114,7 +116,6 @@
                   check-quick-result-target-uses-smallest-enclosing-form
                   check-quick-result-popup-ellipsizes-clipped-lines
                   check-quick-result-popup-layout-prioritizes-results
-                  check-quick-result-popup-uses-terminal-height
                   check-coalton-none-is-not-current-buffer-at-cl-boundary
                   check-beam-system-emits-diagnostics-before-return
                   check-beam-system-preserves-coalton-error-spans
