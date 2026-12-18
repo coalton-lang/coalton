@@ -12,7 +12,10 @@
    #:chained-short-lambda-introducers-each-highlight?
    #:resize-sequence-emits-resize?
    #:resize-sequence-consumes-before-next-key?
-   #:partial-resize-sequence-is-preserved?))
+   #:partial-resize-sequence-is-preserved?
+   #:plain-key-code
+   #:paste-then-key?
+   #:legacy-escape-keys?))
 
 (in-package #:mine-tests/syntax)
 
@@ -69,7 +72,30 @@
        (and (== (vec:length remainder) 5)
             (match events
               ((Nil) True)
-              (_ False)))))))
+              (_ False))))))
+
+  (declare plain-key-code (input:InputEvent -> UFix))
+  (define (plain-key-code event)
+    (match event
+      ((input:IEvKey (input:KeyChar ch) (input:ModNone)) (coalton/char:char-code ch))
+      (_ (error "Expected an unmodified character"))))
+
+  (declare paste-then-key? (List input:InputEvent * String -> Boolean))
+  (define (paste-then-key? events text)
+    (match events
+      ((Cons (input:IEvPaste s) (Cons (input:IEvKey (input:KeyChar #\x) (input:ModNone)) (Nil)))
+       (== s text))
+      (_ False)))
+
+  (declare legacy-escape-keys? (List input:InputEvent -> Boolean))
+  (define (legacy-escape-keys? events)
+    (match events
+      ((Cons (input:IEvKey (input:KeyEscape) (input:ModNone))
+             (Cons (input:IEvKey (input:KeyChar #\x) (input:ModNone))
+                   (Cons (input:IEvKey (input:KeyChar #\y) (input:ModAlt))
+                         (Cons (input:IEvKey (input:KeyUp) (input:ModNone)) (Nil)))))
+       True)
+      (_ False))))
 
 (in-package #:mine-tests)
 
@@ -100,12 +126,75 @@
   (%check (mine-tests/syntax:partial-resize-sequence-is-preserved?)
           "Expected an incomplete resize sequence to remain buffered"))
 
+(defun check-terminal-utf8-boundaries ()
+  (loop :for (bytes codes) :in '((#(#xce #xbb #xe2 #x82 #xac #xf0 #x9f #x99 #x82)
+                                 (#x3bb #x20ac #x1f642))
+                                (#(#xe2 #x82 97) (#xfffd 97))
+                                (#(#xc0 #xaf) (#xfffd #xfffd))
+                                (#(#xe0 #x80) (#xfffd #xfffd))
+                                (#(#xed #xa0) (#xfffd #xfffd))
+                                (#(#xf0 #x80) (#xfffd #xfffd))
+                                (#(#xf4 #x90) (#xfffd #xfffd))
+                                (#(#xff #xce #xbb) (#xfffd #x3bb)))
+        :do (loop :for cut :from 0 :to (length bytes)
+                  :for first = (input:parse-input (subseq bytes 0 cut))
+                  :for second = (input:parse-input-chunk! (coalton-prelude:snd first) (subseq bytes cut))
+                  :for events = (append (coalton-prelude:fst first) (coalton-prelude:fst second))
+                  :do (%check (and (zerop (length (coalton-prelude:snd second)))
+                                   (equal codes (mapcar #'mine-tests/syntax:plain-key-code events)))
+                              "UTF-8 ~S split at ~D gave ~S" bytes cut events))))
+
+(defun check-bracketed-paste-across-reads ()
+  (let* ((text (format nil "λ~C~C~%~C[201x~C" #\Tab #\Return (code-char 27) (code-char 17)))
+         (bytes (concatenate 'vector #(27 91 50 48 48 126)
+                             (sb-ext:string-to-octets text :external-format ':utf-8)
+                             #(#xe2 27 91 50 48 49)))
+         (pending (coalton/vector:new)))
+    (loop :for byte :across bytes
+          :for parsed = (input:parse-input-chunk! pending (vector byte))
+          :do (%check (null (coalton-prelude:fst parsed))
+                      "An unfinished paste emitted an event: ~S" parsed)
+              (setf pending (coalton-prelude:snd parsed)))
+    (let ((parsed (input:parse-input-chunk! pending #(126 120))))
+      (%check (and (zerop (length (coalton-prelude:snd parsed)))
+                   (mine-tests/syntax:paste-then-key?
+                    (coalton-prelude:fst parsed) (concatenate 'string text (string (code-char #xfffd)))))
+              "Expected one literal paste followed by x, got ~S" parsed))))
+
+(defun check-best-effort-escape-deadline ()
+  (let ((terminal (%test-terminal 80 24))
+        (previous (term:best-effort?))
+        (reads (list #(27) ':timeout #(120) #(27) #(121) #(27 91) #() #(65))))
+    (unwind-protect
+         (progn
+           (term:set-best-effort!)
+           (%call-with-replaced-runtime-function
+            'mine/bindings/terminal:terminal-read-bytes
+            (lambda (ms)
+              (let ((bytes (pop reads)))
+                (cond
+                  ((eq bytes ':timeout)
+                   (%check (and ms (< 0 ms 100)) "No short deadline for bare Escape: ~S" ms)
+                   (values nil 0))
+                  (t (values bytes (length bytes))))))
+            (lambda ()
+              (let ((events (loop :while reads :append (term::%poll-raw-input! terminal))))
+                (%check (mine-tests/syntax:legacy-escape-keys? events)
+                        "Expected Escape, x, Alt+y and Up, got ~S" events)))))
+      (coalton/cell:write! term::%best-effort-cell previous))))
+
 (defun check-terminal-input-zero-timeout-is-nonblocking ()
-  (let* ((runtime (mine/term/terminal::make-%terminal-input-runtime))
-         (mailbox (mine/term/terminal::%terminal-input-runtime-mailbox runtime)))
-    (%check (null (mine/term/terminal::%terminal-input-runtime-read-batch-timeout runtime 0))
-            "Expected zero-timeout input read on an empty mailbox to return NIL")
-    (sb-concurrency:send-message mailbox ':event)
-    (%check (equal '(:event)
-                   (mine/term/terminal::%terminal-input-runtime-read-batch-timeout runtime 0))
-            "Expected zero-timeout input read to drain pending mailbox events")))
+  (let* ((runtime (term::make-%terminal-input-runtime))
+         (terminal (%test-terminal 80 24 runtime))
+         (mailbox (term::%terminal-input-runtime-mailbox runtime))
+         (key (input:IEvKey input:KeyEnter input:ModNone))
+         (events nil))
+    (flet ((dispatch ()
+             (term:terminal-dispatch-input! terminal (coalton:Some 0)
+                                            (lambda (event) (push event events) (values)))))
+      (dispatch)
+      (%check (null events) "Empty poll dispatched input")
+      (sb-concurrency:send-message mailbox term::*terminal-wakeup-message*)
+      (sb-concurrency:send-message mailbox key)
+      (dispatch)
+      (%check (equal (list key) events) "Poll lost a pending key or dispatched a wakeup"))))

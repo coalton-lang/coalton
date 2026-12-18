@@ -2417,13 +2417,13 @@ Return False, changing nothing, when no non-empty selection is active."
          ((None) False)))
       ((None) False)))
 
-  (declare paste-clipboard! (MineState -> Void))
-  (define (paste-clipboard! st)
-    "Paste from the system clipboard, replacing the active selection if any."
-    (let text = (clipboard:clipboard-paste))
+  (declare paste-editor-text! (MineState * String -> Void))
+  (define (paste-editor-text! st text)
+    "Insert literal text or replace the active selection as one editor edit."
     (when (> (str:length text) 0)
       (match (mgr:bufmgr-current (.ms-bufmgr st))
         ((Some buf)
+         (%commit-preview! st)
          (let cs = (.ms-cursor st))
          (match (%active-selection-range (buf:buffer-gap buf) cs)
            ((Some (Tuple sel-start sel-end))
@@ -2432,6 +2432,10 @@ Return False, changing nothing, when no non-empty selection is active."
            ((None)
             (ops:insert-string! buf (buf:buffer-undo buf) cs text))))
         ((None) (values)))))
+
+  (declare paste-clipboard! (MineState -> Void))
+  (define (paste-clipboard! st)
+    (paste-editor-text! st (clipboard:clipboard-paste)))
 
   (declare %paredit-if-lisp (MineState * (buf:Buffer -> Void) -> Void))
   (define (%paredit-if-lisp st action)
@@ -2740,7 +2744,7 @@ or when the package it names does not exist yet."
       ((input:KeyPageDown) (values))
       ((input:KeyCtrl #\c) (values))
       ((input:KeyCtrl #\x) (values))
-      ((input:KeyCtrl #\v) (%commit-preview! st))
+      ((input:KeyCtrl #\v) (values))
       ((input:KeyChar #\Space) (values))
       (_ (cursor:cursor-clear-selection! (.ms-cursor st))
          (%commit-preview! st)))
@@ -4514,6 +4518,9 @@ Render-app is NOT called here; the main loop handles rendering."
          (match key
            ((input:KeyCtrl #\c) (values))
            (_ (repl:repl-pane-clear-input-selection! (.ms-repl st)))))
+        ((ev:EvPaste _)
+         (repl:repl-pane-clear-input-selection! (.ms-repl st))
+         (complete:completion-dismiss! (.ms-completion st)))
         (_ (values)))
       (cond
         ;; Escape / Ctrl+g cancel a pending Quick Result or dismiss a completed popup.
@@ -4528,9 +4535,11 @@ Render-app is NOT called here; the main loop handles rendering."
             (%cancel-quick-result! st))
            (True
             (%clear-quick-result! st))))
-        ;; If minibuffer is active, route keys to it
+        ;; If minibuffer is active, route text and keys to it
         ((mini:minibuffer-active? (.ms-minibuffer st))
          (match event
+           ((ev:EvPaste text)
+            (mini:minibuffer-paste! (.ms-minibuffer st) text))
            ((ev:EvKey key mod)
             (mini:minibuffer-handle-key! (.ms-minibuffer st) key mod)
             (values))
@@ -4580,6 +4589,13 @@ Render-app is NOT called here; the main loop handles rendering."
         ;; Normal dispatch
         (True
          (match event
+           ((ev:EvPaste text)
+            (match (focus:focus-current (.ms-focus st))
+              ((focus:FocusEditor) (paste-editor-text! st text))
+              ((focus:FocusRepl)
+               (unless (cell:read (.ms-debugger-active st))
+                 (repl:repl-pane-paste-to-input! (.ms-repl st) text)))
+              (_ (values))))
            ((ev:EvKey key mod)
             (match key
               ;; F1-F6 open menus
@@ -4966,13 +4982,7 @@ TreeFile other than an .asd file, which the tree lists before the sources."
       (True
        ;; Redraw on the next visible UI deadline (spinner tick, elapsed time,
        ;; transient message expiry), otherwise block until input or wakeup.
-       (let events = (match (%timed-redraw-delay-ms st)
-                      ((Some delay-ms)
-                       (term:terminal-read-input-timeout term delay-ms))
-                      ((None)
-                       (term:terminal-read-input term))))
-       ;; Dispatch key/mouse/resize events
-       (dispatch-input-events handler events)
+       (dispatch-input-events term (%timed-redraw-delay-ms st) handler)
        ;; Process any pending protocol messages (async responses, debugger, etc.)
        (process-protocol-messages! st)
        ;; Update menu enabled state before rendering
@@ -4985,16 +4995,13 @@ TreeFile other than an .asd file, which the tree lists before the sources."
        ;; Loop
        (main-loop st term handler))))
 
-  (declare dispatch-input-events ((ev:Event -> Void) * (List input:InputEvent) -> Void))
-  (define (dispatch-input-events handler events)
-    "Convert InputEvents to Events and dispatch each."
-    (match events
-      ((Nil) (values))
-      ((Cons iev rest)
-       (match (input-event-to-event iev)
-         ((Some ev) (handler ev))
-         ((None) (values)))
-       (dispatch-input-events handler rest))))
+  (declare dispatch-input-events (term:Terminal * Optional UFix * (ev:Event -> Void) -> Void))
+  (define (dispatch-input-events term timeout-ms handler)
+    (term:terminal-dispatch-input! term timeout-ms
+      (fn (iev)
+        (match (input-event-to-event iev)
+          ((Some ev) (handler ev))
+          ((None) (values))))))
 
 ;;; Input event conversion
 

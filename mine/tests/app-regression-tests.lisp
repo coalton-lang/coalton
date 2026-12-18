@@ -196,6 +196,78 @@
           (%check (string= "(XYZalpha beta gamma)" (text))
                   "Paste without a selection did not insert at the cursor: ~S" (text)))))))
 
+(defun check-terminal-paste-follows-focus ()
+  (with-test-directory (directory)
+    (let* ((state (%test-state))
+           (runtime (term::make-%terminal-input-runtime))
+           (terminal (%test-terminal 80 24 runtime))
+           (handler (app::make-handler state terminal))
+           (cs (mine/app/state:get-cursor-state state))
+           (text (format nil "(+ 1 2)~%~C(foo~%bar)~%" #\Tab)))
+      (app::open-loose-file! state (namestring (merge-pathnames "paste.lisp" directory)))
+      (let* ((buffer (%test-current-buffer state))
+             (gb (buf:buffer-gap buffer)))
+        (flet ((paste (s)
+                 (let ((bytes (concatenate 'vector #(27 91 50 48 48 126)
+                                           (sb-ext:string-to-octets s :external-format ':utf-8)
+                                           #(27 91 50 48 49 126))))
+                   (dolist (event (coalton-prelude:fst (input:parse-input bytes)))
+                     (sb-concurrency:send-message (term::%terminal-input-runtime-mailbox runtime) event)))
+                 (app::dispatch-input-events terminal (coalton:Some 0) handler)))
+          (ops:insert-string! buffer (buf:buffer-undo buffer) cs "old")
+          (cursor:cursor-start-selection! cs)
+          (cursor:cursor-move-to-position! cs 0)
+          (mine/app/completion:completion-open! (mine/app/state:get-completion state) "" nil 0 0)
+          (paste text)
+          (%check (and (string= text (gap:gap-to-string gb))
+                       (= (length text) (cursor:cursor-position cs))
+                       (coalton-impl/runtime/optional:cl-none-p (cursor:cursor-selection-anchor cs)))
+                  "The editor did not replace a selection literally: ~S" (gap:gap-to-string gb))
+          (ops:undo! buffer cs)
+          (%check (string= "old" (gap:gap-to-string gb)) "Paste took more than one undo")
+          (app::start-find! state)
+          (paste "ld")
+          (%check (and (= 1 (cursor:cursor-position cs)) (string= "old" (gap:gap-to-string gb)))
+                  "Pasting a search term did not update the incremental search")
+          (funcall handler (mine/event/types:EvKey input:KeyEscape input:ModNone))
+          (mine/app/find:clear-search!)
+          (app::%focus-repl! state)
+          (%call-with-replaced-runtime-function
+           'app::repl-eval! (lambda (st) (declare (ignore st)) (error "Paste submitted REPL input"))
+           (lambda () (paste text)))
+          (%check (string= text (repl:repl-pane-get-input (mine/app/state:get-repl-pane state)))
+                  "Pasted REPL input was not preserved"))))))
+
+(defun check-modal-dialog-consumes-the-next-key ()
+  (with-test-directory (directory)
+    (let* ((state (%test-state))
+           (runtime (term::make-%terminal-input-runtime))
+           (terminal (%test-terminal 80 24 runtime))
+           (handler (app::make-handler state terminal))
+           (mailbox (term::%terminal-input-runtime-mailbox runtime))
+           (*standard-output* (make-broadcast-stream)))
+      (app::open-loose-file! state (namestring (merge-pathnames "draft.txt" directory)))
+      (let ((buffer (%test-current-buffer state)))
+        (ops:insert-string! buffer (buf:buffer-undo buffer) (mine/app/state:get-cursor-state state) "draft")
+        (flet ((send (key) (sb-concurrency:send-message mailbox (input:IEvKey key input:ModNone))))
+          (send (input:KeyCtrl #\w))
+          (send (input:KeyChar #\n))
+          ;; More input arrives after the first batch starts but before the dialog reads.
+          (let ((first t))
+            (sb-ext:with-timeout 5
+              (app::dispatch-input-events
+               terminal coalton:None
+               (lambda (event)
+                 (when first
+                   (setf first nil)
+                   (send (input:KeyChar #\x))
+                   (send input:KeyEscape))
+                 (funcall handler event)))))
+          (app::dispatch-input-events terminal (coalton:Some 0) handler)
+          (%check (and (eq buffer (%test-current-buffer state))
+                       (string= "draftx" (gap:gap-to-string (buf:buffer-gap buffer))))
+                  "The dialog did not consume n ahead of the later x and Escape"))))))
+
 (defun check-beam-project-offers-to-save-project-files ()
   (with-test-directory (directory)
     (let* ((project (merge-pathnames "Project/" directory))
@@ -473,6 +545,8 @@
                   check-editor-undo-redo-after-save-is-dirty
                   check-editor-delete-keys-remove-selection
                   check-editor-paste-replaces-selection
+                  check-terminal-paste-follows-focus
+                  check-modal-dialog-consumes-the-next-key
                   check-beam-project-offers-to-save-project-files
                   check-preview-keeps-permanently-open-buffer
                   check-streamed-output-keeps-line-boundaries

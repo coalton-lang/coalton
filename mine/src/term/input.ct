@@ -18,12 +18,43 @@
    #:MousePress #:MouseDrag #:MouseRelease
    #:InputEvent
    #:IEvKey #:IEvMouse #:IEvPaste #:IEvResize #:IEvNone
-   #:parse-input))
+   #:parse-input #:parse-input-chunk!))
 
 (in-package #:mine/term/input)
 
 (cl:defun %digit-byte-p (b)
   (cl:and (cl:>= b 48) (cl:<= b 57)))
+
+(cl:defun %decode-utf8 (buf pos)
+  "Return one character and the next index, or NIL and POS for a valid prefix.
+Replace malformed input without consuming the first byte of the next character."
+  (cl:let ((lead (cl:aref buf pos))
+           (next (cl:1+ pos)))
+    (cl:multiple-value-bind (count code)
+        (cl:cond
+          ((cl:< lead #x80) (cl:values 0 lead))
+          ((cl:<= #xc2 lead #xdf) (cl:values 1 (cl:- lead #xc0)))
+          ((cl:<= #xe0 lead #xef) (cl:values 2 (cl:- lead #xe0)))
+          ((cl:<= #xf0 lead #xf4) (cl:values 3 (cl:- lead #xf0)))
+          (cl:t (cl:values 0 #xfffd)))
+      (cl:dotimes (i count)
+        (cl:when (cl:= next (cl:length buf))
+          (cl:return-from %decode-utf8 (cl:values cl:nil pos)))
+        (cl:let ((b (cl:aref buf next)))
+          ;; Restrict the second byte to exclude overlong encodings, surrogates
+          ;; and code points above U+10FFFF, even in a partial sequence.
+          (cl:unless (cl:and (cl:<= #x80 b #xbf)
+                             (cl:or (cl:plusp i)
+                                    (cl:case lead
+                                      (#xe0 (cl:>= b #xa0))
+                                      (#xed (cl:<= b #x9f))
+                                      (#xf0 (cl:>= b #x90))
+                                      (#xf4 (cl:<= b #x8f))
+                                      (cl:t cl:t))))
+            (cl:return-from %decode-utf8 (cl:values (cl:code-char #xfffd) next)))
+          (cl:setf code (cl:+ (cl:* code 64) (cl:- b #x80)))
+          (cl:incf next)))
+      (cl:values (cl:code-char code) next))))
 
 (coalton-toplevel
 
@@ -204,83 +235,54 @@ Returns (params final-byte next-pos)."
       ((>= btn 32) MouseDrag)
       (True MousePress)))
 
-  ;;; UTF-8 decoding
+  ;;; Bracketed paste
 
-  (declare decode-utf8 ((Vector UFix) * UFix -> (Tuple Char UFix)))
-  (define (decode-utf8 buf pos)
-    "Decode a UTF-8 character from BUF at POS. Returns (char next-pos)."
-    (let b0 = (vec:index-unsafe pos buf))
-    (let len = (vec:length buf))
-    (cond
-      ;; ASCII
-      ((< b0 128)
-       (Tuple (ufix-to-char b0) (+ pos 1)))
-      ;; 2-byte sequence
-      ((and (>= b0 192) (< b0 224))
-       (cond
-         ((< (+ pos 1) len)
-          (let b1 = (vec:index-unsafe (+ pos 1) buf))
-          (let cp = (+ (* (- b0 192) 64) (- b1 128)))
-          (Tuple (ufix-to-char cp) (+ pos 2)))
-         (True (Tuple #\? (+ pos 1)))))
-      ;; 3-byte sequence
-      ((and (>= b0 224) (< b0 240))
-       (cond
-         ((< (+ pos 2) len)
-          (let b1 = (vec:index-unsafe (+ pos 1) buf))
-          (let b2 = (vec:index-unsafe (+ pos 2) buf))
-          (let cp = (+ (* (- b0 224) 4096)
-                       (+ (* (- b1 128) 64) (- b2 128))))
-          (Tuple (ufix-to-char cp) (+ pos 3)))
-         (True (Tuple #\? (+ pos 1)))))
-      ;; 4-byte sequence
-      ((and (>= b0 240) (< b0 248))
-       (cond
-         ((< (+ pos 3) len)
-          (let b1 = (vec:index-unsafe (+ pos 1) buf))
-          (let b2 = (vec:index-unsafe (+ pos 2) buf))
-          (let b3 = (vec:index-unsafe (+ pos 3) buf))
-          (let cp = (+ (* (- b0 240) 262144)
-                       (+ (* (- b1 128) 4096)
-                          (+ (* (- b2 128) 64)
-                             (- b3 128)))))
-          (Tuple (ufix-to-char cp) (+ pos 4)))
-         (True (Tuple #\? (+ pos 1)))))
-      ;; Invalid byte
-      (True (Tuple #\? (+ pos 1)))))
+  (declare parse-paste ((Vector UFix) * UFix * UFix -> (Tuple InputEvent UFix)))
+  (define (parse-paste buf start scanned)
+    "START follows CSI 200~. Keep the entire frame until CSI 201~ arrives."
+    (lisp (-> (Tuple InputEvent UFix)) (buf start scanned)
+      ;; Revisit only the bytes that could overlap a split terminator.
+      (cl:let* ((marker '#(27 91 50 48 49 126))
+                (width (cl:length marker))
+                (from (cl:max start (cl:- scanned (cl:1- width))))
+                (end (cl:search marker buf :start2 from)))
+        (cl:cond
+          ((cl:null end) (Tuple IEvNone (cl:- start width)))
+          (cl:t
+           ;; The closing ESC ends any incomplete UTF-8 prefix in the payload.
+           (cl:let ((text (cl:with-output-to-string (out)
+                            (cl:loop :while (cl:< start end)
+                                     :do (cl:multiple-value-bind (ch next) (%decode-utf8 buf start)
+                                           (cl:write-char ch out)
+                                           (cl:setf start next))))))
+             (Tuple (IEvPaste text) (cl:+ end width))))))))
 
   ;;; CSI sequence dispatch
 
   (declare dispatch-csi
-    ((Vector UFix) * UFix -> (Tuple InputEvent UFix)))
-  (define (dispatch-csi buf start)
+    ((Vector UFix) * UFix * UFix -> (Tuple InputEvent UFix)))
+  (define (dispatch-csi buf start scanned)
     "Parse a CSI sequence from BUF starting after the '['.
 Returns (event next-pos)."
-    (let len = (vec:length buf))
-    ;; Check for SGR mouse: CSI < ...
-    (if (and (< start len) (== (vec:index-unsafe start buf) 60))
-        ;; SGR mouse sequence
-        (match (parse-csi-params buf start)
-          ((Tuple3 params final-byte next)
-           (if (== final-byte 0)
-               ;; Incomplete sequence -- preserve bytes for next read
-               (Tuple IEvNone (- start 2))
-               (match params
-                 ((Cons btn (Cons col1 (Cons row1 _)))
-                  (let col = (if (> col1 0) (- col1 1) 0))
-                  (let row = (if (> row1 0) (- row1 1) 0))
-                  (Tuple (IEvMouse (decode-mouse-action btn final-byte)
-                                   (decode-mouse-button btn)
-                                   col row)
-                         next))
-                 (_ (Tuple (IEvKey (KeyUnknown 91) ModNone) next))))))
-        ;; Regular CSI sequence
-        (match (parse-csi-params buf start)
-          ((Tuple3 params final-byte next)
-           (if (== final-byte 0)
-               ;; Incomplete sequence -- preserve bytes for next read
-               (Tuple IEvNone (- start 2))
-               (Tuple (dispatch-csi-final params final-byte) next))))))
+    (match (parse-csi-params buf start)
+      ((Tuple3 params final-byte next)
+       (cond
+         ((== final-byte 0) (Tuple IEvNone (- start 2)))
+         ;; SGR mouse: CSI < ...
+         ((== (vec:index-unsafe start buf) 60)
+          (match params
+            ((Cons btn (Cons col1 (Cons row1 _)))
+             (let col = (if (> col1 0) (- col1 1) 0))
+             (let row = (if (> row1 0) (- row1 1) 0))
+             (Tuple (IEvMouse (decode-mouse-action btn final-byte)
+                              (decode-mouse-button btn)
+                              col row)
+                    next))
+            (_ (Tuple (IEvKey (KeyUnknown 91) ModNone) next))))
+         ;; Only the exact four bytes "200~" after CSI start a paste.
+         ((and (== final-byte 126) (== next (+ start 4)) (== params [200]))
+          (parse-paste buf next scanned))
+         (True (Tuple (dispatch-csi-final params final-byte) next))))))
 
   (declare dispatch-csi-final ((List UFix) * UFix -> InputEvent))
   (define (dispatch-csi-final params final-byte)
@@ -337,6 +339,7 @@ Returns (event next-pos)."
             ((== p 21) (IEvKey (KeyF 10) modifier))
             ((== p 23) (IEvKey (KeyF 11) modifier))
             ((== p 24) (IEvKey (KeyF 12) modifier))
+            ((== p 201) IEvNone) ; stray paste terminator
             (True (IEvKey (KeyUnknown p) ModNone))))
          (_ (IEvKey (KeyUnknown 126) ModNone))))
       ;; CSI 8;rows;cols t — resize notification from mine-app
@@ -442,8 +445,8 @@ Returns (event next-pos)."
   ;;; Main parser
 
   (declare parse-one
-    ((Vector UFix) * UFix -> (Tuple InputEvent UFix)))
-  (define (parse-one buf pos)
+    ((Vector UFix) * UFix * UFix -> (Tuple InputEvent UFix)))
+  (define (parse-one buf pos scanned)
     "Parse a single input event from BUF starting at POS.
 Returns (event next-pos)."
     (let len = (vec:length buf))
@@ -460,9 +463,7 @@ Returns (event next-pos)."
           (cond
             ;; ESC [ -> CSI
             ((== next-byte 91)
-             (if (>= (+ pos 2) len)
-                 (Tuple IEvNone pos)
-                 (dispatch-csi buf (+ pos 2))))
+             (dispatch-csi buf (+ pos 2) scanned))
             ;; ESC O -> SS3
             ((== next-byte 79)
              (cond
@@ -476,21 +477,14 @@ Returns (event next-pos)."
              (cond
                ((>= (+ pos 2) len)
                 (Tuple IEvNone pos))
-               ;; ESC ESC [ -> Alt + CSI sequence
-               ((== (vec:index-unsafe (+ pos 2) buf) 91)
-                (if (>= (+ pos 3) len)
-                    (Tuple IEvNone pos)
-                    (match (dispatch-csi buf (+ pos 3))
-                      ((Tuple ev next)
+               ;; Preserve the Alt prefix while a CSI or SS3 is incomplete.
+               ((or (== (vec:index-unsafe (+ pos 2) buf) 91)
+                    (== (vec:index-unsafe (+ pos 2) buf) 79))
+                (match (parse-one buf (+ pos 1) scanned)
+                  ((Tuple ev next)
+                   (if (== next (+ pos 1))
+                       (Tuple IEvNone pos)
                        (Tuple (%apply-alt ev) next)))))
-               ;; ESC ESC O -> Alt + SS3 sequence
-               ((== (vec:index-unsafe (+ pos 2) buf) 79)
-                (cond
-                  ((>= (+ pos 3) len)
-                   (Tuple IEvNone pos))
-                  (True
-                   (let fb = (vec:index-unsafe (+ pos 3) buf))
-                   (Tuple (%apply-alt (dispatch-ss3 fb)) (+ pos 4)))))
                ;; ESC ESC + other -> just ESC
                (True
                 (Tuple (IEvKey KeyEscape ModNone) (+ pos 1)))))
@@ -532,9 +526,9 @@ Returns (event next-pos)."
        (Tuple (IEvKey KeyBackspace ModNone) (+ pos 1)))
       ;; UTF-8 multi-byte (bytes >= 128)
       ((>= b 128)
-       (match (decode-utf8 buf pos)
-         ((Tuple ch next)
-          (Tuple (IEvKey (KeyChar ch) ModNone) next))))
+       (lisp (-> (Tuple InputEvent UFix)) (buf pos)
+         (cl:multiple-value-bind (ch next) (%decode-utf8 buf pos)
+           (Tuple (cl:if ch (IEvKey (KeyChar ch) ModNone) IEvNone) next))))
       ;; Unknown byte
       (True
        (Tuple (IEvKey (KeyUnknown b) ModNone) (+ pos 1)))))
@@ -545,23 +539,39 @@ Returns (event next-pos)."
   (define (parse-input buf)
     "Parse all available input events from a byte buffer.
 Returns a tuple of (parsed-events remaining-bytes)."
-    (let len = (vec:length buf))
-    (if (== len 0)
-        (Tuple Nil (vec:new))
-        (parse-loop buf 0 len Nil)))
+    (parse-loop buf 0 0 Nil))
+
+  (declare parse-input-chunk!
+    ((Vector UFix) * (Vector UFix) -> (Tuple (List InputEvent) (Vector UFix))))
+  (define (parse-input-chunk! pending bytes)
+    "Consume the previous remainder and the next read without copying a growing paste."
+    (let scanned = (vec:length pending))
+    (cond
+      ((vec:empty? bytes) (Tuple Nil pending))
+      ((== scanned 0) (parse-input bytes))
+      (True
+       (let size = (+ scanned (vec:length bytes)))
+       (when (> size (vec:capacity pending))
+         (vec:set-capacity! (max size (* 2 scanned)) pending))
+       (vec:extend! pending bytes)
+       (parse-loop pending 0 scanned Nil))))
 
   (declare parse-loop
     ((Vector UFix) * UFix * UFix * (List InputEvent)
      -> (Tuple (List InputEvent) (Vector UFix))))
-  (define (parse-loop buf pos len acc)
+  (define (parse-loop buf pos scanned acc)
+    (let len = (vec:length buf))
     (if (>= pos len)
         (Tuple (reverse acc) (vec:new))
-        (match (parse-one buf pos)
+        (match (parse-one buf pos scanned)
           ((Tuple (IEvNone) next-pos)
            (if (> next-pos pos)
                ;; Fully consumed internal control sequence with no public event.
-               (parse-loop buf next-pos len acc)
+               (parse-loop buf next-pos scanned acc)
                ;; Incomplete sequence -- return what we have plus remaining bytes.
-               (Tuple (reverse acc) (vec:subseq buf pos len))))
+               (Tuple (reverse acc)
+                      (if (and (== pos 0) (> scanned 0))
+                          buf
+                          (vec:subseq buf pos len)))))
           ((Tuple ev next-pos)
-           (parse-loop buf next-pos len (Cons ev acc)))))))
+           (parse-loop buf next-pos scanned (Cons ev acc)))))))

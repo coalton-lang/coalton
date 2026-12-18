@@ -47,6 +47,7 @@ Handles terminal resize by calling REDRAW-FN."
     (match ev
       ((input:IEvMouse (input:MouseRelease) _ _ _) (wait-for-dismiss term redraw-fn))
       ((input:IEvMouse (input:MouseDrag) _ _ _) (wait-for-dismiss term redraw-fn))
+      ((input:IEvPaste _) (wait-for-dismiss term redraw-fn))
       ((input:IEvResize _ _)
        (handle-dialog-resize! term)
        (redraw-fn term)
@@ -634,6 +635,7 @@ scroll; any other key closes."
     (term:terminal-flush term)
     (let ev = (term:terminal-wait-for-key term))
     (let next-field = (if (< field-idx 4) (+ field-idx 1) 0))
+    (let field = (if (== field-idx 0) iw-name iw-loc))
     (let recur =
       (fn (fi)
         (%new-project-loop term scr bx by box-w box-h
@@ -667,7 +669,10 @@ scroll; any other key closes."
          ((<= field-idx 3) (result))
          ;; On Cancel button -> cancel
          (True None)))
-      ;; Keys on language toggle field
+      ((input:IEvPaste text)
+       (when (< field-idx 2)
+         (widget-input:input-widget-insert-string! field text))
+       (recur field-idx))
       ((input:IEvKey key mod)
        (cond
          ;; Language toggle: Left/Right/Space toggles
@@ -679,9 +684,7 @@ scroll; any other key closes."
             (_ (recur field-idx))))
          ;; Text fields: delegate to active widget
          ((< field-idx 2)
-          (match field-idx
-            (0 (widget-input:input-widget-handle-key! iw-name key mod))
-            (_ (widget-input:input-widget-handle-key! iw-loc key mod)))
+          (widget-input:input-widget-handle-key! field key mod)
           (recur field-idx))
          ;; Buttons: Left/Right switch
          (True
@@ -861,6 +864,7 @@ scroll; any other key closes."
     (term:terminal-flush term)
     (let ev = (term:terminal-wait-for-key term))
     (let next-field = (if (< field-idx 6) (+ field-idx 1) 0))
+    (let field = (match field-idx (0 iw0) (1 iw1) (2 iw2) (3 iw3) (_ iw4)))
     (let recur =
       (fn (fi)
         (%build-form-loop term scr bx by box-w box-h
@@ -916,16 +920,15 @@ scroll; any other key closes."
          ((<= field-idx 5) (result))
          ;; On Cancel button -> cancel
          (True None)))
+      ((input:IEvPaste text)
+       (when (< field-idx 5)
+         (widget-input:input-widget-insert-string! field text))
+       (recur field-idx))
       ;; Text editing keys -> delegate to active widget if on a text field
       ((input:IEvKey key mod)
        (cond
          ((< field-idx 5)
-          (match field-idx
-            (0 (widget-input:input-widget-handle-key! iw0 key mod))
-            (1 (widget-input:input-widget-handle-key! iw1 key mod))
-            (2 (widget-input:input-widget-handle-key! iw2 key mod))
-            (3 (widget-input:input-widget-handle-key! iw3 key mod))
-            (_ (widget-input:input-widget-handle-key! iw4 key mod)))
+          (widget-input:input-widget-handle-key! field key mod)
           (recur field-idx))
          ;; On buttons, Left/Right switch between them
          (True

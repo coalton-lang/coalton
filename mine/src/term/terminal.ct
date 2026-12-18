@@ -15,12 +15,11 @@
    #:terminal-cols #:terminal-rows #:terminal-update-size!
    #:terminal-flush
    #:terminal-clear-screen
-   #:terminal-read-input
-   #:terminal-read-input-timeout
+   #:terminal-dispatch-input!
    #:terminal-wait-for-key
    #:terminal-pause-input!
    #:terminal-resume-input!
-   #:terminal-poll-bytes!
+   #:terminal-poll-input!
    #:terminal-post-wakeup))
 
 (in-package #:mine/term/terminal)
@@ -66,12 +65,6 @@
   #+win32
   cl:nil)
 
-(cl:defun %terminal-input-events (messages)
-  (cl:let ((events cl:nil))
-    (cl:dolist (message messages (cl:nreverse events))
-      (cl:unless (cl:eq message *terminal-wakeup-message*)
-        (cl:push message events)))))
-
 (cl:defun %terminal-input-runtime-start (runtime term)
   (cl:let ((thread (%terminal-input-runtime-thread runtime)))
     (cl:when (cl:or (cl:null thread)
@@ -114,32 +107,25 @@
     (cl:setf *terminal-input-mailbox* cl:nil))
   (cl:values))
 
-(cl:defun %terminal-input-runtime-read-batch (runtime)
-  (cl:let ((mailbox (%terminal-input-runtime-mailbox runtime)))
-    (cl:multiple-value-bind (first ok)
-        (sb-concurrency:receive-message mailbox)
-      (cl:cond
-        (ok
-         (%terminal-input-events
-          (cl:cons first (sb-concurrency:receive-pending-messages mailbox))))
-        (cl:t Nil)))))
+(cl:defun %timeout-ms (timeout)
+  (cl:unless (coalton-impl/runtime/optional:cl-none-p timeout)
+    (coalton-impl/runtime/optional:unwrap-cl-some timeout)))
 
-(cl:defun %terminal-input-runtime-read-batch-timeout (runtime timeout-ms)
-  (cl:let ((mailbox (%terminal-input-runtime-mailbox runtime)))
-    (cl:cond
-      ((cl:zerop timeout-ms)
-       (%terminal-input-events
-        (sb-concurrency:receive-pending-messages mailbox)))
-      (cl:t
-       (cl:multiple-value-bind (first ok)
-           (sb-concurrency:receive-message
-            mailbox
-            :timeout (cl:/ timeout-ms 1000))
-         (cl:cond
-           (ok
-            (%terminal-input-events
-             (cl:cons first (sb-concurrency:receive-pending-messages mailbox))))
-           (cl:t Nil)))))))
+(cl:defun %terminal-input-runtime-dispatch (runtime timeout-ms handler)
+  (cl:let* ((mailbox (%terminal-input-runtime-mailbox runtime))
+            (first (cl:if (cl:eql timeout-ms 0)
+                          (sb-concurrency:receive-message-no-hang mailbox)
+                          (sb-concurrency:receive-message
+                           mailbox :timeout (cl:when timeout-ms (cl:/ timeout-ms 1000))))))
+    ;; Snapshot the batch size, not the events: a dialog opened by HANDLER
+    ;; must be able to take the next event before dispatch resumes.
+    (cl:dotimes (i (cl:1+ (sb-concurrency:mailbox-count mailbox)))
+      (cl:let ((message (cl:if (cl:zerop i) first
+                               (sb-concurrency:receive-message-no-hang mailbox))))
+        (cl:unless message (cl:return))
+        (cl:unless (cl:eq message *terminal-wakeup-message*)
+          (call-coalton-function handler message)))))
+  (cl:values))
 
 (cl:defun %terminal-input-runtime-read-one (runtime)
   (cl:let ((mailbox (%terminal-input-runtime-mailbox runtime)))
@@ -378,7 +364,7 @@ queries the terminal size, and returns a new Terminal with a fresh Screen."
        (let term = (Terminal (screen:screen-new cols rows)
                              (cell:new True)
                              runtime
-                             (cell:new (%make-input-buf))
+                             (cell:new (vec:new))
                              (cell:new cols)
                              (cell:new rows)))
        (%start-input-thread! term)
@@ -448,11 +434,6 @@ cursor, and disables raw mode."
 
   ;;; Input reading (via byte reads + input parser)
 
-  (declare %make-input-buf (Void -> (Vector UFix)))
-  (define (%make-input-buf)
-    "Create a fresh input buffer."
-    (vec:new))
-
   (declare %start-input-thread! (Terminal -> Void))
   (define (%start-input-thread! term)
     "Start the terminal-owned input reader thread."
@@ -461,43 +442,40 @@ cursor, and disables raw mode."
       (%terminal-input-runtime-start runtime term)
       (cl:values)))
 
+  (declare terminal-poll-input!
+    (Terminal * Optional UFix -> Tuple (Vector UFix) (List input:InputEvent)))
+  (define (terminal-poll-input! term timeout-ms)
+    "Read raw bytes and decode them, retaining incomplete input across reads.
+For the input thread or, while that thread is paused, the keyboard debugger."
+    (let pending = (cell:read (.terminal-input-buf term)))
+    ;; In legacy mode ESC can also introduce Alt, CSI or SS3. Only time out
+    ;; undecided escapes, never an in-progress sequence or paste.
+    (let escape? = (and (best-effort?) (or (== pending [27]) (== pending [27 27]))))
+    (let bytes = (lisp (-> (Vector UFix)) (escape? timeout-ms)
+                   (%read-terminal-bytes (cl:if escape? 30 (%timeout-ms timeout-ms)))))
+    (cond
+      ((and escape? (vec:empty? bytes))
+       (cell:write! (.terminal-input-buf term) (vec:new))
+       (Tuple bytes [(input:IEvKey input:KeyEscape input:ModNone) :for _ :in pending]))
+      (True
+       (match (input:parse-input-chunk! pending bytes)
+         ((Tuple events remainder)
+          (cell:write! (.terminal-input-buf term) remainder)
+          (Tuple bytes events))))))
+
   (declare %poll-raw-input! (Terminal -> (List input:InputEvent)))
   (define (%poll-raw-input! term)
-    "Read raw bytes, update the internal remainder buffer, and return parsed input events.
-On Windows, use a short polling timeout instead of a blocking read so that
-the input thread can observe a shutdown request (running-p = NIL) without
-needing another keystroke to unblock ReadFile. Win32 synchronous I/O is
-not interruptible by sb-thread:interrupt-thread, so a blocking read would
-otherwise hold up sb-ext:exit indefinitely."
-    (let prev-buf = (cell:read (.terminal-input-buf term)))
-    (let new-bytes = (lisp (-> (Vector UFix)) ()
-                      #+win32 (%read-terminal-bytes 100)
-                      #-win32 (%read-terminal-bytes cl:nil)))
-    (let full-buf = (%concat-bufs prev-buf new-bytes))
-    (match (input:parse-input full-buf)
-      ((Tuple events remainder)
-       (cell:write! (.terminal-input-buf term) remainder)
-       events)))
+    ;; Synchronous Win32 I/O is not interruptible by interrupt-thread.
+    ;; Poll periodically there so shutdown doesn't require another key.
+    (let timeout = (lisp (-> (Optional UFix)) () #+win32 (Some 100) #-win32 None))
+    (snd (terminal-poll-input! term timeout)))
 
-  (declare terminal-read-input (Terminal -> (List input:InputEvent)))
-  (define (terminal-read-input term)
-    "Read available input from the terminal mailbox.
-Block until the first event or internal wakeup, then drain any immediately pending events."
+  (declare terminal-dispatch-input! (Terminal * Optional UFix * (input:InputEvent -> Void) -> Void))
+  (define (terminal-dispatch-input! term timeout-ms handler)
+    "Wait for an event, wakeup or redraw deadline, then dispatch one batch in order."
     (let runtime = (.terminal-input-runtime term))
-    (lisp (-> (List input:InputEvent)) (runtime)
-      (%terminal-input-runtime-read-batch runtime)))
-
-  (declare terminal-read-input-timeout (Terminal * UFix -> (List input:InputEvent)))
-  (define (terminal-read-input-timeout term timeout-ms)
-    "Read terminal input, waiting up to TIMEOUT-MS for the first event."
-    (let runtime = (.terminal-input-runtime term))
-    (lisp (-> (List input:InputEvent)) (runtime timeout-ms)
-      (%terminal-input-runtime-read-batch-timeout runtime timeout-ms)))
-
-  (declare %concat-bufs ((Vector UFix) * (Vector UFix) -> (Vector UFix)))
-  (define (%concat-bufs a b)
-    "Concatenate two byte vectors."
-    (vec:append a b))
+    (lisp (-> Void) (runtime timeout-ms handler)
+      (%terminal-input-runtime-dispatch runtime (%timeout-ms timeout-ms) handler)))
 
   ;;; Blocking key read (for modal dialogs)
 
@@ -513,8 +491,8 @@ Block until the first event or internal wakeup, then drain any immediately pendi
 
   (declare terminal-pause-input! (Terminal -> Void))
   (define (terminal-pause-input! term)
-    "Stop the background input-reader thread so the caller can read raw bytes
-directly via TERMINAL-POLL-BYTES!. Pair with TERMINAL-RESUME-INPUT!."
+    "Stop the background input-reader thread so the caller can use
+TERMINAL-POLL-INPUT! directly. Pair with TERMINAL-RESUME-INPUT!."
     (let runtime = (.terminal-input-runtime term))
     (lisp (-> Void) (runtime)
       (%terminal-input-runtime-stop runtime)
@@ -523,12 +501,4 @@ directly via TERMINAL-POLL-BYTES!. Pair with TERMINAL-RESUME-INPUT!."
   (declare terminal-resume-input! (Terminal -> Void))
   (define (terminal-resume-input! term)
     "Restart the background input-reader thread after a TERMINAL-PAUSE-INPUT!."
-    (%start-input-thread! term))
-
-  (declare terminal-poll-bytes! (Terminal * UFix -> (Vector UFix)))
-  (define (terminal-poll-bytes! term timeout-ms)
-    "Read raw bytes directly from stdin with a TIMEOUT-MS wait.
-Only valid while the input runtime is paused."
-    (let _ = term)
-    (lisp (-> (Vector UFix)) (timeout-ms)
-      (%read-terminal-bytes timeout-ms))))
+    (%start-input-thread! term)))
