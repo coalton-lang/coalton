@@ -79,7 +79,9 @@ The biggest difference between `mine` and conventional IDEs is an idea we call "
 4. Go to the REPL and try it out. Edit code. Beam. Iterate.
 5. Define a `main` function, and build an executable with F5:Project > Build Executable.
 
-Use Ctrl+s in the editor to save the current file, or F2:File > Save All to save all modified files. If another program changed, created, or deleted a file, `mine` asks before overwriting or recreating it. Cancel keeps your edits in memory. To use the disk version instead, press `r` in Open Files. **Save All** and **Save and Beam** stop at the first cancellation or error; files already saved stay saved.
+Use Ctrl+s in the editor to save the current file, or F2:File > Save All to save all modified files. If another program changed, created, or deleted a file, `mine` asks before overwriting or recreating it. Cancel keeps your edits in memory. To use the disk version instead, press `r` in Open Files.
+
+Beam Project and Build Executable offer to save modified files in the project directory. For a build, that's the directory of the `.asd` file you confirm in the form. **Save All**, **Save and Beam**, and **Save and Build** stop at the first cancellation or error; files already saved stay saved. The build dialog shows the latest output; the build log contains the full output.
 
 ### Projects
 

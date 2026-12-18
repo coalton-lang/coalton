@@ -450,6 +450,146 @@
                (%check (= 2 beams)
                        "Beam Project asked to save a project without unsaved files")))))))))
 
+(defun check-build-saves-the-confirmed-project ()
+  (with-test-directory (directory)
+    (let* ((state (%test-state))
+           (runtime (term::make-%terminal-input-runtime))
+           (mailbox (term::%terminal-input-runtime-mailbox runtime))
+           (terminal (%test-terminal 100 30 runtime))
+           (current "a/mine-build-open.asd")
+           (selected "b/mine-build-target.asd")
+           (asd (merge-pathnames current directory))
+           (target (merge-pathnames selected directory))
+           (source (merge-pathnames "b/main.lisp" directory))
+           (later (input:IEvKey (input:KeyChar #\x) input:ModNone))
+           (built nil)
+           (*standard-output* (make-broadcast-stream)))
+      (ensure-directories-exist asd)
+      (ensure-directories-exist target)
+      (%write-utf8-file asd "(asdf:defsystem \"mine-build-open\" :components ((:file \"main\")))")
+      (%write-utf8-file (merge-pathnames "a/main.lisp" directory)
+                        "(in-package #:mine-build-open) (defun main () 0)")
+      (%write-utf8-file target "(asdf:defsystem \"mine-build-target\" :components ((:file \"main\")))")
+      (%write-utf8-file source "target")
+      (app::open-project-at-path! state (namestring asd))
+      (let ((other (%test-current-buffer state)))
+        (ops:insert-string! other (buf:buffer-undo other) (mine/app/state:get-cursor-state state) "unsaved ")
+        (app::open-loose-file! state (namestring source))
+        (let ((buffer (%test-current-buffer state)))
+          (ops:insert-string! buffer (buf:buffer-undo buffer) (mine/app/state:get-cursor-state state) "edited "))
+        (labels ((key (key) (sb-concurrency:send-message mailbox (input:IEvKey key input:ModNone)))
+                 (build (answer)
+                   (dotimes (i (length current)) (key input:KeyBackspace))
+                   (sb-concurrency:send-message mailbox (input:IEvPaste selected))
+                   (key input:KeyEnter)
+                   (key (input:KeyChar answer))
+                   (app::build-executable! state terminal)))
+          (%call-with-replaced-runtime-function
+           'mine/app/build::%run-build
+           (lambda (path output log entry heap progress)
+             (declare (ignore output log entry heap))
+             (setf built (list (truename path) (uiop:read-file-string source)))
+             (key input:KeyEnter)
+             (sb-concurrency:send-message mailbox later)
+             (funcall progress nil)
+             (values 1 nil))
+           (lambda ()
+             (sb-ext:with-timeout 10
+               (build #\n)
+               (%check (and (null built) (string= "target" (uiop:read-file-string source)))
+                       "Cancelling Save and Build still saved or launched")
+               (build #\y)
+               (%check (and (buf:buffer-dirty? other) (equal built (list (truename target) "edited target")))
+                       "Build did not save just the selected project before starting")
+               (%check (eq later (sb-concurrency:receive-message-no-hang mailbox))
+                       "Build progress consumed input after its dismissal key")))))))))
+
+(defun %call-with-build-worker (expression function)
+  "Substitute a controlled SBCL child for the saved Mine image."
+  (let ((spawn #'proc:spawn-subprocess) (script nil) (child nil))
+    (unwind-protect
+         (progn
+           (%call-with-replaced-runtime-function
+            'proc:spawn-subprocess
+            (lambda (program args &key merge-stderr)
+              (declare (ignore program))
+              (setf script (car (last args)))
+              (%check (probe-file script) "Missing worker script at launch")
+              (setf child (funcall spawn (namestring sb-ext:*runtime-pathname*)
+                                   (list "--noinform" "--no-userinit" "--no-sysinit"
+                                         "--non-interactive" "--eval" expression)
+                                   :merge-stderr merge-stderr)))
+            (lambda () (sb-ext:with-timeout 15 (funcall function))))
+           (%check (and child (not (proc:process-alive-p child))
+                        (not (open-stream-p (sb-ext:process-output child)))
+                        (not (probe-file script)))
+                   "Build leaked its worker, pipe or script"))
+      (when (and child (proc:process-alive-p child))
+        (proc:process-kill child)
+        (sb-ext:process-close child))
+      (when (and script (probe-file script)) (delete-file script)))))
+
+(defun check-build-drains-worker-output ()
+  (with-test-directory (directory)
+    (let ((resume (merge-pathnames "resume" directory))
+          (log (namestring (merge-pathnames "build.log" directory))))
+      (%call-with-build-worker
+       (format nil "(progn
+                      (dotimes (i 4000) (print i))
+                      (terpri) (write-line (make-string 65536 :initial-element #\\z))
+                      (write-string \"part\") (finish-output)
+                      (unless (loop repeat 500 thereis (probe-file ~S) do (sleep 0.01))
+                        (sb-ext:exit :code 1))
+                      (write-line \"ial\") (finish-output)
+                      (write-string \"end\" *error-output*) (finish-output *error-output*))"
+               (namestring resume))
+       (lambda ()
+         (multiple-value-bind (code rows)
+             (mine/app/build::%run-build "demo.asd" "demo" log "demo::main" "2048"
+                                         (lambda (lines)
+                                           (when (equal (first lines) "part")
+                                             (%write-utf8-file resume ""))))
+           (%check (zerop code) "The UI did not refresh while the worker held an incomplete line")
+           (%check (and (= (length rows) mine/app/build::+tail-height+)
+                        (string= (first rows) "end")
+                        (string= (second rows) "partial")
+                        (= (length (third rows)) mine/app/build::+tail-width+))
+                   "The display did not retain a bounded tail through EOF")
+           (%check (string= (uiop:read-file-string log)
+                            (with-output-to-string (out)
+                              (dotimes (i 4000) (print i out))
+                              (terpri out)
+                              (write-line (make-string 65536 :initial-element #\z) out)
+                              (write-line "partial" out)
+                              (write-string "end" out)))
+                   "The build log lost or changed worker output")))))))
+
+(defun check-build-log-failures ()
+  (with-test-directory (directory)
+    (flet ((build (log)
+             (mine/app/build::%run-build "demo.asd" "demo" (namestring (merge-pathnames log directory))
+                                         "demo::main" "" #'identity)))
+      (%call-with-replaced-runtime-function
+       'proc:spawn-subprocess
+       (lambda (&rest args) (declare (ignore args)) (error "Launched before opening the log"))
+       (lambda ()
+         (%check (handler-case (progn (build "missing/build.log") nil) (file-error () t))
+                 "Opening a log in a missing directory did not fail")))
+      (let ((drain #'mine/app/build::%drain-output) (failed-stream nil))
+        (%call-with-build-worker
+         "(progn (write-string \"pending\") (finish-output) (sleep 30))"
+         (lambda ()
+           (%call-with-replaced-runtime-function
+            'mine/app/build::%drain-output
+            (lambda (input log display)
+              (setf failed-stream log)
+              (close log)
+              (funcall drain input log display))
+            (lambda ()
+              (%check (handler-case (progn (build "build.log") nil)
+                        (stream-error (condition) (eq failed-stream (stream-error-stream condition))))
+                      "A log write failure did not reach the caller")))))))))
+
 (defun check-preview-keeps-permanently-open-buffer ()
   (with-test-directory (directory)
     (let* ((state (%test-state))
@@ -677,6 +817,9 @@
                   check-clipboard-failures-preserve-selection
                   check-session-end-protects-background-edits
                   check-beam-project-offers-to-save-project-files
+                  check-build-saves-the-confirmed-project
+                  check-build-drains-worker-output
+                  check-build-log-failures
                   check-preview-keeps-permanently-open-buffer
                   check-streamed-output-keeps-line-boundaries
                   check-streamed-output-extends-unfinished-line

@@ -1,12 +1,21 @@
 (cl:defpackage #:mine/app/build
   (:use #:coalton #:coalton-prelude)
   (:local-nicknames
+   (#:list #:coalton/list)
+   (#:proc #:mine/bindings/process)
+   (#:thread #:mine/bindings/thread)
+   (#:term #:mine/term/terminal)
+   (#:screen #:mine/term/screen)
+   (#:color #:mine/term/color)
+   (#:wt #:mine/widget/types)
+   (#:render #:mine/widget/render)
+   (#:dialogs #:mine/app/dialogs)
    (#:parser #:mine/project/asdf-parser)
-   (#:model #:mine/project/asdf-model)
-   (#:rand #:coalton/random))
+   (#:model #:mine/project/asdf-model))
   (:export
    #:guess-entry-point
-   #:write-build-script
+   #:prompt
+   #:run!
    #:run-lisp-script))
 
 (in-package #:mine/app/build)
@@ -28,11 +37,20 @@
                 "")))
       ((None) "")))
 
-  (declare write-build-script (String * String * String -> String))
-  (define (write-build-script asd-path output-path entry-point)
-    "Generate a build script and return its path."
-    (lisp (-> String) (asd-path output-path entry-point)
-      (mine/app/build::%write-build-script-cl asd-path output-path entry-point))))
+  (declare prompt
+           (term:Terminal * String * String
+            -> Optional (Tuple (Tuple String String) (Tuple String (Tuple String String)))))
+  (define (prompt term asd-path system-name)
+    (let output =
+      (if (== asd-path "")
+          system-name
+          (lisp (-> String) (asd-path system-name)
+            (cl:concatenate 'cl:string (cl:directory-namestring asd-path) system-name
+                            #+win32 ".exe" #-win32 ""))))
+    (let log-path = (lisp (-> String) ()
+                      (cl:format cl:nil "~Amine-build.log" (uiop:temporary-directory))))
+    (dialogs:build-form-dialog term asd-path output log-path
+                               (guess-entry-point asd-path system-name) "2048")))
 
 ;;; CL-side: run a Lisp script (used for build worker and general scripting)
 
@@ -222,15 +240,92 @@ Directory entry and CheckSum."
                  "~&;; Warning: could not patch code signature: ~A~%" c)
       cl:nil)))
 
-;;; CL-side: generate a build script
+;;; Build worker
 
-(cl:defun %write-build-script-cl (asd-path output-path entry-point)
-  "Write a Lisp build script to /tmp/mine-build-script.lisp. Returns the path."
-  (cl:let ((path (cl:format cl:nil "~Amine-build-~A-~16,'0X.lisp"
-                            (uiop:temporary-directory)
-                            (cl:get-universal-time)
-                            (coalton (rand:draw-u64! (rand:make-os-entropy)))))
-           (pkg-names '("MINE/APP/MINE" "MINE/APP/STATE"
+(cl:defconstant +tail-width+ 74)
+(cl:defconstant +tail-height+ 20)
+
+(cl:defstruct %build-tail
+  (lock (thread:make-mutex))
+  (lines cl:nil))
+
+(cl:defun %snapshot (display)
+  "Return the visible rows, newest first, including any unfinished row."
+  (thread:with-mutex ((%build-tail-lock display))
+    (%build-tail-lines display)))
+
+(cl:defun %read-chunk (input buffer)
+  "Wait for the first character, not for a full buffer or a newline."
+  (cl:loop :for i :below (cl:length buffer)
+           :for ch = (cl:read-char input cl:nil cl:nil)
+             :then (cl:read-char-no-hang input cl:nil cl:nil)
+           :while ch
+           :do (cl:setf (cl:char buffer i) ch)
+           :finally (cl:return i)))
+
+(cl:defun %drain-output (input log-stream display)
+  "Copy the entire pipe to the log. Only retain what fits in the dialog."
+  (cl:loop :with buffer = (cl:make-string 4096)
+           :with rows = cl:nil
+           :with partial = cl:nil
+           :for count = (%read-chunk input buffer)
+           :while (cl:plusp count)
+           :do (cl:write-string buffer log-stream :end count)
+               (cl:force-output log-stream)
+               (cl:loop :for start = 0 :then (cl:1+ newline)
+                        :for newline = (cl:position #\Newline buffer :start start :end count)
+                        :while (cl:< start count)
+                        :do (cl:let* ((prefix (cl:when partial (cl:pop rows)))
+                                      (room (cl:- +tail-width+ (cl:length prefix)))
+                                      (end (cl:min (cl:or newline count) (cl:+ start room)))
+                                      (piece (cl:subseq buffer start end)))
+                              (cl:push (cl:if prefix (cl:concatenate 'cl:string prefix piece) piece)
+                                       rows)
+                              (cl:setf partial (cl:null newline)))
+                        :while newline)
+               ;; Published rows are immutable. Only the snapshot swap needs the lock.
+               (cl:setf rows (list:take +tail-height+ rows))
+               (thread:with-mutex ((%build-tail-lock display))
+                 (cl:setf (%build-tail-lines display) rows)))
+  (cl:finish-output log-stream))
+
+(cl:defun %run-worker (script-path heap-size log-stream progress)
+  (cl:let* ((args (cl:append (cl:when (cl:plusp (cl:length heap-size))
+                               (cl:list "--dynamic-space-size" heap-size))
+                             (cl:list "--run-lisp-script" script-path)))
+            (display (make-%build-tail))
+            (reader cl:nil)
+            (child (proc:spawn-subprocess (proc:reexec-program) args :merge-stderr cl:t)))
+    (cl:unwind-protect
+         (cl:progn
+           ;; Even a single character can block on an incomplete UTF-8 sequence.
+           (cl:setf reader
+                    (thread:make-thread
+                     "mine-build-log"
+                     (cl:lambda ()
+                       (cl:handler-case
+                           (%drain-output (sb-ext:process-output child) log-stream display)
+                         (cl:error (condition) condition)))))
+           ;; EOF and process exit can arrive in either order.
+           (cl:loop :while (cl:or reader (proc:process-alive-p child))
+                    :do (cl:funcall progress (%snapshot display))
+                        (cl:sleep 0.1)
+                        (cl:when (cl:and reader (cl:not (thread:thread-alive-p reader)))
+                          (cl:let ((failure (sb-thread:join-thread reader)))
+                            (cl:setf reader cl:nil)
+                            (cl:when failure (cl:error failure)))))
+           (cl:values (proc:process-exit-code child) (%snapshot display)))
+      (cl:unwind-protect
+           (cl:progn
+             ;; On unwind, stop a still-running child before joining a blocked reader.
+             (proc:process-kill child)
+             (sb-ext:process-wait child)
+             (cl:when reader (sb-thread:join-thread reader)))
+        (sb-ext:process-close child)))))
+
+(cl:defun %run-build (asd-path output-path log-path entry-point heap-size progress)
+  "Keep the script until the worker exits and close the log before dismissal."
+  (cl:let ((pkg-names '("MINE/APP/MINE" "MINE/APP/STATE"
                          "MINE/APP/LAYOUT" "MINE/APP/NAVIGATION"
                          "MINE/PANE/EDITOR" "MINE/PANE/MENUBAR"
                          "MINE/PANE/MINIBUFFER" "MINE/PANE/REPL" "MINE/PANE/TREE"
@@ -249,9 +344,8 @@ Directory entry and CheckSum."
                          "MINE/BINDINGS/PROCESS" "MINE/BINDINGS/SOCKET"
                          "MINE/BINDINGS/TERMINAL"
                          "MINE/EVENT/TYPES")))
-    (cl:with-open-file (out path :direction ':output
-                                 :if-exists ':supersede
-                                 :if-does-not-exist ':create)
+    (uiop:with-temporary-file (:stream out :pathname path :direction ':output
+                               :prefix "mine-build-" :type "lisp")
       (cl:write-line "(in-package :cl-user)" out)
       (cl:terpri out)
       (cl:format out "(let* ((asd-path ~S)~%" asd-path)
@@ -286,5 +380,71 @@ Directory entry and CheckSum."
       (cl:write-line "    :toplevel (fdefinition (read-from-string entry-point))" out)
       (cl:write-line "    :executable t" out)
       (cl:write-line "    :save-runtime-options t" out)
-      (cl:write-line "    :compression nil))" out))
-    path))
+      (cl:write-line "    :compression nil))" out)
+      (cl:finish-output out)
+      :close-stream
+      (cl:with-open-file (log-stream log-path :direction ':output
+                                              :if-exists ':supersede
+                                              :if-does-not-exist ':create)
+        (%run-worker (cl:namestring path) heap-size log-stream progress)))))
+
+;;; Build progress dialog
+
+(coalton-toplevel
+
+  (declare %draw-progress (term:Terminal * List String * Boolean -> Void))
+  (define (%draw-progress term lines done?)
+    (let scr = (.terminal-screen term))
+    (let cols = (term:terminal-cols term))
+    (let rows = (term:terminal-rows term))
+    (let box-w = (min (lisp (-> UFix) () (cl:+ +tail-width+ 2)) (- (max cols 6) 4)))
+    (let box-h = (min (lisp (-> UFix) () (cl:+ +tail-height+ 4)) (- (max rows 8) 4)))
+    (let bx = (lisp (-> UFix) (cols box-w) (cl:max 0 (cl:floor (cl:- cols box-w) 2))))
+    (let by = (lisp (-> UFix) (rows box-h) (cl:max 0 (cl:floor (cl:- rows box-h) 2))))
+    (let inner = (wt:Rect (+ bx 1) (+ by 1) (- box-w 2) (- box-h 2)))
+    (let text-s = (color:Style color:text-dim-fg color:field-bg color:AttrNone))
+    (render:draw-box scr (wt:Rect bx by box-w box-h)
+                     (color:Style color:border-fg color:panel-bg color:AttrNone))
+    (render:fill-rect scr inner #\Space (color:Style color:text-fg color:field-bg color:AttrNone))
+    (render:draw-text-clipped scr inner (if done? "Build Complete" "Building...") (+ by 1) (+ bx 3)
+                              (color:Style color:accent-fg color:panel-bg color:AttrBold))
+    (rec draw ((visible (list:reverse (list:take (- box-h 4) lines))) (y (+ by 2)))
+      (match visible
+        ((Nil) (values))
+        ((Cons line rest)
+         (render:draw-text-clipped scr inner line y (+ bx 1) text-s)
+         (draw rest (+ y 1)))))
+    (when done?
+      (render:draw-text-clipped scr inner "Press any key to close" (+ by (- box-h 2)) (+ bx 2)
+                                (color:Style color:text-dimmer-fg color:field-bg color:AttrItalic)))
+    (screen:screen-hide-cursor scr))
+
+  (declare %show-progress! (term:Terminal * List String * Boolean -> Void))
+  (define (%show-progress! term lines done?)
+    ;; Poll dimensions without consuming the dismissal key or later editor input.
+    (let cols = (term:terminal-cols term))
+    (let rows = (term:terminal-rows term))
+    (term:terminal-update-size! term)
+    (when (or (/= cols (term:terminal-cols term)) (/= rows (term:terminal-rows term)))
+      (screen:screen-resize (.terminal-screen term) (term:terminal-cols term) (term:terminal-rows term)))
+    (%draw-progress term lines done?)
+    (term:terminal-flush term)
+    (when done?
+      (dialogs:wait-for-dismiss term (fn (t) (%draw-progress t lines True)))))
+
+  (declare run! (term:Terminal * String * String * String * String * String -> Result String String))
+  (define (run! term asd output log-path entry heap)
+    "Run a confirmed build and return its output path or a user-facing error."
+    (lisp (-> (Result String String)) (term asd output log-path entry heap)
+      (cl:handler-case
+          (cl:multiple-value-bind (code lines)
+              (%run-build asd output log-path entry heap
+                          (cl:lambda (lines) (%show-progress! term lines False)))
+            (cl:let ((success (cl:eql code 0)))
+              (cl:when success (%patch-macho-codesig output))
+              (%show-progress! term lines True)
+              (cl:if success
+                     (Ok output)
+                     (Err (cl:format cl:nil "Build failed (exit ~A). See log: ~A" code log-path)))))
+        (cl:error (condition)
+          (Err (cl:format cl:nil "Build failed: ~A" condition)))))))
