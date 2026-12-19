@@ -312,7 +312,9 @@ mouse selection of the input may start."
   (declare repl-pane-paste-to-input! (ReplPane * String -> Void))
   (define (repl-pane-paste-to-input! rp text)
     "Insert TEXT into the input widget at the cursor position."
-    (widget-input:input-widget-insert-string! (.input-widget rp) text)
+    (widget-input:input-widget-insert-string!
+     (.input-widget rp)
+     (widget-input:normalize-newlines-to-lf text))
     (values))
 
   ;;; Structural input editing

@@ -1951,20 +1951,62 @@ Return False, changing nothing, when no non-empty selection is active."
          ((None) False)))
       ((None) False)))
 
+  (declare %buffer-uses-crlf? (buf:Buffer -> Boolean))
+  (define (%buffer-uses-crlf? buf)
+    "True if BUF's first line ends with CRLF."
+    (let gb = (buf:buffer-gap buf))
+    (and (> (gap:gap-line-count gb) 1)
+         (let ((next (gap:gap-line-to-pos gb 1)))
+           (and (>= next 2)
+                (gap:gap-crlf-at? gb (- next 2))))))
+
+  (declare %normalize-editor-paste (buf:Buffer * String -> String))
+  (define (%normalize-editor-paste buf text)
+    "Normalize CRLF and bare CR line breaks in TEXT to match BUF's line ending."
+    (let crlf? = (%buffer-uses-crlf? buf))
+    (lisp (-> String) (text crlf?)
+      (cl:cond
+        (crlf?
+         (cl:if (cl:not (cl:or (cl:find #\Return text) (cl:find #\Newline text)))
+                text
+                (cl:with-output-to-string (out)
+                  (cl:let ((len (cl:length text))
+                           (i 0))
+                    (cl:loop :while (cl:< i len)
+                             :for ch = (cl:char text i)
+                             :do (cl:cond
+                                   ((cl:char= ch #\Return)
+                                    (cl:write-char #\Return out)
+                                    (cl:write-char #\Newline out)
+                                    (cl:incf i (cl:if (cl:and (cl:< (cl:1+ i) len)
+                                                              (cl:char= (cl:char text (cl:1+ i)) #\Newline))
+                                                      2
+                                                      1)))
+                                   ((cl:char= ch #\Newline)
+                                    (cl:write-char #\Return out)
+                                    (cl:write-char #\Newline out)
+                                    (cl:incf i))
+                                   (cl:t
+                                    (cl:write-char ch out)
+                                    (cl:incf i))))))))
+        (cl:t
+         (mine/widget/input::%normalize-newlines-to-lf-cl text)))))
+
   (declare paste-editor-text! (MineState * String -> Void))
   (define (paste-editor-text! st text)
-    "Insert literal text or replace the active selection as one editor edit."
+    "Insert pasted text or replace the active selection as one editor edit."
     (when (> (str:length text) 0)
       (match (mgr:bufmgr-current (.ms-bufmgr st))
         ((Some buf)
          (%commit-preview! st)
+         (let normalized = (%normalize-editor-paste buf text))
          (let cs = (.ms-cursor st))
          (match (%active-selection-range (buf:buffer-gap buf) cs)
            ((Some (Tuple sel-start sel-end))
             (ops:replace-range! buf (buf:buffer-undo buf) cs
-                                sel-start sel-end text (+ sel-start (str:length text))))
+                                sel-start sel-end normalized (+ sel-start (str:length normalized))))
            ((None)
-            (ops:insert-string! buf (buf:buffer-undo buf) cs text))))
+            (ops:insert-string! buf (buf:buffer-undo buf) cs normalized))))
         ((None) (values)))))
 
   (declare paste-clipboard! (MineState -> Void))

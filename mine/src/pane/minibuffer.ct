@@ -171,7 +171,9 @@ who has typed enough of a unique name can press Space to insert."
   (declare minibuffer-paste! (Minibuffer * String -> Void))
   (define (minibuffer-paste! mb text)
     (cell:write! (.completions mb) Nil)
-    (widget-input:input-widget-insert-string! (.input-widget mb) text)
+    (widget-input:input-widget-insert-string!
+     (.input-widget mb)
+     (widget-input:normalize-newlines-to-lf text))
     (%find! mb find:FromCursor))
 
   (declare %delegate-key! (Minibuffer * input:Key * input:Modifier -> wt:EventResult))

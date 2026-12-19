@@ -238,7 +238,28 @@
            'app::repl-eval! (lambda (st) (declare (ignore st)) (error "Paste submitted REPL input"))
            (lambda () (paste text)))
           (%check (string= text (repl:repl-pane-get-input (mine/app/state:get-repl-pane state)))
-                  "Pasted REPL input was not preserved"))))))
+                  "Pasted REPL input was not preserved")
+          ;; CRLF and bare-CR terminal/clipboard pastes must normalize to LF in REPL and LF buffers,
+          ;; and to CRLF in CRLF buffers, never leaving bare #\Return glyphs behind.
+          (repl:repl-pane-clear-input! (mine/app/state:get-repl-pane state))
+          (paste (format nil "one~C~%two~Cthree" #\Return #\Return))
+          (%check (string= (format nil "one~%two~%three")
+                           (repl:repl-pane-get-input (mine/app/state:get-repl-pane state)))
+                  "REPL paste retained bare CR characters: ~S"
+                  (repl:repl-pane-get-input (mine/app/state:get-repl-pane state)))
+          (app::%show-editor! state)
+          (ops:replace-range! buffer (buf:buffer-undo buffer) cs 0 (gap:gap-length gb) "" 0)
+          (paste (format nil "alpha~C~%beta~Cgamma" #\Return #\Return))
+          (%check (string= (format nil "alpha~%beta~%gamma") (gap:gap-to-string gb))
+                  "LF editor paste retained CR characters: ~S" (gap:gap-to-string gb))
+          (let ((crlf-init (format nil "head~C~%tail" #\Return)))
+            (ops:replace-range! buffer (buf:buffer-undo buffer) cs
+                                0 (gap:gap-length gb) crlf-init (length crlf-init))
+            (paste (format nil "~Ca~Cb" #\Return #\Newline))
+            (%check (string= (format nil "head~C~%tail~C~%a~C~%b" #\Return #\Return #\Return)
+                             (gap:gap-to-string gb))
+                    "CRLF editor paste did not normalize line endings to CRLF: ~S"
+                    (gap:gap-to-string gb))))))))
 
 (defun check-modal-dialog-consumes-the-next-key ()
   (with-test-directory (directory)

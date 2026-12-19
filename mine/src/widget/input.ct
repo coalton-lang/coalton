@@ -28,11 +28,37 @@
    #:input-widget-index-at
    #:input-widget-place-cursor! #:input-widget-drag-cursor!
    #:input-widget-selecting? #:input-widget-selected-text
-   #:input-widget-clear-selection!))
+   #:input-widget-clear-selection!
+   #:normalize-newlines-to-lf))
 
 (in-package #:mine/widget/input)
 
+(cl:defun %normalize-newlines-to-lf-cl (s)
+  (cl:if (cl:not (cl:find #\Return s))
+         s
+         (cl:with-output-to-string (out)
+           (cl:let ((len (cl:length s))
+                    (i 0))
+             (cl:loop :while (cl:< i len)
+                      :for ch = (cl:char s i)
+                      :do (cl:cond
+                            ((cl:char= ch #\Return)
+                             (cl:write-char #\Newline out)
+                             (cl:incf i (cl:if (cl:and (cl:< (cl:1+ i) len)
+                                                       (cl:char= (cl:char s (cl:1+ i)) #\Newline))
+                                               2
+                                               1)))
+                            (cl:t
+                             (cl:write-char ch out)
+                             (cl:incf i))))))))
+
 (coalton-toplevel
+
+  (declare normalize-newlines-to-lf (String -> String))
+  (define (normalize-newlines-to-lf s)
+    "Convert CRLF and bare CR line breaks in S to LF."
+    (lisp (-> String) (s)
+      (%normalize-newlines-to-lf-cl s)))
 
   ;;; InputWidget
 

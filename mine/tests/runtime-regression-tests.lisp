@@ -2,7 +2,7 @@
 
 (defun %runtime-check (value control &rest arguments)
   (unless value
-    (error (apply #'format nil control arguments))))
+    (error "~A" (apply #'format nil control arguments))))
 
 (defun %call-with-runtime-wire-file (function)
   (let ((path (merge-pathnames (format nil "mine-runtime-wire-~A.bin" (gensym))
