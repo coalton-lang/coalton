@@ -63,12 +63,21 @@ interpret UTF-8 input bytes as MacRoman.")
                candidates)
       (first candidates)))
 
+(defparameter +windows-copy-script+
+  "[Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false); $t = [Console]::In.ReadToEnd(); if ($t.Length -gt 0) { Set-Clipboard -Value $t } else { Set-Clipboard -Value $null }"
+  "PowerShell snippet that stores UTF-8 stdin verbatim on the Windows clipboard.")
+
+(defparameter +windows-paste-script+
+  "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); $t = Get-Clipboard -Raw; if ($null -ne $t) { [Console]::Out.Write($t) }"
+  "PowerShell snippet that writes the raw Windows clipboard as UTF-8 without adding CRLF.")
+
 (defun find-clipboard-copy-command ()
   (cond
     ((uiop:os-macosx-p)
      (list "/usr/bin/env" (append +macos-utf8-env+ (list "/usr/bin/pbcopy"))))
     ((or (uiop:os-windows-p) (%wsl-p))
-     (list "clip.exe" nil))
+     (list "powershell.exe"
+           (list "-NoProfile" "-NonInteractive" "-Command" +windows-copy-script+)))
     ((%wayland-session-p)
      (%find-first-command
       (list (list "wl-copy" nil)
@@ -85,7 +94,8 @@ interpret UTF-8 input bytes as MacRoman.")
     ((uiop:os-macosx-p)
      (list "/usr/bin/env" (append +macos-utf8-env+ (list "/usr/bin/pbpaste"))))
     ((or (uiop:os-windows-p) (%wsl-p))
-     (list "powershell.exe" (list "-command" "Get-Clipboard")))
+     (list "powershell.exe"
+           (list "-NoProfile" "-NonInteractive" "-Command" +windows-paste-script+)))
     ((%wayland-session-p)
      (%find-first-command
       (list (list "wl-paste" (list "--no-newline"))
