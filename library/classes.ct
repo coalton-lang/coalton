@@ -158,16 +158,13 @@ Every type defined with `define-resumption` is an instance, and instances cannot
   (repr :native (cl:unsigned-byte 0 32))
 
   ;; https://github.com/Clozure/ccl/blob/ff51228259d9dbc8a9cc7bbb08858ef4aa9fe8d0/level-0/l0-hash.lisp#L1885
-  #+ccl
-  (repr :native (cl:and cl:fixnum cl:unsigned-byte))
-
-  #+dotcl
+  #+(or ccl dotcl ecl)
   (repr :native (cl:and cl:fixnum cl:unsigned-byte))
 
   #+miser
   (repr :native (cl:unsigned-byte 61))
 
-  #-(or sbcl allegro ccl dotcl miser)
+  #-(or sbcl allegro ccl dotcl ecl miser)
   #.(cl:error "hashing is not supported on ~A" (cl:lisp-implementation-type))
 
   (define-type Hash

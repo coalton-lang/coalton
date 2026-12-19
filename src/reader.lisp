@@ -237,29 +237,31 @@ It ensures the presence of source metadata for STREAM and then calls MAYBE-READ-
 
   (let ((start (1- (file-position stream))))
     (source:with-source-text-cache
-      (cond
-        (*source*
-         ;; source metadata exists, probably courtesy of compile-forms: do
-         ;; nothing
-         (maybe-read-coalton stream *source* start))
-        ((source-filename)
-         ;; no metadata, and a compile or load operation is occurring:
-         ;; bind a source-file
-         (let ((*source* (coalton-impl/source:make-source-file
-                          (source-filename)
-                          :name (buffer-name))))
-           (maybe-read-coalton-deferred stream *source* start)))
-        (t
-         ;; no metadata, no file operation, therefore we are in a repl:
-         ;; bind a source-string containing cloned input
-         (let ((*source* (coalton-impl/source:make-source-string
-                          (with-output-to-string (out)
-                            (write-char #\( out)
-                            (alexandria:copy-stream stream out))
-                          :name "repl")))
-           (with-open-stream (stream (source:source-stream *source*))
-             (read-char stream)
-             (maybe-read-coalton-deferred stream *source* 0))))))))
+      ;; A reader macro can return only the form, not compiler metadata.
+      (values
+       (cond
+         (*source*
+          ;; source metadata exists, probably courtesy of compile-forms: do
+          ;; nothing
+          (maybe-read-coalton stream *source* start))
+         ((source-filename)
+          ;; no metadata, and a compile or load operation is occurring:
+          ;; bind a source-file
+          (let ((*source* (coalton-impl/source:make-source-file
+                           (source-filename)
+                           :name (buffer-name))))
+            (maybe-read-coalton-deferred stream *source* start)))
+         (t
+          ;; no metadata, no file operation, therefore we are in a repl:
+          ;; bind a source-string containing cloned input
+          (let ((*source* (coalton-impl/source:make-source-string
+                           (with-output-to-string (out)
+                             (write-char #\( out)
+                             (alexandria:copy-stream stream out))
+                           :name "repl")))
+            (with-open-stream (stream (source:source-stream *source*))
+              (read-char stream)
+              (maybe-read-coalton-deferred stream *source* 0)))))))))
 
 (defun read-cl-bracket-form (stream char)
   "Reader macro for `[...]` builder syntax on the CL readtable.

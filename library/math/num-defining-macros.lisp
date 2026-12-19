@@ -50,7 +50,7 @@
 (cl:eval-when (:compile-toplevel :load-toplevel :execute)
   (cl:defconstant +fixnum-bits+
     #+sbcl sb-vm:n-fixnum-bits
-    #-sbcl (cl:1+ (cl:floor (cl:log cl:most-positive-fixnum 2))))
+    #-sbcl (cl:1+ (cl:integer-length cl:most-positive-fixnum)))
   (cl:defconstant +unsigned-fixnum-bits+
     (cl:1- +fixnum-bits+)))
 

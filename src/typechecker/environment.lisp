@@ -2520,9 +2520,16 @@ predicate containing inference variables through such an instance."
   env)
 
 (define-env-updater register-instance-selections (env selections)
+  ;; The update hook captures SELECTIONS for load-time replay before we
+  ;; filter out duplicates below. A single form (e.g., the ziggurat tables)
+  ;; can record thousands of selections. When writing a FASL, ECL's native
+  ;; compiler can overflow its binding stack recursing down the CDR chain
+  ;; of such a quoted list. A vector keeps the nesting depth independent
+  ;; of the number of selections.
+  (declare (type simple-vector selections))
   (let* ((instances (environment-instance-environment env))
          (recorded (instance-environment-selections instances)))
-    (dolist (selection selections)
+    (loop :for selection :across selections :do
       (let ((class (if (eq (first selection) :closed-class)
                        (second selection)
                        (ty-predicate-class (first selection)))))

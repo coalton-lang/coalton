@@ -87,7 +87,7 @@
              (push (list pred instance (or *compile-file-truename* *load-truename*
                                           (package-name *package*))) selections))))
     (multiple-value-bind (code env) (%entry-point program)
-      (setf env (tc:register-instance-selections env selections))
+      (setf env (tc:register-instance-selections env (coerce selections 'simple-vector)))
       (dolist (class tc:*changed-instance-classes*) (tc:validate-instance-selections env class))
       (values code env))))
 
@@ -309,6 +309,20 @@
                     (values code env))))))))))
 
 
+;; When loading a native FASL, ECL can evaluate LOAD-TIME-VALUE before
+;; reconstructing the quoted predicates and instances it references.
+;; For a quoted SELECTION-LOAD-ACTION, MAKE-LOAD-FORM returns the
+;; registration code as the creation form. ECL then reconstructs those
+;; objects before registering the expression's instance selections.
+#+ecl
+(defstruct selection-load-action
+  (form nil :type list :read-only t))
+
+#+ecl
+(defmethod make-load-form ((action selection-load-action) &optional environment)
+  (declare (ignore environment))
+  (selection-load-action-form action))
+
 (defun expression-entry-point (node)
   (check-compiler-metadata-available 'expression-entry-point)
   (let* ((selections nil)
@@ -317,17 +331,21 @@
              (push (list pred instance (or *compile-file-truename* *load-truename*
                                           (package-name *package*))) selections)))
          (code (tc:with-fundep-errors ((source:location node) *global-environment*)
-                 (%expression-entry-point node))))
+                 (%expression-entry-point node)))
+         (selections (coerce selections 'simple-vector)))
     (setf *global-environment* (tc:register-instance-selections *global-environment* selections))
-    `(progn
-       (load-time-value
-        (progn
-          (check-compiler-metadata-available ':load)
-          (setf *global-environment*
-                (tc:register-instance-selections *global-environment* ,(util:runtime-quote selections)))
-          nil)
-        t)
-       ,code)))
+    (let ((register `(progn
+                       (check-compiler-metadata-available ':load)
+                       (setf *global-environment*
+                             (tc:register-instance-selections *global-environment*
+                                                              ,(util:runtime-quote selections)))
+                       nil)))
+      `(progn
+         (load-time-value
+          #+ecl ',(make-selection-load-action :form register)
+          #-ecl ,register
+          t)
+         ,code))))
 
 (defun discharge-fundep-preds (env preds subs)
   "Remove PREDS that instance resolution with functional dependency improvement

@@ -14,11 +14,12 @@ quality can most probably be improved substantially.
 
 ### Hash type representation and hash functions
 
-File `library/classes.lisp` defines the native representation of type
+File `library/classes.ct` defines the native representation of type
 `Hash`, essentially as an `unsigned-byte` that can fit in a `fixnum`.
 
-Then, file `library/hash.lisp` defines `lisp-combine-hashes` in an
-environment-specific manner.
+Then, file `library/hash.ct` defines `lisp-combine-hashes` in an
+environment-specific manner. On ECL, as on CCL, it masks the combined
+hash to a nonnegative fixnum.
 
 Finally, closely related to hashing is file
 `library/math/num-defining-macros.lisp` that defines `+fixnum-bits+`,
@@ -38,8 +39,8 @@ code of the Boost container_hash C++ library.
 ### Unsetting float traps
 
 File `library/set-float-traps.lisp` attempts to unset all
-floating-point traps in the current Lisp environment (defined for sbcl
-& ccl but *not* for allegro).
+floating-point traps in the current Lisp environment. ECL uses
+`ext:trap-fpe` for this.
 
 An [*initial* attempt at unsetting floating traps for sbcl, ccl, abcl,
 ecl, and clasp is available
@@ -96,21 +97,24 @@ and should probably be excluded in that environment.
 
 ## Extras
 
-Some Lisp environments are more strict than others on how they
-interpret the standard. For example, ecl insists that [a reader macro
-returns zero or one
-values](https://www.lispworks.com/documentation/HyperSpec/Body/02_b.htm),
-and therefore requires that function
-`coalton-impl/reader:read-coalton-toplevel-open-paren` in file
-`src/reader.lisp` is wrapped in a `values`, since the functions it
-calls can return two values. None of sbcl, ccl, allegro, abcl had an
-issue with this.
+Some Lisp environments enforce rules that others are lenient about.
+For example, ECL requires that [a reader macro return zero or one
+values](https://www.lispworks.com/documentation/HyperSpec/Body/02_b.htm).
+`coalton-impl/reader:read-coalton-toplevel-open-paren` therefore returns
+only the form, discarding the additional parse results that Eclector
+returns from its top-level reader context.
 
-- Coalton developers: We are unsure why the reader macro was returning
-  two values - was the second value needed somewhere when compiling
-  Coalton source code? If so, a work-around needs to be designed for
-  ecl.
+ECL's native compiler can evaluate `load-time-value` before
+reconstructing quoted structures used by the form. Coalton uses
+`make-load-form` on ECL to register expression instance selections
+after their metadata has been reconstructed. FASLs store instance
+selections in vectors so the native compiler does not recurse through
+one cons cell per selection.
 
+On ECL 26.5.5, older versions of the test dependency
+`introspect-environment` call `si::expand-deftype` with the old arity.
+This can prevent the full test suite from loading, but does not affect
+building the compiler or standard library.
 
 Abcl has an issue with how Fiasco defines test packages and [requires
 a
