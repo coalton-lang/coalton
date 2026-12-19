@@ -72,9 +72,6 @@
 
 ;; File linking and conversion between character and line offsets.
 
-(defun file-hygienic-ref (file)
-  (cl-ppcre:regex-replace-all "[^a-zA-Z\d\s:]" file "-"))
-
 (defun find-line-offsets (stream)
   "Compute the offsets of lines in a stream."
   (file-position stream 0)

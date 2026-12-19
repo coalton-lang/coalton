@@ -37,8 +37,9 @@
   :defsystem-depends-on ("coalton-asdf")
   :depends-on ("coalton-compiler"
                "coalton/hashtable-shim"
-               "trivial-garbage"
-               "alexandria")
+               "alexandria"
+               "float-features"
+               "trivial-garbage")
   :pathname "library/"
   :serial t
   :components ((:file "set-float-traps")
@@ -162,7 +163,6 @@
                       (funcall compile)))
   :defsystem-depends-on ("coalton-asdf")
   :depends-on ("coalton"
-               "coalton/library"
                "computable-reals")
   :pathname "xmath/"
   :serial t
@@ -195,8 +195,7 @@
   ;; are loaded.
   :depends-on ((:feature :sbcl "coalton/threads/sbcl")
                (:feature (:not :sbcl) "coalton/threads/unsupported")
-               "coalton"
-               "coalton/library")
+               "coalton")
   :pathname "threads/"
   :serial t
   :components ((:module "runtime"
@@ -274,6 +273,7 @@
   :license "MIT"
   :version (:read-file-form "VERSION.txt")
   :depends-on ("coalton"
+               "alexandria"
                "fiasco")
   :pathname "src/testing/"
   :serial t
@@ -313,9 +313,9 @@
   :depends-on ("coalton"
                "coalton/xmath"
                (:feature :sbcl "coalton/threads")
+               "alexandria"
                "html-entities"
                "spinneret"
-               "yason"
                "uiop")
   :around-compile (lambda (compile)
                     (let (#+sbcl (sb-ext:*derive-function-types* t))
@@ -337,13 +337,16 @@
   :license "MIT"
   :defsystem-depends-on ("coalton-asdf")
   :depends-on ("coalton"
-               "coalton/library/big-float"
-               "coalton/library/algorithms"
                "coalton/doc"
                "coalton/xmath"
                "coalton/testing"
                (:feature :sbcl "coalton/threads")
+               "alexandria"
+               "cl-ppcre"
+               "concrete-syntax-tree"
+               "eclector-concrete-syntax-tree"
                "fiasco"
+               "named-readtables"
                "quil-coalton/tests"
                "thih-coalton/tests")
   :perform (asdf:test-op (o s)

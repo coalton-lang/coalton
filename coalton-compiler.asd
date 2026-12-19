@@ -12,9 +12,9 @@
                       (funcall compile)))
   :depends-on ("alexandria"
                "concrete-syntax-tree"
-               "eclector"
+               ;; Some 0.9.0 snapshots lack ECLECTOR.READER:STATE-VALUE.
+               (:version "eclector" "0.10.0")
                "eclector-concrete-syntax-tree"
-               "float-features"
                "named-readtables"
                "trivial-gray-streams")
   :pathname "src/"

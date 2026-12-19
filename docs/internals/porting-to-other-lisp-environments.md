@@ -111,7 +111,8 @@ after their metadata has been reconstructed. FASLs store instance
 selections in vectors so the native compiler does not recurse through
 one cons cell per selection.
 
-On ECL 26.5.5, older versions of the test dependency
+The test suite loads `coalton/doc`, which pulls in `introspect-environment`
+through Spinneret and Serapeum. On ECL 26.5.5, older versions of
 `introspect-environment` call `si::expand-deftype` with the old arity.
 This can prevent the full test suite from loading, but does not affect
 building the compiler or standard library.
@@ -121,19 +122,3 @@ a
 patch](https://github.com/coalton-lang/coalton/commit/e980d703c05178d4e0e375bdfd4cf1b7cda62efc). This
 patch had been submitted to the Fiasco maintainer but they haven't
 merged it yet (unsure if the project is still maintained).
-
-### Currently ongoing issues
-
-While self-testing FSet, it turned out that it fails on abcl & clasp.
-
-For abcl, the issue is one for which a solution is already in abcl's
-repository but has not yet been included in the latest official
-release (1.9.2 as of this writing), so [a patch for it has been
-provided](https://github.com/coalton-lang/coalton/commit/d683d8037588d3fffb46e1bc1cb9c3fec7f6bb19).
-
-For clasp, [the issue seems to be a clasp
-bug](https://github.com/clasp-developers/clasp/issues/1731).
-
-Whether any of these is important for Coalton to work correctly on
-abcl/clasp has not been researched further - should be kept in mind
-though if trying to complete the porting to one of these environments.

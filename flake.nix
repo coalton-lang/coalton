@@ -24,7 +24,6 @@
             eclector-concrete-syntax-tree
             fiasco
             float-features
-            fset
             named-readtables
             trivial-garbage
             trivial-gray-streams
