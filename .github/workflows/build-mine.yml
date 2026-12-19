@@ -31,7 +31,8 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Setup Miser
+      - name: Setup Miser (Unix)
+        if: runner.os != 'Windows'
         shell: bash
         run: |
           set -euo pipefail
@@ -39,12 +40,29 @@ jobs:
           URL="https://github.com/coalton-lang/miser/releases/download/${MISER_TAG}/miser-${{ matrix.miser-platform }}-${MISER_TAG}.zip"
           mkdir -p "$RUNNER_TEMP/miser-install"
           curl -fsSL -o "$RUNNER_TEMP/miser.zip" "$URL"
-          if command -v unzip >/dev/null 2>&1; then
-            unzip -q "$RUNNER_TEMP/miser.zip" -d "$RUNNER_TEMP/miser-install"
-          else
-            tar -xf "$RUNNER_TEMP/miser.zip" -C "$RUNNER_TEMP/miser-install"
-          fi
+          unzip -q "$RUNNER_TEMP/miser.zip" -d "$RUNNER_TEMP/miser-install"
+          chmod +x "$RUNNER_TEMP/miser-install/miser/miser"
+          "$RUNNER_TEMP/miser-install/miser/miser" --version
           echo "$RUNNER_TEMP/miser-install/miser" >> "$GITHUB_PATH"
+
+      - name: Setup Miser (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $miserTag = (Get-Content -Raw "mine\ci\miser-version.txt").Trim()
+          $url = "https://github.com/coalton-lang/miser/releases/download/$miserTag/miser-${{ matrix.miser-platform }}-$miserTag.zip"
+          $zipPath = Join-Path $env:RUNNER_TEMP "miser.zip"
+          $installDir = Join-Path $env:RUNNER_TEMP "miser-install"
+          New-Item -ItemType Directory -Force -Path $installDir | Out-Null
+          curl.exe -fsSL -o $zipPath $url
+          if ($LASTEXITCODE -ne 0) { throw "Failed to download $url" }
+          tar.exe -xf $zipPath -C $installDir
+          if ($LASTEXITCODE -ne 0) { throw "Failed to extract $zipPath" }
+          $miserDir = Join-Path $installDir "miser"
+          & (Join-Path $miserDir "miser.exe") --version
+          if ($LASTEXITCODE -ne 0) { throw "miser.exe --version failed" }
+          $miserDir | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
 
       # --- Build ---
 
