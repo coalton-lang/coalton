@@ -439,8 +439,8 @@ Returns :quit if the server should shut down, T otherwise."
 
       (:heap-info
        (let ((id (second msg)))
-         (multiple-value-bind (used total) (miser-ext:dynamic-usage)
-           (write-message stream `(:return ,id (:ok ,(cons used total)))))))
+         (let ((used (miser-ext:dynamic-usage)))
+           (write-message stream `(:return ,id (:ok ,used))))))
 
       (:quit
        (let ((id (second msg)))

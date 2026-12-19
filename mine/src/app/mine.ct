@@ -4535,28 +4535,24 @@ FALLBACK-PACKAGE-NAME applies while PACKAGE-NAME does not exist in the runtime."
       (cl:let ((req-id (next-request-id! st)))
         (session:send-background st req-id (msg:ReqHeapInfo req-id) requests:PendingHeap)))))
 
-(cl:defun %format-heap-usage (used total)
-  (cl:let ((pct (cl:if (cl:plusp total) (cl:round (cl:* 100 (cl:/ used total))) 0)))
-    (cl:cond
-      ((cl:>= total 1073741824)
-       (cl:format cl:nil "~,1F/~,1F GB (~D%)"
-                  (cl:/ used 1073741824.0d0)
-                  (cl:/ total 1073741824.0d0)
-                  pct))
-      (cl:t
-       (cl:format cl:nil "~,1F/~,1F MB (~D%)"
-                  (cl:/ used 1048576.0d0)
-                  (cl:/ total 1048576.0d0)
-                  pct)))))
+(cl:defun %format-heap-usage (used)
+  (cl:cond
+    ((cl:>= used 1073741824)
+     (cl:format cl:nil "~,1F GB" (cl:/ used 1073741824.0d0)))
+    ((cl:>= used 1048576)
+     (cl:format cl:nil "~,1F MB" (cl:/ used 1048576.0d0)))
+    ((cl:>= used 1024)
+     (cl:format cl:nil "~,1F KB" (cl:/ used 1024.0d0)))
+    (cl:t
+     (cl:format cl:nil "~D B" used))))
 
 (cl:defun %apply-heap-response (st payload)
   (cl:when (cl:eq (cl:first payload) ':ok)
-    (cl:let ((pair (cl:second payload)))
-      (cl:when (cl:and (cl:consp pair) (cl:integerp (cl:car pair))
-                       (cl:integerp (cl:cdr pair)) (cl:plusp (cl:cdr pair)))
+    (cl:let ((used (cl:second payload)))
+      (cl:when (cl:and (cl:integerp used) (cl:not (cl:minusp used)))
         (requests:request-set-heap-text!
          (mine/app/state:get-requests st)
-         (%format-heap-usage (cl:car pair) (cl:cdr pair)))))))
+         (%format-heap-usage used))))))
 
 (cl:defun %request-remote-definition (st sym-name pkg-name cur-path cur-pos)
   (cl:let ((req-id (next-request-id! st))
