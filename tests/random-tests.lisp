@@ -616,3 +616,12 @@
     (is (== [(rand:draw! g (rand:uniform -1d0 1d0)) :for _ :below 4]
             (map (fn (n) (* (fromInt n) (math:^^ 2d0 -52)))
                  [3249199533996451 1672842781564977 -1903405356350008 4475086583617294])))))
+
+(cl:in-package #:coalton-tests)
+
+(deftest random-64-bit-ifix-instances ()
+  ;; Typecheck the generated instances without installing them on hosts
+  ;; where IFix is narrower than 64 bits.
+  (let ((*package* (find-package '#:coalton/random))
+        (entry:*global-environment* entry:*global-environment*))
+    (finishes (macroexpand '(coalton/random::define-random-integer coalton:IFix 64 t)))))
