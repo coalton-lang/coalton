@@ -93,6 +93,13 @@ success."
     (t
      (%debug-eval form-string package-name nil msg-id coalton-p))))
 
+(defun %preferred-package-name (pkg)
+  "Return the shortest global name or nickname of PKG (e.g. \"CL-USER\")."
+  (let ((best (package-name pkg)))
+    (dolist (nick (package-nicknames pkg) best)
+      (when (< (length nick) (length best))
+        (setf best nick)))))
+
 (defun %evaluate-submission (form-string package-name auto-coalton-p)
   "Read and evaluate every submitted form in order, allowing package changes.
 Disable reader evaluation only while reading the submitted text."
@@ -133,7 +140,7 @@ Disable reader evaluation only while reading the submitted text."
               (setf *** ** ** * * (first result-values)))
             (setf /// // // / / result-values))
           (setf position next))))
-    (values result-values (package-name *package*))))
+    (values result-values (%preferred-package-name *package*))))
 
 (defun %debug-eval (form-string package-name &optional wire-stream msg-id coalton-p)
   (declare (ignore msg-id))
