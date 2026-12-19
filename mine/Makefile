@@ -87,6 +87,6 @@ mine-app/dist/fonts/IosevkaFixedSlab-Extended.woff2:
 	rm -f /tmp/iosevka-fixed.zip
 
 clean:
-	find . -type f \( -name '*.tape' -o -name '*.fasl' \) -print -delete
+	find . -type f -name '*.tape' -print -delete
 	rm -f mine mine.exe mine.dmg mine.AppImage
 	cd mine-app/src-tauri && cargo clean

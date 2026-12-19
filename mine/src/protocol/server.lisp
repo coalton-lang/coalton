@@ -1393,8 +1393,8 @@ Binds IO streams so interactive reads (y-or-n-p, read, etc.) work via the TUI."
                             (let ((*readtable* (named-readtables:ensure-readtable 'coalton:coalton)))
                               (load path :external-format (coalton-impl/source:source-external-format))))
                            (t
-                            (let ((fasl (mine/runtime/eval:compile-file-for-beam path)))
-                              (and fasl (or (not load-p) (load fasl)))))))))
+                            (let ((tape (mine/runtime/eval:compile-file-for-beam path)))
+                              (and tape (or (not load-p) (load tape)))))))))
               (%finish-compilation stream id diag-state
                                    (and ok (format nil "Compiled ~A (~D diagnostic~:P)"
                                                    filename (%diagnostic-count diag-state)))

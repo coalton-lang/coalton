@@ -16,7 +16,7 @@
 (defun %collect-compile-file-diagnostics (pathname)
   (let ((diagnostics nil)
         (group 0)
-        (fasl nil))
+        (tape nil))
     (labels ((record (condition &key muffle)
                (let ((items (diag:condition-diagnostics condition
                                                         :request 1
@@ -34,11 +34,11 @@
                               (error
                                 (lambda (condition)
                                   (record condition))))
-                 (setf fasl (compile-file pathname)))
+                 (setf tape (compile-file pathname)))
              (error ()
                nil))
-        (when fasl
-          (ignore-errors (delete-file fasl)))))
+        (when tape
+          (ignore-errors (delete-file tape)))))
     diagnostics))
 
 (defun %diagnostic-snippet (diagnostic text)

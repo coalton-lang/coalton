@@ -194,7 +194,7 @@ errors, and deliberately does not enter the interactive debugger."
         (values nil (format nil "~A" c))))))
 
 (defun compile-file-for-beam (path)
-  "Return a loadable FASL or NIL, leaving any previous FASL intact on failure."
+  "Return a loadable tape or NIL, leaving any previous tape intact on failure."
   ;; Let UIOP publish only successful output, independently of user ASDF settings.
   ;; Catch compile/read errors inside COMPILE-FILE while stream and compiler
   ;; source locations are still live.
@@ -277,11 +277,11 @@ return expression values (load returns T)."
                                *terminal-io*))
              (*package* pkg)
              (*readtable* (if coalton-p (%coalton-readtable) *readtable*)))
-        (let ((fasl (compile-file-for-beam tmp-path)))
-          (when fasl
+        (let ((tape (compile-file-for-beam tmp-path)))
+          (when tape
             (unwind-protect
-                 (setf result-values (multiple-value-list (load fasl)))
-              (uiop:delete-file-if-exists fasl))))))
+                 (setf result-values (multiple-value-list (load tape)))
+              (uiop:delete-file-if-exists tape))))))
     (let ((all-output (concatenate 'string
                                    (mine/protocol/server::%drain-runtime-output stdout-capture)
                                    (mine/protocol/server::%drain-runtime-output stderr-capture))))
