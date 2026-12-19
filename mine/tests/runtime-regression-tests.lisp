@@ -396,6 +396,15 @@
                        "CL-USER" ':test-wire nil)))))
              (%runtime-check (member (list ':notify (list ':package 51 name)) messages :test #'equal)
                              "Successful qualified IN-PACKAGE was not reported"))
+           ;; Packages with shorter nicknames should report the shortest nickname.
+           (let ((messages
+                   (%call-with-runtime-messages
+                    (lambda ()
+                      (mine/protocol/server::handle-eval
+                       510 "(cl:in-package :common-lisp-user) 1"
+                       name ':test-wire nil)))))
+             (%runtime-check (member '(:notify (:package 510 "CL-USER")) messages :test #'equal)
+                             "Expected shortest package nickname CL-USER, got ~S" messages))
            (let ((messages
                    (%call-with-runtime-messages
                     (lambda ()

@@ -202,7 +202,7 @@
 
 (defun check-initialization-preserves-default-package-unless-explicitly-changed ()
   (dolist (example '(("(cl:values 42)" "COALTON-USER")
-                     ("(cl:in-package :cl-user) (cl:values 42)" "COMMON-LISP-USER")))
+                     ("(cl:in-package :cl-user) (cl:values 42)" "CL-USER")))
     (%call-with-app-connection
      (lambda (state connection output)
        (app::%start-initialization! state connection (first example))
