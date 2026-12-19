@@ -155,7 +155,7 @@
   (declare %site-menu (Void -> MenuDef))
   (define (%site-menu)
     (MenuDef "Site" (make-list
-      (MenuItem "Empty FASL Cache"   "" ActionClearCache)
+      (MenuItem "Empty Tape Cache"   "" ActionClearCache)
       (MenuItem "Setup Wizard"       "" ActionSetupWizard)
       (MenuItem "Keyboard Debugger"  "" ActionKeyboardDebugger))))
 

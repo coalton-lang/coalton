@@ -104,11 +104,11 @@ automatically based on each item's height."
      Blank
      (Title "Glossary")
      (Glossary "Beam, Beaming" "To send code to the REPL for further interaction in the REPL or debugger.")
-     (Glossary "FASL" "An intermediate compilation artifact that is cached to make builds faster.")
      (Glossary "Form" "A piece of executable source code.")
      (Glossary "Project" "A group of source files unified by a system definition (a .asd file).")
      (Glossary "Structural Editing" "A way of editing Lisp code where parentheses are always handled in pairs, so as to never unbalance them.")
      (Glossary "Quick Result" "Immediately evaluate an expression and see its result.")
+     (Glossary "Tape" "An intermediate compilation artifact that is cached to make builds faster.")
      Blank
      (Title "Keybindings")
      Blank

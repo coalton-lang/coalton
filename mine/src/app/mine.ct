@@ -3722,7 +3722,7 @@ Enter or Space inserts the matching Unicode character at the cursor."
 
   (declare clean-cache! (Void -> Void))
   (define (clean-cache!)
-    "Delete the FASL cache and clean Quicklisp downloads."
+    "Delete the tape cache and clean Quicklisp downloads."
     (lisp (-> Void) ()
       #+quicklisp
       (cl:progn
@@ -3868,13 +3868,13 @@ Enter or Space inserts the matching Unicode character at the cursor."
           (user-error! st "Failed to restart runtime"))))
       ((menubar:ActionClearCache)
        (render-app st term)
-       (when (dialogs:confirm-dialog term "Empty the FASL cache?" "Empty" "Cancel"
-                                     (make-list "FASLs are pre-compiled files, and are cached"
+       (when (dialogs:confirm-dialog term "Empty the tape cache?" "Empty" "Cancel"
+                                     (make-list "Tapes are pre-compiled files, and are cached"
                                                 "to make compilation faster. They can sometimes"
                                                 "go stale undetected and cause confusing errors.")
                                      (fn (t) (render-app st t)))
          (clean-cache!)
-         (status:statusbar-set-message! (.ms-status st) "FASL cache emptied")))
+         (status:statusbar-set-message! (.ms-status st) "Tape cache emptied")))
       ((menubar:ActionSetupWizard)
        (try-quit! st term :setup True))
       ((menubar:ActionKeyboardDebugger)
