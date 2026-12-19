@@ -18,79 +18,6 @@ const UTF8_LOCALE: [(&str, &str); 2] = [("LANG", "C.UTF-8"), ("LC_CTYPE", "C.UTF
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
-// The Linux AppImage's AppRun prepends $APPDIR directories to library/search
-// paths and sets GTK/GIO variables for mine-app's webview. Strip them when
-// launching mine-core so curl, the REPL runtime, and user programs don't load
-// the AppImage's bundled shared libraries.
-#[cfg(target_os = "linux")]
-const APPDIR_PATH_LIST_VARS: [&str; 8] = [
-    "LD_LIBRARY_PATH",
-    "PATH",
-    "XDG_DATA_DIRS",
-    "PYTHONPATH",
-    "PERLLIB",
-    "QT_PLUGIN_PATH",
-    "GST_PLUGIN_SYSTEM_PATH",
-    "GST_PLUGIN_SYSTEM_PATH_1_0",
-];
-
-#[cfg(target_os = "linux")]
-const APPDIR_UNSET_VARS: [&str; 12] = [
-    "PYTHONDONTWRITEBYTECODE",
-    "GTK_DATA_PREFIX",
-    "GTK_THEME",
-    "GDK_BACKEND",
-    "GSETTINGS_SCHEMA_DIR",
-    "GTK_EXE_PREFIX",
-    "GTK_PATH",
-    "GTK_IM_MODULE_FILE",
-    "GDK_PIXBUF_MODULE_FILE",
-    "GIO_EXTRA_MODULES",
-    "APPDIR",
-    "APPIMAGE",
-];
-
-#[cfg(target_os = "linux")]
-fn path_in_appdir(entry: &str, appdir: &str) -> bool {
-    entry == appdir
-        || entry
-            .strip_prefix(appdir)
-            .is_some_and(|rest| rest.starts_with('/'))
-}
-
-#[cfg(target_os = "linux")]
-fn appdir_env_changes() -> Vec<(&'static str, Option<String>)> {
-    let mut changes = Vec::new();
-    let Ok(appdir) = std::env::var("APPDIR") else {
-        return changes;
-    };
-    if appdir.is_empty() {
-        return changes;
-    }
-    for var in APPDIR_PATH_LIST_VARS {
-        if let Ok(value) = std::env::var(var) {
-            let kept: Vec<&str> = value
-                .split(':')
-                .filter(|entry| !entry.is_empty() && !path_in_appdir(entry, &appdir))
-                .collect();
-            if kept.is_empty() {
-                changes.push((var, None));
-            } else {
-                changes.push((var, Some(kept.join(":"))));
-            }
-        }
-    }
-    if let Ok(pyhome) = std::env::var("PYTHONHOME") {
-        if path_in_appdir(&pyhome, &appdir) {
-            changes.push(("PYTHONHOME", None));
-        }
-    }
-    for var in APPDIR_UNSET_VARS {
-        changes.push((var, None));
-    }
-    changes
-}
-
 fn mine_bin() -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     Ok(exe.with_file_name(format!("mine-core{}", std::env::consts::EXE_SUFFIX)))
@@ -177,13 +104,6 @@ fn spawn_pty(app: AppHandle, state: State<PtyState>, rows: u16, cols: u16) -> Re
         let writer = master.take_writer().map_err(|e| e.to_string())?;
 
         let mut cmd = CommandBuilder::new(&mine_bin);
-        #[cfg(target_os = "linux")]
-        for (k, v) in appdir_env_changes() {
-            match v {
-                Some(val) => cmd.env(k, val),
-                None => cmd.env_remove(k),
-            }
-        }
         cmd.env("TERM", "xterm-256color");
         for (key, value) in UTF8_LOCALE {
             cmd.env(key, value);
@@ -296,17 +216,6 @@ fn get_font_config() -> Result<FontConfig, String> {
     }
 
     let mut cmd = Command::new(mine_bin()?);
-    #[cfg(target_os = "linux")]
-    for (k, v) in appdir_env_changes() {
-        match v {
-            Some(val) => {
-                cmd.env(k, val);
-            }
-            None => {
-                cmd.env_remove(k);
-            }
-        }
-    }
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
     #[cfg(unix)]

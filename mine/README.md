@@ -37,10 +37,10 @@ There are also anti-features:
 
 **Mac**: Download the `mine-app` dmg file, open it, and install `mine` into your Applications folder.
 
-**Linux**: Download the `mine-app` AppImage. If it doesn't work due to system dependencies, then instead download `mine-core`, unzip it, and put `mine` somewhere your PATH can see.
+**Linux**: Download `mine-core`, unzip it, and put `mine` somewhere your PATH can see.
 
 > [!NOTE]
-> For Windows and Mac, the `mine-app` comes with everything you need; there are zero dependencies. We recommend this in order to have the smoothest experience possible. If you wish to use your own terminal, or you want to run `mine` over remote SSH connections, you can instead optionally download the `mine-core` variant, which is a single, statically linked executable sans libc. (Linux also has `mine-app` but it actually does have some implicit system dependencies.)
+> For Windows and Mac, the `mine-app` comes with everything you need; there are zero dependencies. We recommend this in order to have the smoothest experience possible. If you wish to use your own terminal, or you want to run `mine` over remote SSH connections, you can instead optionally download the `mine-core` variant, which is a single, standalone executable sans libc.
 
 Once installed, open `mine` and proceed to **F6:Site > Setup Wizard** to get setup!
 

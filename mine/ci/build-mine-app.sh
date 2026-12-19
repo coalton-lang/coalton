@@ -164,8 +164,3 @@ if [[ "${MINE_CREATE_DMG:-0}" == "1" ]]; then
     -ov -format UDZO \
     "$APP_ROOT/src-tauri/target/release/bundle/macos/mine.dmg"
 fi
-
-if [[ "$MINE_APP_BUNDLES" == *"appimage"* ]]; then
-  cp "$APP_ROOT"/src-tauri/target/release/bundle/appimage/*.AppImage \
-     "$PROJECT_ROOT/mine.AppImage"
-fi
