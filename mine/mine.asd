@@ -166,6 +166,7 @@
                  (:file "navigation")
                  (:file "quick-result-popup")
                  (:file "debugger-view")
+                 (:static-file "CREDITS.txt" :pathname "../../CREDITS.txt")
                  (:ct-file "dialogs")
                  (:ct-file "build")
                  (:ct-file "symbols")
