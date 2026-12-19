@@ -1148,20 +1148,26 @@ user package changes are visible."
   "Maps resolved source pathnames of compiled snapshots to byte-offset/target metadata.")
 
 (defun %record-compiled-source! (path &key target-file (offset-base 0) (synthetic-prefix 0))
-  "Record byte-to-char offset mapping (and optional target document mapping) for PATH."
-  (let* ((resolved (or (ignore-errors (truename path))
-                       (ignore-errors (merge-pathnames path))))
-         (key (and resolved (mine/protocol/diagnostics::%resolve-source-file resolved))))
-    (when key
-      (let ((st (mine/protocol/diagnostics::%cached-file-source-text key)))
+  "Record byte-to-char offset mapping (and optional target document mapping) for PATH.
+Stores the record under both the resolved truename and the merged pathname so
+lookups still match across symlinked temp directories (e.g. /var -> /private/var)."
+  (let* ((merged (ignore-errors (merge-pathnames path)))
+         (true (ignore-errors (truename path)))
+         (primary (or true merged))
+         (primary-key (and primary (mine/protocol/diagnostics::%resolve-source-file primary)))
+         (merged-key (and merged (mine/protocol/diagnostics::%resolve-source-file merged))))
+    (when primary-key
+      (let ((st (mine/protocol/diagnostics::%cached-file-source-text primary-key)))
         (when (or st target-file)
-          (setf (gethash key *compiled-source-records*)
-                (list ':byte-offsets (and st (coalton-impl/source::source-text-byte-offsets st))
-                      ':target-file (and (stringp target-file)
-                                         (plusp (length target-file))
-                                         target-file)
-                      ':offset-base (or offset-base 0)
-                      ':synthetic-prefix (or synthetic-prefix 0))))))))
+          (let ((record (list ':byte-offsets (and st (coalton-impl/source::source-text-byte-offsets st))
+                              ':target-file (and (stringp target-file)
+                                                 (plusp (length target-file))
+                                                 target-file)
+                              ':offset-base (or offset-base 0)
+                              ':synthetic-prefix (or synthetic-prefix 0))))
+            (setf (gethash primary-key *compiled-source-records*) record)
+            (when (and merged-key (not (string= merged-key primary-key)))
+              (setf (gethash merged-key *compiled-source-records*) record))))))))
 
 (defun %source-diagnostic-hook (request-id state &key file-override (offset-base 0) (synthetic-prefix 0))
   "Return a Coalton source diagnostic hook that feeds directly into STATE."
