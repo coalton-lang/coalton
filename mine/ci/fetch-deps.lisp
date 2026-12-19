@@ -131,7 +131,11 @@
       (terpri out))))
 
 (defun %run-git (directory args &key (errorp t) quiet)
-  (let* ((cmd (list* "git" "-C" (miser-sys:native-namestring directory :as-file t) args))
+  (let* ((cmd (list* "git"
+                     "-c" "core.autocrlf=false"
+                     "-c" "core.eol=lf"
+                     "-C" (miser-sys:native-namestring directory :as-file t)
+                     args))
          (proc (miser-sys:run-program cmd :wait t :search t
                                           :output (unless quiet t)
                                           :error (unless quiet t)))
@@ -145,7 +149,7 @@
          (patch-path (probe-file (merge-pathnames (concatenate 'string name ".patch") patches-dir)))
          (patch-text (and patch-path (%read-file-string patch-path)))
          (state-path (merge-pathnames ".miser-dep-state" dir))
-         (wanted (list commit patch-text)))
+         (wanted (list ':v2 commit patch-text)))
     (when (equal (%read-state state-path) wanted)
       (format t "~&;; [up to date] ~A (~A)~%" name (subseq commit 0 10))
       (return-from %fetch-one))
