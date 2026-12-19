@@ -910,6 +910,11 @@
             (plusp (length (mine/runtime/introspect:function-arglist
                             "|nick:Case|:|Mixed:Name|" context-name)))
             "Arglist lookup ignored the source package's local nickname")
+           ;; Macro arglists must omit &WHOLE, &ENVIRONMENT, and &AUX meta-parameters.
+           (let ((push-arglist (mine/runtime/introspect:function-arglist "push" "CL-USER")))
+             (%runtime-check (and (plusp (length push-arglist))
+                                  (not (search "&ENVIRONMENT" push-arglist :test #'char-equal)))
+                             "Macro arglist for PUSH leaked &ENVIRONMENT: ~S" push-arglist))
            (%runtime-check
             (member "|case:Name|" (%runtime-completion-names "|case:" context-name) :test #'string=)
             "Completion did not preserve a partial vertical-bar symbol escape")
