@@ -51,15 +51,9 @@ mine-app: mine mine-app-fonts mine-app-deps
 		-srcfolder /tmp/mine-dmg \
 		-ov -format UDZO mine.dmg
 	rm -rf /tmp/mine-dmg
-else ifeq ($(PLATFORM),linux)
-mine-app: mine mine-app-fonts mine-app-deps
-	mkdir -p mine-app/src-tauri/binaries
-	cp $(MINE_BIN) mine-app/src-tauri/binaries/mine-core-$(TAURI_TARGET_TRIPLE)
-	cd mine-app && npx tauri build --bundles appimage
-	cp mine-app/src-tauri/target/release/bundle/appimage/*.AppImage mine.AppImage
 else
 mine-app:
-	@echo "Unsupported platform: $(PLATFORM) -- mine-app only supports macOS, Linux, and Windows"; exit 1
+	@echo "Unsupported platform: $(PLATFORM) -- mine-app only supports macOS and Windows"; exit 1
 endif
 
 mine-app-nobundle: mine mine-app-fonts mine-app-deps
@@ -88,5 +82,5 @@ mine-app/dist/fonts/IosevkaFixedSlab-Extended.woff2:
 
 clean:
 	find . -type f -name '*.tape' -print -delete
-	rm -f mine mine.exe mine.dmg mine.AppImage
+	rm -f mine mine.exe mine.dmg
 	cd mine-app/src-tauri && cargo clean
