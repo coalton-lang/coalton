@@ -1,0 +1,61 @@
+(cl:defpackage #:mandelbrot
+  (:use #:coalton #:coalton-prelude)
+  (:local-nicknames (#:char #:coalton/char)
+                    (#:list #:coalton/list))
+  (:export #:main))
+
+(cl:in-package #:mandelbrot)
+
+(coalton-toplevel
+
+  (declare escape-time (F64 * F64 -> Optional UFix))
+  (define (escape-time a b)
+    "Return the first step outside the circle of radius 2, or `None` after 64 steps."
+    (rec step ((x 0)
+               (y 0)
+               (n 0))
+      (let xx = (* x x))
+      (let yy = (* y y))
+      (cond
+        ((> (+ xx yy) 4) (Some n))
+        ((== n 64) None)
+        (True
+         (step (+ (- xx yy) a)
+               (+ (* 2 (* x y)) b)
+               (+ n 1))))))
+
+  (declare dot (F64 * F64 * UFix -> UFix))
+  (define (dot x y weight)
+    (match (escape-time x y)
+      ((None) weight)
+      ((Some _) 0)))
+
+  ;; Braille dots 1-3 run down the left column, 4-6 down the right,
+  ;; and 7-8 across the bottom row.
+  (declare glyph (F64 * F64 * F64 -> Char))
+  (define (glyph x y d)
+    (let column = (fn (a p q r s)
+                    (+ (+ (dot a (- y (* 1.5d0 d)) p)
+                          (dot a (- y (* 0.5d0 d)) q))
+                       (+ (dot a (+ y (* 0.5d0 d)) r)
+                          (dot a (+ y (* 1.5d0 d)) s)))))
+    (let left = (column x 1 2 4 64))
+    (let right = (column (+ x d) 8 16 32 128))
+    (let code = (+ #x2800 (+ left right)))
+    (expect "Unicode Braille characters are not supported" (char:code-char code)))
+
+  (declare scanline (F64 * F64 * F64 -> String))
+  (define (scanline center y scale)
+    (let pixel = (fn (i)
+                   (let x = (+ center (* (* 2 i) scale)))
+                   (glyph x (* y scale) scale)))
+    (into (map pixel (list:range -18 18))))
+
+  (declare main (Void -> Void))
+  (define (main)
+    (let scale = 0.047d0)
+    (print "             Mandelbrot set                           50x zoom at -1.768")
+    (for ((y -16 (+ y 4))) :while (<= y 16)
+      (let wide = (scanline -0.65d0 y scale))
+      (let zoom = (scanline -1.768d0 y (/ scale 50)))
+      (print (<> wide (<> "      " zoom))))))
