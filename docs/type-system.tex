@@ -1138,12 +1138,12 @@ outward.
 This is the ordinary lookup rule; constructors, methods and recursive
 references use the scheme under their name. The superscript records the
 predicate list and occurrence type used by translation. Integer literals
-$n$ have the same rule with $(P,u)=([\mathsf{Num}\,a],a)$, $a$ fresh:
+$n$ have the same rule with $(P,u)=([\mathsf{Ring}\,a],a)$, $a$ fresh:
 conversion is through a dictionary, not an initial guess of $\Int$.
 Characters, strings, ratios and the two floating-point literal formats
 have fixed types $\mathsf{Char},\Str,\mathsf{Fraction},\mathsf{F32},
 \mathsf{F64}$ respectively, with no wanteds. Integer \emph{patterns}
-also demand $\mathsf{Num}$; a literal test is not constructor-tag evidence.
+also demand $\mathsf{Eq}\,a$ for the comparison; a literal test is not constructor-tag evidence.
 
 \paragraph{Abstraction.}
 For $(\mathsf{fn}\ \bar x.\,e)$ with ordinary variable parameters, take
@@ -1414,7 +1414,7 @@ nor predicates left for a caller to supply outside the scheme.
 
 \begin{example}
 An inferred numeric function $(\mathsf{fn}\ (x)\ (+\ x\ x))$ can keep
-$\forall a.\mathsf{Num}\,a\Rightarrow a\arr a$; an implicit top-level
+$\forall a.\mathsf{HasAdd}\,a\Rightarrow a\arr a$; an implicit top-level
 nonfunction initialized with $1$ defaults to $\Int$ in the usual library.
 For a \emph{local} binding initialized with \code{(cell:new None)}, the provisional type
 is $\mathsf{Cell}\,(\mathsf{Optional}\,a)$. $\mathsf{Cell}$ is opaque, so

@@ -73,7 +73,7 @@
   (multiple-value-bind (fn warnings failure)
       (compile nil '(lambda (take-branch)
                       (if take-branch
-                          (coalton:coalton (coalton:noinline (coalton/math/fraction:mkFraction 1 0)))
+                          (coalton:coalton (coalton:noinline (coalton/math/fraction:make-fraction 1 0)))
                           42)))
     (declare (ignore warnings))
     (is (not failure))
@@ -1273,8 +1273,8 @@
      "(define-type Meter (Mark Integer))
       (define-instance (Eq Meter)
         (define (== (Mark a) (Mark b)) (observe b) (== a b)))
-      (define-instance (Num Meter)
-        (define (+ a _) a) (define (- a _) a) (define (* a _) a) (define (fromInt n) (Mark n)))
+      (define-ring Meter
+        (define (+ a _) a) (define (- a _) a) (define (* a _) a) (define (from-int n) (Mark n)))
       (define-type (Parcel :a) (ParcelOf :a))
       (repr :transparent) (define-type Measured (Measured (Parcel Meter)))
       (define-type (Route :a) (declare Wrapped (Route Measured)) (declare Plain (Route (Parcel Meter))))
@@ -1726,25 +1726,15 @@
 (deftest codegen-rank-n-polymorphism ()
   (with-codegen-test-environment
     (codegen-test-compile
-     "(derive Eq)
-      (define-type (Dual :a) (Dual :a :a))
-      (define (primal-part (Dual x _)) x)
-      (define (dual-part (Dual _ dx)) dx)
-      (define-instance (Num :a => Num (Dual :a))
-        (define (+ (Dual a da) (Dual b db)) (Dual (+ a b) (+ da db)))
-        (define (- (Dual a da) (Dual b db)) (Dual (- a b) (- da db)))
-        (define (* (Dual a da) (Dual b db)) (Dual (* a b) (+ (* a db) (* da b))))
-        (define (fromInt n) (Dual (fromInt n) (fromInt 0))))
-
-      (declare differentiate ((forall (:a) (Num :a => (:a -> :a))) -> (F32 -> F32)))
+     "(declare differentiate ((forall (:a) (Num :a => (:a -> :a))) -> (F32 -> F32)))
       (define (differentiate f)
         (fn (x)
-          (dual-part (f (Dual x 1)))))
+          (coalton/xmath/dual:d-x f x)))
 
       (declare val-and-deriv ((forall (:a) (Num :a => (:a -> :a))) -> (F32 -> Tuple F32 F32)))
       (define (val-and-deriv f)
         (fn (x)
-          (Tuple (f x) (dual-part (f (Dual x 1))))))
+          (Tuple (f x) (coalton/xmath/dual:d-x f x))))
 
       (declare square (Num :a => (:a -> :a)))
       (define (square x) (* x x))
@@ -1758,7 +1748,7 @@
 
       (declare make-scaler (Integer -> (forall (:a) (Num :a => (:a -> :a)))))
       (define (make-scaler k)
-        (fn (x) (* (fromInt k) x)))
+        (fn (x) (* (from-int k) x)))
 
       (declare rank3 ((((forall (:a) (:a -> :a)) -> Tuple Integer String) -> Tuple Integer String)))
       (define (rank3 k)
@@ -1779,13 +1769,13 @@
       (define (vd f) (Tuple (f) (f)))
 
       (declare three (Num :a => Void -> :a))
-      (define (three) (fromInt 3))
+      (define (three) (from-int 3))
 
       ;; Monomorphize on a Rank-2 function with an outer Num :b constraint
       (monomorphize)
       (declare diff-at (Num :b => (forall (:a) (Num :a => (:a -> :a))) * :b -> :b))
       (define (diff-at f x)
-        (dual-part (f (Dual x 1))))
+        (coalton/xmath/dual:d-x f x))
 
       (monomorphize)
       (declare call-diff-at-f32 (F32 -> F32))
@@ -1795,11 +1785,11 @@
       ;; Specialize on a Rank-2 function
       (declare diff-spec-generic (Num :b => (forall (:a) (Num :a => (:a -> :a))) * :b -> :b))
       (define (diff-spec-generic f x)
-        (dual-part (f (Dual x 1))))
+        (coalton/xmath/dual:d-x f x))
 
       (declare diff-spec-f32 ((forall (:a) (Num :a => (:a -> :a))) * F32 -> F32))
       (define (diff-spec-f32 f x)
-        (+ 100.0f0 (dual-part (f (Dual x 1)))))
+        (+ 100.0f0 (coalton/xmath/dual:d-x f x)))
 
       (specialize diff-spec-generic diff-spec-f32 ((forall (:a) (Num :a => (:a -> :a))) * F32 -> F32))
 
@@ -1811,7 +1801,7 @@
       (inline)
       (declare inline-val-and-deriv ((forall (:a) (Num :a => (:a -> :a))) * F32 -> Tuple F32 F32))
       (define (inline-val-and-deriv f x)
-        (Tuple (f x) (dual-part (f (Dual x 1)))))
+        (Tuple (f x) (coalton/xmath/dual:d-x f x)))
 
       (declare poly-fn (Num :a => (:a -> :a)))
       (define (poly-fn x) (+ x x))
@@ -1832,7 +1822,7 @@
       (abi :unpacked)
       (declare eval-num-fn-pair (NumFnPair -> F32))
       (define (eval-num-fn-pair (NumFnPair f x))
-        (dual-part (f (Dual x 1))))
+        (coalton/xmath/dual:d-x f x))
 
       (declare call-eval-pair (F32 -> F32))
       (define (call-eval-pair x)
@@ -1850,9 +1840,9 @@
     (is (= 11 (codegen-test-eval "(gg (the Integer 10))")))
     (is (= 6 (codegen-test-eval "(apply3 scale-it)")))
     (is (= 30 (codegen-test-eval "(apply3-scaled scale-it)")))
-    (is (eq t (codegen-test-eval "(== (Tuple 3 3.0d0) (vd (fn () (fromInt 3))))")))
+    (is (eq t (codegen-test-eval "(== (Tuple 3 3.0d0) (vd (fn () (from-int 3))))")))
     (is (eq t (codegen-test-eval "(== (Tuple 3 3.0d0) (vd three))")))
-    (is (= 3 (codegen-test-eval "((the (forall (:a) (Num :a => (Void -> :a))) (fn () (fromInt 3))))")))
+    (is (= 3 (codegen-test-eval "((the (forall (:a) (Num :a => (Void -> :a))) (fn () (from-int 3))))")))
     (is (= 6.0f0 (codegen-test-eval "(call-diff-at-f32 3.0f0)")))
     (is (= (if coalton-impl/settings:*coalton-disable-specialization*
                6.0f0
@@ -2039,15 +2029,15 @@
         (declare wrap-ufix-neg1 (Void -> UFix))
         (define (wrap-ufix-neg1)
           (the UFix -1))
-        (declare fromint-ufix-neg1 (Integer -> UFix))
-        (define (fromint-ufix-neg1 n)
-          (fromInt n))")
+        (declare from-int-ufix-neg1 (Integer -> UFix))
+        (define (from-int-ufix-neg1 n)
+          (from-int n))")
       (is (equal '(7 7)
                  (multiple-value-list (codegen-test-eval "(const-mv-lisp)"))))
       (is (null (multiple-value-list (codegen-test-eval "(const-void-ldb)"))))
       (is (= 8 (codegen-test-eval "(call-local-overflow-helper)")))
       (is (= most-positive-fixnum (codegen-test-eval "(wrap-ufix-neg1)")))
-      (is (= most-positive-fixnum (codegen-test-eval "(fromint-ufix-neg1 -1)"))))))
+      (is (= most-positive-fixnum (codegen-test-eval "(from-int-ufix-neg1 -1)"))))))
 
 (deftest codegen-calling-convention-return-from-rec-and-transparent-fn ()
   (with-codegen-test-environment
@@ -2567,8 +2557,8 @@
                              (declare Items (View :e -> View (List :e))))
       (define-type Meter (Mark Integer))
       (define-instance (Eq Meter) (define (== (Mark a) (Mark b)) (observe b) (== a b)))
-      (define-instance (Num Meter)
-        (define (+ a _b) a) (define (- a _b) a) (define (* a _b) a) (define (fromInt n) (Mark n)))
+      (define-ring Meter
+        (define (+ a _b) a) (define (- a _b) a) (define (* a _b) a) (define (from-int n) (Mark n)))
       (inline)
       (declare choose (View :a * :a * Meter -> Integer))
       (define (choose tag xs m)
@@ -2747,15 +2737,15 @@ not depend on *PRINT-CASE*."
             (source:make-source-string
              "(define-type (Same :a :b) (declare Refl (Same :x :x)))
               (repr :transparent) (define-type (Wrapped :a) (Wrap :a))
-              (define-type Inner (One Integer) (Two Integer))
+              (define-type Inner (InnerOne Integer) (InnerTwo Integer))
               (define-type (Box :a) (declare Packed (Inner -> Box Integer)))
               (define-type-alias IntBox (Box Integer))
               (define-type (Tag :a) (declare BoxTag (Tag IntBox)) (declare CountTag (Tag Integer)))
               (declare classify (Tuple3 :b :a (Wrapped (Same :a (Tag :b))) -> Integer))
               (define (classify p)
                 (match p
-                  ((Tuple3 (Packed (One n)) (= _tag (BoxTag)) (Wrap (Refl))) (1+ n))
-                  ((Tuple3 (Packed (Two n)) (BoxTag) (Wrap (Refl))) (+ n 2))
+                  ((Tuple3 (Packed (InnerOne n)) (= _tag (BoxTag)) (Wrap (Refl))) (1+ n))
+                  ((Tuple3 (Packed (InnerTwo n)) (BoxTag) (Wrap (Refl))) (+ n 2))
                   ((Tuple3 n (CountTag) (Wrap (Refl))) n)))
               (declare known (IntBox -> Inner))
               (define (known p) (match p ((Packed x) x)))")))
@@ -2854,11 +2844,11 @@ not depend on *PRINT-CASE*."
     (codegen-test-compile
      "(define-type (Scale :unit) (Scale Integer))
       (define-instance (Eq (Scale :u)) (define (== (Scale x) (Scale y)) (== x y)))
-      (define-instance (Num (Scale :u))
+      (define-ring (Scale :u)
         (define (+ (Scale x) (Scale y)) (Scale (+ x y)))
         (define (- (Scale x) (Scale y)) (Scale (- x y)))
         (define (* (Scale x) (Scale y)) (Scale (* x y)))
-        (define (fromInt n) (Scale n)))
+        (define (from-int n) (Scale n)))
       (define-type Reading (declare Scan (Scale :hidden -> Reading)))
       (inline)
       (declare is-two (Reading -> Boolean))
@@ -2897,9 +2887,10 @@ not depend on *PRINT-CASE*."
           (match (Tuple x y)
             ((Tuple (Stamp a) (Stamp b)) (== a b))
             (_ False))))
-      (define-instance (Num Ticket)
+      (define-num Ticket
         (define (+ x _) x) (define (- x _) x) (define (* x _) x)
-        (define (fromInt n) (observe n) (Stamp 0)))
+        (define zero (Stamp 0)) (define one (Stamp 0))
+        (define (from-int n) (observe n) (Stamp 0)))
       (declare ordered (Tuple Ticket Boolean -> Integer))
       (define (ordered p)
         (match p
@@ -2942,7 +2933,7 @@ not depend on *PRINT-CASE*."
       (define (constructor-first p)
         (match p ((Tuple (Stamp n) (False)) (+ 20 n)) ((Tuple 1 (True)) 10) (_ 40)))")
     ;; Different literal spellings can denote the same value. Identical ones
-    ;; still call fromInt and == once for each attempted row.
+    ;; still call from-int and == once for each attempted row.
     (is (= 30 (codegen-test-eval "(ordered (Tuple (Stamp 0) False))")))
     (is (equal '(1 9 1 9 2 9) (reverse *codegen-events*)))
     (setf *codegen-events* nil)
@@ -3151,9 +3142,8 @@ not depend on *PRINT-CASE*."
           (write-to-string witness-val :readably t))))))
 
 (deftest constructor-constraints-check-literal-patterns ()
-  ;; A numeric literal pattern compares with the Num dictionary that the
-  ;; constructor captured, including one reached through a refined index or
-  ;; a hidden superclass.
+  ;; A literal pattern obtains Ring and Eq from the captured Num dictionary,
+  ;; including one reached through a refined index or a hidden superclass.
   (with-codegen-test-environment
     (codegen-test-compile
      "(define-type SomeNum
@@ -3182,11 +3172,11 @@ not depend on *PRINT-CASE*."
       (define-type MyNum (MkMyNum Integer))
       (define-instance (Eq MyNum)
         (define (== (MkMyNum a) (MkMyNum b)) (== a b)))
-      (define-instance (Num MyNum)
+      (define-num MyNum
         (define (+ (MkMyNum a) (MkMyNum b)) (MkMyNum (+ a b)))
         (define (- (MkMyNum a) (MkMyNum b)) (MkMyNum (- a b)))
         (define (* (MkMyNum a) (MkMyNum b)) (MkMyNum (* a b)))
-        (define (fromInt n) (MkMyNum n)))
+        (define (from-int n) (MkMyNum n)))
       (define-type (MaybeSame :a :b)
         (declare IsSame (MaybeSame :a :a))
         (declare NotSame (MaybeSame :a :b)))

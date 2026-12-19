@@ -603,7 +603,7 @@ matches, compiled with the evidence available before these rows were tried."
         (return-from compile-matrix-test (build columns (rest rows) failure)))
       (let* ((col (nth idx columns))
              (head (nth idx patterns))
-             ;; User equality/fromInt is an opaque ordered test, not a
+             ;; User equality/from-int is an opaque ordered test, not a
              ;; partition by literal value. A constructor or even another
              ;; integer literal can match the very same value.
              (suffix (if (and (pattern:pattern-literal-p head) (pattern:pattern-literal-test head))

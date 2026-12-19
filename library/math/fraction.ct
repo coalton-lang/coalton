@@ -10,7 +10,8 @@
    #:coalton/functions
    #:coalton/math/arith)
   (:export
-   #:mkFraction
+   #:make-fraction
+   #:divide-by-integer
    #:numerator
    #:denominator))
 
@@ -25,10 +26,16 @@
   ;; fraction is always assumed to be in reduced terms.
 
   (inline)
-  (declare mkFraction (Integer * Integer -> Fraction))
-  (define (mkFraction a b)
+  (declare make-fraction (Integer * Integer -> Fraction))
+  (define (make-fraction a b)
     (lisp (:clonable t) (-> Fraction) (a b)
       (cl:/ a b)))
+
+  (inline)
+  (declare divide-by-integer (RationalScalars :a => :a * Integer -> :a))
+  (define (divide-by-integer a n)
+    "Divide `a` by a nonzero integer `n` using the central rational scalars."
+    (* a (embed-fraction (make-fraction 1 n))))
 
   (inline)
   (declare numerator (Fraction -> Integer))
@@ -66,26 +73,58 @@
             (cl:t
              EQ))))))
 
-  (define-instance (Num Fraction)
+  (define-instance (HasAdd Fraction)
     (inline)
     (define (+ p q)
       (coalton++:unsafe
         (lisp (:clonable t :flushable t) (-> Fraction) (p q)
-          (cl:+ p q))))
+          (cl:+ p q)))))
+
+  (define-instance (Additive Fraction)
+    (define zero
+      (coalton++:unsafe
+        (lisp (-> Fraction) () 0))))
+
+  (define-instance (AdditiveGroup Fraction)
     (inline)
     (define (- p q)
       (coalton++:unsafe
         (lisp (:clonable t :flushable t) (-> Fraction) (p q)
           (cl:- p q))))
     (inline)
+    (define (neg q)
+      (coalton++:unsafe
+        (lisp (-> Fraction) (q)
+          (cl:- q)))))
+
+  (define-instance (HasMul Fraction)
+    (inline)
     (define (* p q)
       (coalton++:unsafe
         (lisp (:clonable t :flushable t) (-> Fraction) (p q)
-          (cl:* p q))))
+          (cl:* p q)))))
+
+  (define-instance (Multiplicative Fraction)
+    (define one
+      (coalton++:unsafe
+        (lisp (-> Fraction) () 1))))
+
+  (define-instance (Semiring Fraction))
+
+  (define-instance (Ring Fraction)
     (inline)
-    (define (fromInt z)
+    (define (from-int z)
       (coalton++:unsafe
         (lisp (:clonable t :flushable t) (-> Fraction) (z) z))))
+
+  (define-instance (Num Fraction))
+  (define-instance (CommutativeRing Fraction))
+  (define-instance (DivisionRing Fraction))
+  (define-instance (CharacteristicZero Fraction))
+  (define-instance (RationalAlgebra Fraction))
+  (define-instance (RationalScalars Fraction)
+    (inline)
+    (define (embed-fraction q) q))
 
   (define-instance (Reciprocable Fraction)
     (inline)
@@ -93,14 +132,37 @@
       (lisp (:clonable t) (-> Fraction) (a b)
         (cl:/ a b)))
     (inline)
-    (define (reciprocal q)
+    (define (recip q)
       (lisp (:clonable t) (-> Fraction) (q)
         (cl:/ q))))
+
+  (define-instance (Scale Fraction Fraction)
+    (inline)
+    (define (scale a b) (* a b)))
+
+  (define-instance (Module Fraction Fraction))
+
+  (define-instance (ConjugateRing Fraction)
+    (inline)
+    (define (conjugate x) x))
+
+  (define-instance (InnerSpace Fraction Fraction))
+  (define-instance (HermitianForm Fraction Fraction)
+    (inline)
+    (define (inner-product a b) (* a b)))
 
   (define-instance (Dividable Integer Fraction)
     (inline)
     (define (general/ x y)
-      (mkFraction x y))))
+      (make-fraction x y))))
+
+(coalton-toplevel
+  (define-instance (RationalScalars F32)
+    (inline)
+    (define (embed-fraction q) (general/ (numerator q) (denominator q))))
+  (define-instance (RationalScalars F64)
+    (inline)
+    (define (embed-fraction q) (general/ (numerator q) (denominator q)))))
 
 ;;; All integer types representationally are already fractions.
 (cl:eval-when (:compile-toplevel :load-toplevel)

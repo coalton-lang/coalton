@@ -3,17 +3,40 @@
 (coalton-toplevel
   (derive Eq)
   (define-type PatternNumber (PatternNumber Integer))
-  (define-instance (Num PatternNumber)
+  (define-ring PatternNumber
     (define (+ (PatternNumber a) (PatternNumber b)) (PatternNumber (+ a b)))
     (define (- (PatternNumber a) (PatternNumber b)) (PatternNumber (- a b)))
     (define (* (PatternNumber a) (PatternNumber b)) (PatternNumber (* a b)))
-    (define (fromInt x) (PatternNumber x)))
-  (declare numeric-one? (Num :a => :a -> Boolean))
+    (define (from-int x) (PatternNumber x)))
+  (declare numeric-one? ((Eq :a) (Ring :a) => :a -> Boolean))
   (define (numeric-one? x) (match x (1 True) (_ False)))
-  (declare nested-numeric-one? (Num :a => Optional :a -> Boolean))
+  (declare nested-numeric-one? ((Eq :a) (Ring :a) => Optional :a -> Boolean))
   (define (nested-numeric-one? x) (match x ((Some 1) True) (_ False)))
-  (declare delayed-numeric-one? (Num :a => :a -> (Void -> Boolean)))
+  (declare delayed-numeric-one? ((Eq :a) (Ring :a) => :a -> (Void -> Boolean)))
   (define (delayed-numeric-one? x) (fn () (match x (1 True) (_ False)))))
+
+;; Functions form a ring pointwise, but function equality is not decidable.
+(coalton-toplevel
+  (define-type IntegerFunction (IntegerFunction (Integer -> Integer)))
+  (define-ring IntegerFunction
+    (define (+ (IntegerFunction f) (IntegerFunction g))
+      (IntegerFunction (fn (x) (+ (f x) (g x)))))
+    (define (- (IntegerFunction f) (IntegerFunction g))
+      (IntegerFunction (fn (x) (- (f x) (g x)))))
+    (define (* (IntegerFunction f) (IntegerFunction g))
+      (IntegerFunction (fn (x) (* (f x) (g x)))))
+    (define (from-int n) (IntegerFunction (fn (_) n))))
+  (declare literal-polynomial (Ring :a => :a -> :a))
+  (define (literal-polynomial x) (+ (* 3 x) -2))
+  (monomorphize)
+  (declare function-polynomial (IntegerFunction -> IntegerFunction))
+  (define (function-polynomial x) (literal-polynomial x)))
+
+(define-test test-integer-literals-need-no-equality ()
+  (let (IntegerFunction f) = (literal-polynomial (IntegerFunction id)))
+  (let (IntegerFunction g) = (function-polynomial (IntegerFunction id)))
+  (is (== (f 5) 13))
+  (is (== (g 5) 13)))
 
 (define-test test-overloaded-integer-patterns ()
   (is (numeric-one? (the Integer 1)))
@@ -22,7 +45,7 @@
   (is (numeric-one? 1.0))
   (is (numeric-one? 1.0d0))
   (is (numeric-one? (the Fraction 1)))
-  (is (numeric-one? (the big-float:Big-Float 1)))
+  (is (numeric-one? (the big-float:BigFloat 1)))
   (is (numeric-one? (PatternNumber 1)))
   (is (not (numeric-one? 2.0d0)))
   (is (not (numeric-one? (PatternNumber 2))))
@@ -753,16 +776,16 @@ the text of each non-exhaustive match warning."
   ;; such instance, and coverage never relies on a literal.
   (flet ((check (type arms useless-markers &optional missing)
            (let ((program
-                   (format nil "(define-type Amount (Amount Integer) Zero)
+                   (format nil "(define-type Amount (Amount Integer) ZeroAmount)
 (define-instance (Eq Amount)
   (define (== a b)
     (match (Tuple a b)
       ((Tuple (Amount x) (Amount y)) (== x y))
-      ((Tuple (Zero) (Zero)) True)
+      ((Tuple (ZeroAmount) (ZeroAmount)) True)
       (_ False))))
-(define-instance (Num Amount)
+(define-ring Amount
   (define (+ _a b) b) (define (- _a b) b) (define (* _a b) b)
-  (define (fromInt n) (Amount n)))
+  (define (from-int n) (Amount n)))
 (declare classify (~A -> Integer))
 (define (classify p)
   (match p~{~%    ~A~}))" type arms)))
@@ -774,21 +797,21 @@ the text of each non-exhaustive match warning."
                   (is (search missing (first warnings))))
                  (t
                   (is (null warnings))))))))
-    (check "Amount" '("(5 1)" "((Amount _) 2)" "((Zero) 3)") '())
-    (check "Amount" '("((Amount _) 1)" "((Zero) 2)" "(5 3)") '("(5 3)"))
+    (check "Amount" '("(5 1)" "((Amount _) 2)" "((ZeroAmount) 3)") '())
+    (check "Amount" '("((Amount _) 1)" "((ZeroAmount) 2)" "(5 3)") '("(5 3)"))
     (check "Amount" '("((Amount 5) 1)" "(5 2)" "(_ 3)") '())
-    (check "Amount" '("(5 1)" "(5 2)" "((Amount _) 3)" "((Zero) 4)") '("(5 2)"))
-    (check "Amount" '("(5 1)" "((Amount _) 2)") '() "missing case (ZERO)")
+    (check "Amount" '("(5 1)" "(5 2)" "((Amount _) 3)" "((ZeroAmount) 4)") '("(5 2)"))
+    (check "Amount" '("(5 1)" "((Amount _) 2)") '() "missing case (ZEROAMOUNT)")
     (check "(Optional Amount)"
-           '("((Some (Amount _)) 1)" "((Some (Zero)) 2)" "((Some 5) 3)" "((None) 4)")
+           '("((Some (Amount _)) 1)" "((Some (ZeroAmount)) 2)" "((Some 5) 3)" "((None) 4)")
            '("((Some 5) 3)"))
     (check "(Tuple Amount Boolean)"
-           '("((Tuple 5 (True)) 1)" "((Tuple (Amount _) _) 2)" "((Tuple _ (False)) 3)" "((Tuple (Zero) _) 4)")
+           '("((Tuple 5 (True)) 1)" "((Tuple (Amount _) _) 2)" "((Tuple _ (False)) 3)" "((Tuple (ZeroAmount) _) 4)")
            '())
     (check "(Tuple Boolean Amount)"
-           '("((Tuple _ (Amount _)) 1)" "((Tuple (True) (Zero)) 2)" "((Tuple (True) 5) 3)")
+           '("((Tuple _ (Amount _)) 1)" "((Tuple (True) (ZeroAmount)) 2)" "((Tuple (True) 5) 3)")
            '("((Tuple (True) 5) 3)")
-           "missing case #[(FALSE) (ZERO)]")))
+           "missing case #[(FALSE) (ZEROAMOUNT)]")))
 
 (deftest gadt-coverage-checks-unexpanded-fields ()
   ;; A Door's index is fixed only through its fields: Metered holds a Permit,
