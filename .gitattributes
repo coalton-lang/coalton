@@ -7,6 +7,7 @@
 
 # See https://sourceforge.net/p/sbcl/mailman/sbcl-devel/thread/4D50C7E6.20400@yv.org/
 *.lisp text eol=lf 
+*.asd text eol=lf
 *.coal text eol=lf
 *.ct text eol=lf
 tests/test-files/*.txt text eol=lf
