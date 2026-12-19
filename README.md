@@ -92,7 +92,7 @@ Coalton is used in production to build defense and [quantum computing software](
 ## Getting started
 
 > [!WARNING]
-> Coalton has **not** reached "1.0" yet. This means that, from time to time, you may have a substandard user experience. While we try to be ANSI-conforming, Coalton is currently only tested on recent versions of SBCL and Clozure CL.
+> Coalton has **not** reached "1.0" yet. This means that, from time to time, you may have a substandard user experience. We try to be ANSI-conforming; current support includes SBCL, CCL, Miser, and ECL.
 >
 > The version of Coalton that may be in Quicklisp may not be up-to-date.
 

@@ -224,8 +224,7 @@
 
       ;; Create a temp output fasl file
       (uiop:with-temporary-file (:pathname output-file
-                                 :type #+ccl (pathname-type ccl:*.fasl-pathname*)
-                                       #+(not ccl) "fasl")
+                                 :type (pathname-type (compile-file-pathname input-file)))
         (handler-bind
             ;; Tell the compiler to be quiet
             ((style-warning (lambda (c)
@@ -261,6 +260,30 @@
             (is (not (null (tc:lookup-value-type entry:*global-environment* 'coalton-native-tests::test-id :no-error t))))
 
             t))))))
+
+(deftest test-persist-expression-instance-selection ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-class (PersistSelection :a)
+        (persist-selection (:a -> Integer)))
+      (define-instance (PersistSelection Integer)
+        (define (persist-selection x) x))")
+    (let ((base entry:*global-environment*)
+          (class (find-symbol "PERSISTSELECTION" *package*)))
+      (flet ((selections ()
+               (algo:immutable-listmap-lookup
+                (env::instance-environment-selections
+                 (tc:environment-instance-environment entry:*global-environment*))
+                class :no-error t)))
+        (uiop:with-temporary-file (:stream out :pathname input :type "lisp")
+          (write-string "(cl:defun probe () (coalton (persist-selection (the Integer 42))))" out)
+          :close-stream
+          (uiop:with-temporary-file (:pathname output :type (pathname-type (compile-file-pathname input)))
+            (compile-file input :output-file output)
+            (setf entry:*global-environment* base)
+            (is (null (selections)))
+            (load output)
+            (is (selections))))))))
 
 #+sbcl
 (deftest test-compiled-instance-interface ()

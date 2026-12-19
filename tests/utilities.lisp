@@ -70,8 +70,7 @@
                (terpri stream)))
            :close-stream
            (uiop:with-temporary-file (:pathname output
-                                      :type #+ccl (pathname-type ccl:*.fasl-pathname*)
-                                            #+(not ccl) "fasl")
+                                      :type (pathname-type (compile-file-pathname source)))
              (multiple-value-bind (fasl warnings-p failure-p)
                  (compile-file source :output-file output :verbose nil :print nil)
                (declare (ignore warnings-p))
@@ -153,8 +152,7 @@ Returns (values SOURCE-PATHNAME COMPILED-PATHNAME)."
       (terpri out-stream))
     :close-stream
     (uiop:with-temporary-file (:pathname output-file
-                               :type #+ccl (pathname-type ccl:*.fasl-pathname*)
-                                     #+(not ccl) "fasl"
+                               :type (pathname-type (compile-file-pathname input-file))
                                :keep t)
       (compile-file input-file :output-file output-file)
       (load output-file)
