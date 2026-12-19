@@ -140,25 +140,28 @@ The superclass lets the type of a drawn value determine the type of its interval
 
 A standard value is the top WIDTH bits of a word, which the authors of xoshiro256++ recommend over the bottom bits. A uniform distribution stores the number of values in its interval modulo 2^64. A value is an offset drawn below that number added to `lo` in two's-complement arithmetic modulo 2^64, which gives the right value because the result is in the interval."
   (cl:let* ((shift (cl:- width 64))
+            ;; Even a 64-bit IFix needs casts to and from I64.
+            (i64-p (cl:eq type 'I64))
+            (u64-p (cl:eq type 'U64))
             (from-top-bits
               (cl:cond
-                ((cl:and signed (cl:= width 64)) '(%u64->i64 x))
+                (i64-p '(%u64->i64 x))
+                (u64-p 'x)
                 (signed `(%cast (bits:shift ,shift (%u64->i64 x))))
-                ((cl:= width 64) 'x)
                 (cl:t `(%cast (bits:shift ,shift x)))))
             (to-word
               (cl:lambda (form)
                 (cl:cond
-                  ((cl:and signed (cl:= width 64)) `(%i64->u64 ,form))
+                  (i64-p `(%i64->u64 ,form))
+                  (u64-p form)
                   (signed `(%i64->u64 (the I64 (%cast ,form))))
-                  ((cl:= width 64) form)
                   (cl:t `(the U64 (%cast ,form))))))
             (from-word
               (cl:lambda (form)
                 (cl:cond
-                  ((cl:and signed (cl:= width 64)) `(%u64->i64 ,form))
+                  (i64-p `(%u64->i64 ,form))
+                  (u64-p form)
                   (signed `(%cast (%u64->i64 ,form)))
-                  ((cl:= width 64) form)
                   (cl:t `(%cast ,form)))))
             (range-error (cl:format cl:nil "uniform requires lo < hi for ~A." type))
             (inclusive-error (cl:format cl:nil "uniform-inclusive requires lo <= hi for ~A." type)))
