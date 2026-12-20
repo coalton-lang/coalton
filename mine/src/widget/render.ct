@@ -3,9 +3,7 @@
   (:local-nicknames
    (#:screen #:mine/term/screen)
    (#:color #:mine/term/color)
-   (#:wt #:mine/widget/types)
-   (#:cellw #:mine/text/width)
-   (#:str #:coalton/string))
+   (#:wt #:mine/widget/types))
   (:export
    #:fill-rect
    #:draw-text
@@ -25,15 +23,8 @@
   (declare fill-rect (screen:Screen * wt:Rect * Char * color:Style -> Void))
   (define (fill-rect scr rect ch style)
     "Fill RECT on SCR with character CH using STYLE."
-    (let x0 = (.rect-x rect))
-    (let y0 = (.rect-y rect))
-    (let w  = (.rect-width rect))
-    (let h  = (.rect-height rect))
-    (lisp (-> Void) (scr x0 y0 w h ch style)
-      (cl:dotimes (ri h)
-        (cl:dotimes (ci w)
-          (screen:screen-set-cell scr (cl:+ y0 ri) (cl:+ x0 ci) ch style)))
-      (cl:values)))
+    (screen:screen-fill-rect scr (.rect-y rect) (.rect-x rect)
+                             (.rect-width rect) (.rect-height rect) ch style))
 
   ;;; draw-text
 
@@ -55,43 +46,21 @@
     ;; Only draw if the row is within the rect
     (when (and (>= row ry)
                (< row (+ ry rh)))
-      (let max-col = (+ rx rw))
-      (lisp (-> Void) (scr text row col style rx max-col)
-        (cl:let ((cursor col)
-                 (len (cl:length text)))
-          (cl:dotimes (i len)
-            (cl:let* ((ch (cl:char text i))
-                      (span (mine/text/width:char-cell-width-cl ch))
-                      (end (cl:+ cursor span)))
-              (cl:when (cl:and (cl:plusp span)
-                               (cl:>= cursor rx)
-                               (cl:<= end max-col))
-                (screen:screen-set-cell scr row cursor ch style))
-              (cl:incf cursor span)
-              (cl:when (cl:>= cursor max-col)
-                (cl:return)))))
-        (cl:values)))
-    (values))
+      (screen:screen-set-string-clipped scr row col text style rx (+ rx rw))))
 
   ;;; draw-hline
 
   (declare draw-hline (screen:Screen * UFix * UFix * UFix * Char * color:Style -> Void))
   (define (draw-hline scr row col width ch style)
     "Draw a horizontal line of CH at (ROW, COL) for WIDTH columns."
-    (lisp (-> Void) (scr row col width ch style)
-      (cl:dotimes (i width)
-        (screen:screen-set-cell scr row (cl:+ col i) ch style))
-      (cl:values)))
+    (screen:screen-fill-rect scr row col width 1 ch style))
 
   ;;; draw-vline
 
   (declare draw-vline (screen:Screen * UFix * UFix * UFix * Char * color:Style -> Void))
   (define (draw-vline scr col row height ch style)
     "Draw a vertical line of CH at column COL starting at ROW for HEIGHT rows."
-    (lisp (-> Void) (scr col row height ch style)
-      (cl:dotimes (i height)
-        (screen:screen-set-cell scr (cl:+ row i) col ch style))
-      (cl:values)))
+    (screen:screen-fill-rect scr row col 1 height ch style))
 
   ;;; draw-box
 
