@@ -43,6 +43,7 @@
   :pathname "library/"
   :serial t
   :components ((:file "set-float-traps")
+               (:ct-file "intrinsic-applications")
                (:ct-file "utils")
                (:ct-file "types")
                (:ct-file "primitive-types")

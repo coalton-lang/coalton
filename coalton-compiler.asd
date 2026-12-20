@@ -1,4 +1,6 @@
 ;;; The Coalton compiler. See coalton.asd for the toplevel Coalton package.
+;;; Keep Coalton definitions in coalton/library: even a COALTON-TOPLEVEL
+;;; in a Lisp file would tie the compiler FASL to one mode.
 
 (asdf:defsystem "coalton-compiler"
   :description "The Coalton compiler."
@@ -151,7 +153,6 @@
                (:file "reader")
                (:file "debug")
                (:file "faux-macros")
-               (:file "intrinsic-applications")
                (:file "define-coalton-macro")
                (:file "language-macros")
                (:file "strip")

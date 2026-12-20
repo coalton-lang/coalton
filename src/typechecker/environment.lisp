@@ -348,9 +348,6 @@
 
 (defstruct (value-environment (:include immutable-map)))
 
-#+(and sbcl coalton-release)
-(declaim (sb-ext:freeze-type value-environment))
-
 (defmethod apply-substitution (subst-list (env value-environment))
   (immutable-map-image (lambda (value) (apply-substitution subst-list value)) env #'make-value-environment))
 
@@ -427,13 +424,7 @@
 (defmethod kind-of ((entry type-entry))
   (kind-of (type-entry-type entry)))
 
-#+(and sbcl coalton-release)
-(declaim (sb-ext:freeze-type type-entry))
-
 (defstruct (type-environment (:include immutable-map)))
-
-#+(and sbcl coalton-release)
-(declaim (sb-ext:freeze-type type-environment))
 
 (defun make-default-type-environment ()
   "Create a TYPE-ENVIRONMENT containing early types."
@@ -617,9 +608,6 @@
 (defmethod make-load-form ((self constructor-entry) &optional env)
   (make-load-form-saving-slots self :environment env))
 
-#+(and sbcl coalton-release)
-(declaim (sb-ext:freeze-type constructor-entry))
-
 (util:define-list-type constructor-entry-list constructor-entry-p)
 
 (defstruct (constructor-environment (:include immutable-map)))
@@ -699,9 +687,6 @@
             :docstring "`None` expresses the absence of a meaningful value."
             :compressed-repr 'nil)))))
 
-#+(and sbcl coalton-release)
-(declaim (sb-ext:freeze-type constructor-environment))
-
 ;;;
 ;;; Type alias environment
 ;;;
@@ -719,15 +704,9 @@
 (defmethod make-load-form ((self type-alias-entry) &optional env)
   (make-load-form-saving-slots self :environment env))
 
-#+(and sbcl coalton-release)
-(declaim (sb-ext:freeze-type type-alias-entry))
-
 (util:define-list-type type-alias-entry-list type-alias-entry-p)
 
 (defstruct (type-alias-environment (:include immutable-map)))
-
-#+(and sbcl coalton-release)
-(declaim (sb-ext:freeze-type type-alias-environment))
 
 ;;;
 ;;; Struct environment
@@ -827,9 +806,6 @@
 (defmethod make-load-form ((self ty-class) &optional env)
   (make-load-form-saving-slots self :environment env))
 
-#+(and sbcl coalton-release)
-(declaim (sb-ext:freeze-type ty-class))
-
 (util:define-list-type ty-class-list ty-class-p)
 
 (defmethod apply-substitution (subst-list (class ty-class))
@@ -860,17 +836,11 @@
 
 (defstruct (class-environment (:include immutable-map)))
 
-#+(and sbcl coalton-release)
-(declaim (sb-ext:freeze-type class-environment))
-
 ;;;
 ;;; Fundep Environment
 ;;;
 
 (defstruct (fundep-environment (:include immutable-map)))
-
-#+(and sbcl coalton-release)
-(declaim (sb-ext:freeze-type fundep-environment))
 
 ;;;
 ;;; Instance environment
@@ -1293,9 +1263,6 @@ are not yet exposed in PRED. These observations guide search, never selection."
   (instance         (util:required 'instance) :type ty-class-instance :read-only t)
   (constraint-index nil                       :type (or null fixnum)  :read-only t))
 
-#+(and sbcl coalton-release)
-(declaim (sb-ext:freeze-type expansion-frame))
-
 (defun valid-derived-cycle-p (prior pred key stack)
   "Return T when revisiting PRIOR at PRED closes a structural cycle of derived datatype instances."
   (declare (type expansion-frame prior)
@@ -1437,13 +1404,7 @@ are not yet exposed in PRED. These observations guide search, never selection."
 (defmethod make-load-form ((self ty-class-instance) &optional env)
   (make-load-form-saving-slots self :environment env))
 
-#+(and sbcl coalton-release)
-(declaim (sb-ext:freeze-type ty-class-instance))
-
 (util:define-list-type ty-class-instance-list ty-class-instance-p)
-
-#+(and sbcl coalton-release)
-(declaim (sb-ext:freeze-type ty-class-instance-list))
 
 (defmethod apply-substitution (subst-list (instance ty-class-instance))
   (declare (type substitution-list subst-list)
@@ -1467,9 +1428,6 @@ are not yet exposed in PRED. These observations guide search, never selection."
   (selections   (make-immutable-listmap) :type immutable-listmap :read-only t)
   (instances    (make-immutable-listmap) :type immutable-listmap :read-only t)
   (codegen-syms (make-immutable-map)     :type immutable-map     :read-only t))
-
-#+(and sbcl coalton-release)
-(declaim (sb-ext:freeze-type instance-environment))
 
 ;;;
 ;;; Function environment
@@ -1496,9 +1454,6 @@ are not yet exposed in PRED. These observations guide search, never selection."
 (defmethod make-load-form ((self abi-leaf) &optional env)
   (make-load-form-saving-slots self :environment env))
 
-#+(and sbcl coalton-release)
-(declaim (sb-ext:freeze-type abi-leaf))
-
 (defstruct abi-product
   "An ABI layout node representing a single-constructor product type flattened
 into its constituent field layouts."
@@ -1513,9 +1468,6 @@ into its constituent field layouts."
 
 (defmethod make-load-form ((self abi-product) &optional env)
   (make-load-form-saving-slots self :environment env))
-
-#+(and sbcl coalton-release)
-(declaim (sb-ext:freeze-type abi-product))
 
 (defstruct abi-sum-variant
   "Metadata for one constructor variant within an unpacked ABI-SUM return layout."
@@ -1533,9 +1485,6 @@ into its constituent field layouts."
 
 (defmethod make-load-form ((self abi-sum-variant) &optional env)
   (make-load-form-saving-slots self :environment env))
-
-#+(and sbcl coalton-release)
-(declaim (sb-ext:freeze-type abi-sum-variant))
 
 (defstruct abi-sum
   "An ABI layout node for a multi-constructor sum return type lowered to
@@ -1555,9 +1504,6 @@ into its constituent field layouts."
 (defmethod make-load-form ((self abi-sum) &optional env)
   (make-load-form-saving-slots self :environment env))
 
-#+(and sbcl coalton-release)
-(declaim (sb-ext:freeze-type abi-sum))
-
 (defstruct abi-multi-value
   "An ABI layout node for an explicit multi-output function return (`result-ty`)."
   ;; The logical `result-ty` of the function.
@@ -1568,9 +1514,6 @@ into its constituent field layouts."
 
 (defmethod make-load-form ((self abi-multi-value) &optional env)
   (make-load-form-saving-slots self :environment env))
-
-#+(and sbcl coalton-release)
-(declaim (sb-ext:freeze-type abi-multi-value))
 
 (defstruct entrypoint-spec
   "Specification of one compiled worker entrypoint (e.g., `F%UNPACKED` or `F%UNBOXED`)
@@ -1591,9 +1534,6 @@ associated with a top-level Coalton function."
 
 (defmethod make-load-form ((self entrypoint-spec) &optional env)
   (make-load-form-saving-slots self :environment env))
-
-#+(and sbcl coalton-release)
-(declaim (sb-ext:freeze-type entrypoint-spec))
 
 (defstruct function-env-entry
   "Environment record for a compiled top-level Coalton function or instance method."
@@ -1618,15 +1558,9 @@ associated with a top-level Coalton function."
 (defmethod make-load-form ((self function-env-entry) &optional env)
   (make-load-form-saving-slots self :environment env))
 
-#+(and sbcl coalton-release)
-(declaim (sb-ext:freeze-type function-env-entry))
-
 (util:define-list-type function-env-entry-list function-env-entry-p)
 
 (defstruct (function-environment (:include immutable-map)))
-
-#+(and sbcl coalton-release)
-(declaim (sb-ext:freeze-type function-environment))
 
 ;;;
 ;;; Name environment
@@ -1647,13 +1581,7 @@ associated with a top-level Coalton function."
 (defmethod make-load-form ((self name-entry) &optional env)
   (make-load-form-saving-slots self :environment env))
 
-#+(and sbcl coalton-release)
-(declaim (sb-ext:freeze-type name-entry))
-
 (defstruct (name-environment (:include immutable-map)))
-
-#+(and sbcl coalton-release)
-(declaim (sb-ext:freeze-type name-environment))
 
 ;;;
 ;;; Method Inline environment
@@ -1661,17 +1589,11 @@ associated with a top-level Coalton function."
 
 (defstruct (method-inline-environment (:include immutable-map)))
 
-#+(and sbcl coalton-release)
-(declaim (sb-ext:freeze-type method-inline-environment))
-
 ;;;
 ;;; Code environment
 ;;;
 
 (defstruct (code-environment (:include immutable-map)))
-
-#+(and sbcl coalton-release)
-(declaim (sb-ext:freeze-type code-environment))
 
 ;;;
 ;;; Specialization Environment
@@ -1758,9 +1680,6 @@ constructor instead of MAKE-<name>."
 
 (defmethod make-load-form ((self environment) &optional env)
   (make-load-form-saving-slots self :environment env))
-
-#+(and sbcl coalton-release)
-(declaim (sb-ext:freeze-type environment))
 
 ;;;
 ;;; Methods
