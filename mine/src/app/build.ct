@@ -37,9 +37,7 @@
                 "")))
       ((None) "")))
 
-  (declare prompt
-           (term:Terminal * String * String
-            -> Optional (Tuple (Tuple String String) (Tuple String String))))
+  (declare prompt (term:Terminal * String * String -> Optional dialogs:BuildForm))
   (define (prompt term asd-path system-name)
     (let output =
       (if (== asd-path "")

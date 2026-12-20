@@ -235,7 +235,7 @@
           (funcall handler (mine/event/types:EvKey input:KeyEscape input:ModNone))
           (app::%focus-repl! state)
           (%call-with-replaced-runtime-function
-           'app::repl-eval! (lambda (st) (declare (ignore st)) (error "Paste submitted REPL input"))
+           'app::repl-eval! (lambda (st term) (declare (ignore st term)) (error "Paste submitted REPL input"))
            (lambda () (paste text)))
           (%check (string= text (repl:repl-pane-get-input (mine/app/state:get-repl-pane state)))
                   "Pasted REPL input was not preserved")
@@ -491,9 +491,30 @@
                (%check (= 2 beams)
                        "Beam Project asked to save a project without unsaved files")))))))))
 
+(defun check-compact-compiler-selectors ()
+  (let ((menu (mine/pane/menubar:menubar-new (lambda () "Development"))))
+    ;; The wider switch action shifts the dropdown away from the F4 title.
+    (dolist (cols '(28 40))
+      (mine/pane/menubar:menubar-open! menu 3)
+      (mine/pane/menubar:menubar-render-dropdown menu (mine/term/screen:screen-new cols 20) cols 20)
+      (%check (eq mine/pane/menubar:ActionSwitchReplMode
+                  (app::%coalton-optional-value-or-nil
+                   (mine/pane/menubar:menubar-handle-mouse! menu 12 7 cols 20)))
+              "Cannot click the shifted mode action in ~D columns" cols)))
+  (let* ((input (term::make-%terminal-input-runtime))
+         (terminal (%test-terminal 20 20 input))
+         (*standard-output* (make-broadcast-stream)))
+    (miser-concurrency:send-message (term::%terminal-input-runtime-mailbox input)
+                                    (input:IEvKey input:KeyEscape input:ModNone))
+    (%check (coalton/optional:none?
+             (mine/app/dialogs:build-form-dialog terminal "demo.asd" "demo" "log" "demo::main"))
+            "A narrow build form could not be cancelled")))
+
 (defun check-build-saves-the-confirmed-project ()
   (with-test-directory (directory)
-    (let* ((state (%test-state))
+    (let* ((mine/bindings/terminal::*pipe-cols* 100)
+           (mine/bindings/terminal::*pipe-rows* 30)
+           (state (%test-state))
            (runtime (term::make-%terminal-input-runtime))
            (mailbox (term::%terminal-input-runtime-mailbox runtime))
            (terminal (%test-terminal 100 30 runtime))
@@ -519,12 +540,23 @@
         (let ((buffer (%test-current-buffer state)))
           (ops:insert-string! buffer (buf:buffer-undo buffer) (mine/app/state:get-cursor-state state) "edited "))
         (labels ((key (key) (miser-concurrency:send-message mailbox (input:IEvKey key input:ModNone)))
-                 (build (answer)
+                 (build (answer &optional toggle)
+                   (setf built nil)
                    (dotimes (i (length current)) (key input:KeyBackspace))
                    (miser-concurrency:send-message mailbox (input:IEvPaste selected))
+                   (cond
+                     ((eq toggle ':click)
+                      (miser-concurrency:send-message
+                       mailbox (input:IEvMouse input:MousePress input:MouseLeft 32 16)))
+                     (toggle
+                      (dotimes (i 4) (key input:KeyDown))
+                      (key toggle)))
                    (key input:KeyEnter)
-                   (key (input:KeyChar answer))
-                   (app::build-executable! state terminal)))
+                   (when answer (key (input:KeyChar answer)))
+                   (app::build-executable! state terminal)
+                   (when built
+                     (%check (eq later (miser-concurrency:receive-message-no-hang mailbox))
+                             "Build progress consumed input after its dismissal key"))))
           (%call-with-replaced-runtime-function
            'mine/app/build::%run-build
            (lambda (path output log entry mode roots progress)
@@ -543,8 +575,14 @@
                (%check (and (buf:buffer-dirty? other)
                             (equal built (list (truename target) "edited target" lifecycle:Release)))
                        "Build did not save just the selected project before starting")
-               (%check (eq later (miser-concurrency:receive-message-no-hang mailbox))
-                       "Build progress consumed input after its dismissal key")))))))))
+               (dolist (toggle (list input:KeyLeft input:KeyRight (input:KeyChar #\Space) ':click))
+                 (build nil toggle)
+                 (%check (eq lifecycle:Development (third built))
+                         "Build did not apply the mode toggle ~S" toggle))
+               (build nil)
+               (%check (and (eq lifecycle:Release (third built))
+                            (eq lifecycle:Development (lifecycle:runtime-mode (mine/app/state:get-runtime-mgr state))))
+                       "Build mode persisted or affected the REPL")))))))))
 
 (defun check-runtime-inflation-failure ()
   (let* ((block (miser-deflate:deflate #(1 2 3) :format ':zlib))
@@ -863,6 +901,7 @@
                   check-clipboard-failures-preserve-selection
                   check-session-end-protects-background-edits
                   check-beam-project-offers-to-save-project-files
+                  check-compact-compiler-selectors
                   check-build-saves-the-confirmed-project
                   check-runtime-inflation-failure
                   check-build-drains-worker-output

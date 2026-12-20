@@ -174,7 +174,10 @@
   (define (mine-state-new config)
     "Create application state without opening a terminal or starting the runtime."
     (let runtime = (lifecycle:runtime-manager-new))
-    (MineState (menubar:menubar-new) (status:statusbar-new)
+    (let menu = (menubar:menubar-new
+                  (fn () (lifecycle:compiler-mode-name
+                          (lifecycle:other-compiler-mode (lifecycle:runtime-mode runtime))))))
+    (MineState menu (status:statusbar-new)
                (cell:new None)
                (editor:editor-pane-new) (mgr:bufmgr-new) (cursor:cursor-new)
                (repl:repl-pane-new) (tree:tree-pane-new) (focus:focus-new) runtime

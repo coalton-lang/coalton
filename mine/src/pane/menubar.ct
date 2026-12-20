@@ -19,6 +19,7 @@
    #:ActionFind #:ActionBeamFile #:ActionBeamToplevelForm #:ActionQuickResult #:ActionClearDiagnostics
    #:ActionJumpToDefinition #:ActionJumpBack
    #:ActionShowRepl #:ActionFocusEditor #:ActionHideRepl #:ActionInterruptRepl #:ActionClearRepl #:ActionRestartRepl
+   #:ActionSwitchReplMode
    #:ActionClearCache
    #:ActionSetupWizard
    #:ActionKeyboardDebugger
@@ -74,6 +75,7 @@
     ActionInterruptRepl
     ActionClearRepl
     ActionRestartRepl
+    ActionSwitchReplMode
     ActionClearCache
     ActionSetupWizard
     ActionKeyboardDebugger
@@ -145,12 +147,13 @@
 
   (declare %repl-menu (Void -> MenuDef))
   (define (%repl-menu)
-    (MenuDef "REPL" (make-list
+    (MenuDef "REPL" [
       (MenuItem "Show/Maximize" "Ctrl+r" ActionShowRepl)
       (MenuItem "Hide"       "" ActionHideRepl)
       (MenuItem "Interrupt"  "" ActionInterruptRepl)
       (MenuItem "Clear"      "" ActionClearRepl)
-      (MenuItem "Restart"    "" ActionRestartRepl))))
+      (MenuItem "Restart"    "" ActionRestartRepl)
+      (MenuItem "Restart in " "" ActionSwitchReplMode)]))
 
   (declare %site-menu (Void -> MenuDef))
   (define (%site-menu)
@@ -166,18 +169,20 @@
     (mb-open-index     (Cell (Optional UFix)))
     (mb-selected       (Cell UFix))
     (mb-title-cols     (List (Tuple UFix UFix)))
+    (mb-other-mode     (Void -> String))
     (mb-action-enabled (Cell (MenuAction -> Boolean))))
 
-  (declare menubar-new (Void -> MenuBar))
-  (define (menubar-new)
+  (declare menubar-new ((Void -> String) -> MenuBar))
+  (define (menubar-new other-mode)
     "Create a menu bar with the standard menus."
-    (let menus = (make-list (%mine-menu) (%file-menu) (%edit-menu)
-                            (%repl-menu) (%project-menu) (%site-menu)))
+    (let menus = [(%mine-menu) (%file-menu) (%edit-menu)
+                  (%repl-menu) (%project-menu) (%site-menu)])
     (let cols = (%compute-title-cols menus 1 0))
     (MenuBar menus
              (cell:new None)
              (cell:new 0)
              cols
+             other-mode
              (cell:new ƒ_.True)))
 
   ;;; Precompute title column ranges for hit testing
@@ -222,6 +227,12 @@
   (declare %item-enabled? (MenuBar * MenuItem -> Boolean))
   (define (%item-enabled? mb item)
     ((cell:read (.mb-action-enabled mb)) (.mi-action item)))
+
+  (declare %item-label (MenuBar * MenuItem -> String))
+  (define (%item-label mb item)
+    (match (.mi-action item)
+      ((ActionSwitchReplMode) (<> (.mi-label item) (<> ((.mb-other-mode mb)) "...")))
+      (_ (.mi-label item))))
 
   (declare %find-enabled-forward ((List MenuItem) * MenuBar * UFix * UFix -> (Optional UFix)))
   (define (%find-enabled-forward items mb from count)
@@ -351,7 +362,7 @@
   ;;; Mouse handling
 
   (declare menubar-handle-mouse! (MenuBar * UFix * UFix * UFix * UFix -> (Optional MenuAction)))
-  (define (menubar-handle-mouse! mb col row _cols _rows)
+  (define (menubar-handle-mouse! mb col row cols _rows)
     ;; Click on title bar (row 0)
     (cond
       ((== row 0)
@@ -375,7 +386,7 @@
           (menubar-close! mb)
           None)
          ((Some idx)
-          (let dd = (%dropdown-rect mb idx))
+          (let dd = (%dropdown-rect mb idx cols))
           (let dx = (.rect-x dd))
           (let dy = (+ (.rect-y dd) 1))
           (let dw = (.rect-width dd))
@@ -404,29 +415,29 @@
 
   ;;; Dropdown geometry
 
-  (declare %dropdown-rect (MenuBar * UFix -> wt:Rect))
-  (define (%dropdown-rect mb idx)
-    "Compute the content rect of the dropdown (excluding border)."
-    (let x = (match (list:nth idx (.mb-title-cols mb))
-               ((Tuple start _) start)))
+  (declare %dropdown-rect (MenuBar * UFix * UFix -> wt:Rect))
+  (define (%dropdown-rect mb idx cols)
+    "Align the dropdown under its title, shifting it left to fit both borders."
+    (let (Tuple start _) = (list:nth idx (.mb-title-cols mb)))
     (let count = (%menu-item-count mb idx))
     (let w = (%dropdown-width mb idx))
+    (let x = (if (> cols (+ w 1)) (min start (- cols (+ w 1))) 1))
     (wt:Rect x 1 w count))
 
   (declare %dropdown-width (MenuBar * UFix -> UFix))
   (define (%dropdown-width mb idx)
     "Compute the width of the dropdown content."
-    (%max-item-width (.md-items (%nth-menu mb idx)) 0))
+    (%max-item-width mb (.md-items (%nth-menu mb idx)) 0))
 
-  (declare %max-item-width ((List MenuItem) * UFix -> UFix))
-  (define (%max-item-width items current-max)
+  (declare %max-item-width (MenuBar * List MenuItem * UFix -> UFix))
+  (define (%max-item-width mb items current-max)
     (match items
       ((Nil) (+ current-max 4))
       ((Cons item rest)
-       (let label-len = (cellw:string-cell-width (.mi-label item)))
+       (let label-len = (cellw:string-cell-width (%item-label mb item)))
        (let key-len = (cellw:string-cell-width (.mi-key item)))
        (let total = (+ label-len (if (> key-len 0) (+ key-len 2) 0)))
-       (%max-item-width rest (max current-max total)))))
+       (%max-item-width mb rest (max current-max total)))))
 
   ;;; Rendering: title bar
 
@@ -500,7 +511,7 @@
       ((None) (values))
       ((Some idx)
        (let menu = (%nth-menu mb idx))
-       (let content = (%dropdown-rect mb idx))
+       (let content = (%dropdown-rect mb idx cols))
        (let cx = (.rect-x content))
        (let cy = (.rect-y content))
        (let cw = (.rect-width content))
@@ -510,9 +521,6 @@
        (let by = cy)
        (let bw = (+ cw 2))
        (let bh = (+ ch 2))
-       ;; Clamp to screen
-       (let bx2 = (if (> (+ bx bw) cols) (- cols bw) bx))
-       (let cx2 = (+ bx2 1))
        ;; Styles
        (let bg = (color:Style color:text-fg
                               color:panel-bg
@@ -530,16 +538,16 @@
                                         color:panel-bg
                                         color:AttrNone))
        ;; Draw border
-       (render:draw-box scr (wt:Rect bx2 by bw bh) border-style)
+       (render:draw-box scr (wt:Rect bx by bw bh) border-style)
        ;; Fill content area
-       (render:fill-rect scr (wt:Rect cx2 (+ cy 1) cw ch) #\Space bg)
+       (render:fill-rect scr (wt:Rect cx (+ cy 1) cw ch) #\Space bg)
        ;; Disabled item style
        (let disabled-style = (color:Style color:text-dimmer-fg
                                           color:panel-bg
                                           color:AttrNone))
        ;; Draw items
        (let selected = (cell:read (.mb-selected mb)))
-       (%render-items (.md-items menu) mb scr cx2 (+ cy 1) cw 0 selected
+       (%render-items (.md-items menu) mb scr cx (+ cy 1) cw 0 selected
                       bg sel-style key-style sel-key-style disabled-style)
        ;; Hide cursor while menu is open
        (screen:screen-hide-cursor scr))))
@@ -562,7 +570,7 @@
        ;; Fill the row background
        (render:fill-rect scr (wt:Rect x y w 1) #\Space style)
        ;; Draw label
-       (let label = (<> " " (.mi-label item)))
+       (let label = (<> " " (%item-label mb item)))
        (screen:screen-set-string scr y x label style)
        ;; Draw keybinding right-aligned
        (let kb = (.mi-key item))
