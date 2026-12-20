@@ -3,6 +3,7 @@
   (:local-nicknames
    (#:diag #:mine/protocol/diagnostics)
    (#:app #:mine/app/mine)
+   (#:lifecycle #:mine/protocol/lifecycle)
    (#:session #:mine/app/runtime-session)
    (#:requests #:mine/app/requests)
    (#:buf #:mine/buffer/buffer)

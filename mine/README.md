@@ -129,8 +129,13 @@ make deps      # fetch and patch pinned Common Lisp dependencies into mine/.deps
 make test      # run the mine test suite in development mode
 COALTON_ENV=release make test  # exercise the editor's delivery mode
 make mine      # build the standalone mine executable
+COALTON_ENV=release miser tests/image-smoke.lisp ./mine  # exercise its embedded worlds
 make mine-app  # build the desktop application (requires Node.js and Rust)
 ```
+
+The build saves a headless `mine/runtime` world for each compiler mode, then embeds both in the Release editor. Each world is built in a fresh Miser process, with separate tape caches for Development and Release. Only `mine` (or the desktop `mine-core` sidecar) needs to be installed.
+
+REPLs run without the editor or its protocol client. A fresh worker decompresses the selected world in parallel with `miser-deflate` and runs it from an open temporary file. This needs temporary space for one uncompressed world per worker, but no persistent copy. The OS reclaims the file when the worker exits.
 
 ## License
 

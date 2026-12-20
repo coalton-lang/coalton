@@ -1,44 +1,98 @@
-;;; Run with the saved image: mine --run-lisp-script tests/image-smoke.lisp
-;;; Exercise the production child launcher and transport without starting the TUI.
+;;; Run with: COALTON_ENV=release miser mine/tests/image-smoke.lisp ./mine/mine
+;;; The harness runs in Miser, not inside the delivered editor.
 
-(in-package :cl-user)
-(let ((manager (mine/protocol/lifecycle::make-%runtime-manager)))
-  (unwind-protect
-       (progn
-         (assert (mine/protocol/lifecycle::%runtime-do-start manager))
-         (let* ((connection (mine/protocol/lifecycle::%runtime-manager-connection manager))
-                (stream (mine/protocol/client::%connection-stream connection)))
-           (flet ((send-eval (id source)
-                    (assert (mine/protocol/client:connection-send-checked!
-                             connection (mine/protocol/messages:ReqEval
-                                         (mine/protocol/messages:RequestId id) source "CL-USER" coalton:False))))
-                  (read-until (predicate)
-                    (miser-thread:with-timeout 10
-                      (loop for message = (mine/protocol/server::read-message stream)
-                            do (assert message) when (funcall predicate message) return message))))
-             (send-eval 1 "(defun mine-image-smoke-value () 42) (mine-image-smoke-value)")
-             (let ((reply (read-until (lambda (message) (and (eq ':return (first message)) (= 1 (second message)))))))
-               (assert (eq ':ok (first (third reply))))
-               (assert (equal '(:values ("42"))
-                              (mine/protocol/server::decode-protocol-sexp (second (third reply))))))
-             (mine/protocol/client:connection-finish-request! connection (mine/protocol/messages:RequestId 1))
-             (send-eval 2 "(progn (write-string \"image-loop-started\") (force-output) (loop))")
-             (read-until (lambda (message) (equal '(:notify (:output-chunk 2 "image-loop-started")) message)))
-             (assert (mine/protocol/lifecycle:runtime-interrupt! manager))
-             (read-until (lambda (message) (and (eq ':debug (first message)) (= 2 (second message)))))
-             (assert (mine/protocol/client:connection-send-checked!
-                      connection (mine/protocol/messages:ReqDebugAbort (mine/protocol/messages:RequestId 2))))
-             (assert (equal '(:return 2 (:error "Aborted."))
-                            (read-until (lambda (message) (and (eq ':return (first message)) (= 2 (second message)))))))
-             (mine/protocol/client:connection-finish-request! connection (mine/protocol/messages:RequestId 2))
-             (send-eval 3 "(mine-image-smoke-value)")
-             (let ((reply (read-until (lambda (message) (and (eq ':return (first message)) (= 3 (second message)))))))
-               (assert (equal '(:values ("42"))
-                              (mine/protocol/server::decode-protocol-sexp (second (third reply))))))
-             (mine/protocol/client:connection-finish-request! connection (mine/protocol/messages:RequestId 3))
-             (assert (mine/protocol/lifecycle:runtime-process-alive? manager))
-             (assert (not (mine/protocol/lifecycle:runtime-interrupt! manager)))
-             (format t "~&Saved mine executable: startup, multi-form eval, streaming, scoped interrupt, recovery passed.~%"))))
-    (let ((process (mine/protocol/lifecycle::%runtime-manager-process manager)))
-      (mine/protocol/lifecycle::%runtime-do-stop manager)
-      (when process (miser-sys:process-close process)))))
+(require "asdf")
+(load (merge-pathnames "../coalton-config.lisp" (uiop:pathname-directory-pathname *load-truename*)))
+(asdf:load-system "mine")
+
+(defpackage #:mine-image-smoke
+  (:use #:cl)
+  (:local-nicknames (#:client #:mine/protocol/client)
+                    (#:msg #:mine/protocol/messages)
+                    (#:server #:mine/protocol/server)
+                    (#:runtime #:mine/protocol/lifecycle)))
+(in-package #:mine-image-smoke)
+
+(defun read-until (connection predicate)
+  (miser-thread:with-timeout 15
+    (loop :for message = (server::read-message (client::%connection-stream connection))
+          :do (assert message)
+          :when (funcall predicate message) :return message
+          :when (eq ':debug (first message)) :do (error "Unexpected debugger: ~S" message))))
+
+(defun request (connection request)
+  (assert (client:connection-send-checked! connection request))
+  (let* ((id (client::%connection-foreground-request-id connection))
+         (reply (read-until connection (lambda (m) (and (eq ':return (first m)) (eql id (second m)))))))
+    (client:connection-finish-request! connection (msg:RequestId id))
+    (assert (eq ':ok (first (third reply))) () "Request failed: ~S" reply)
+    (server::decode-protocol-sexp (second (third reply)))))
+
+(defun check-interruption (manager connection)
+  (assert (equal '(:values ("42"))
+                 (request connection (msg:ReqEval (msg:RequestId 1)
+                                      "(defun mine-image-smoke-value () 42) (mine-image-smoke-value)"
+                                      "CL-USER" coalton:False))))
+  (assert (client:connection-send-checked!
+           connection (msg:ReqEval (msg:RequestId 2)
+                       "(progn (write-string \"image-loop-started\") (force-output) (loop))"
+                       "CL-USER" coalton:False)))
+  (read-until connection (lambda (m) (equal '(:notify (:output-chunk 2 "image-loop-started")) m)))
+  (assert (runtime:runtime-interrupt! manager))
+  (read-until connection (lambda (m) (and (eq ':debug (first m)) (eql 2 (second m)))))
+  (assert (client:connection-send-checked! connection (msg:ReqDebugAbort (msg:RequestId 2))))
+  (let ((reply (read-until connection (lambda (m) (and (eq ':return (first m)) (eql 2 (second m)))))))
+    (assert (eq ':error (first (third reply)))))
+  (client:connection-finish-request! connection (msg:RequestId 2))
+  (assert (equal '(:values ("42"))
+                 (request connection (msg:ReqEval (msg:RequestId 3)
+                                      "(mine-image-smoke-value)" "CL-USER" coalton:False))))
+  (assert (runtime:runtime-process-alive? manager))
+  (assert (not (runtime:runtime-interrupt! manager))))
+
+(defun check-compiler (connection development-p)
+  (let ((mode (request connection
+                       (msg:ReqEval (msg:RequestId 4)
+                        "(assert (equal (miser-sys:program-arguments) '(\"--runtime-server\")))
+                         (values (coalton-impl/settings:coalton-release-p)
+                                 (remove-if-not #'find-package
+                                  '(#:mine/app/mine #:mine/pane/editor #:mine/bindings/terminal
+                                    #:mine/bindings/process #:mine/protocol/client
+                                    #:mine/protocol/lifecycle #:mine/protocol/messages #:mine/protocol/wire)))"
+                        "CL-USER" coalton:False))))
+    (assert (equal (if development-p '(:values ("NIL" "NIL")) '(:values ("T" "NIL"))) mode)))
+  (flet ((beam (id text)
+           (request connection (msg:ReqCompileString (msg:RequestId id) text
+                                "buffer://mode" "COALTON-USER" 0 0 coalton:True)))
+         (quick (id)
+           (let ((reply (request connection (msg:ReqQuickResult (msg:RequestId id)
+                                              "(mine-caller 41)" "COALTON-USER" coalton:True))))
+             (assert (eq ':quick-result (first reply)))
+             (getf (rest reply) ':values))))
+    ;; Release can fold a scalar binding into its caller. Development must
+    ;; read the current binding even when only the binding is beamed again.
+    (beam 5 "(coalton-toplevel
+               (declare mine-offset Integer)
+               (define mine-offset 1)
+               (define (mine-caller x) (+ x mine-offset)))")
+    (assert (equal '("42") (quick 6)))
+    (when development-p
+      (beam 7 "(coalton-toplevel
+                 (declare mine-offset Integer)
+                 (define mine-offset 2))")
+      (assert (equal '("43") (quick 8))))))
+
+;; REEXEC-PROGRAM normally gets the editor path from argv[0].
+(let ((miser-sys:*command-line* (list (namestring (truename (first (miser-sys:program-arguments))))))
+      (manager (runtime:runtime-manager-new)))
+  (assert (eq runtime:Development (runtime:runtime-mode manager)))
+  (dolist (mode (list runtime:Development runtime:Release))
+    (runtime:runtime-set-mode! manager mode)
+    (assert (runtime:runtime-start! manager))
+    (let ((connection (runtime::%runtime-manager-connection manager)))
+      (unwind-protect
+           (progn
+             (check-interruption manager connection)
+             (check-compiler connection (eq mode runtime:Development)))
+        (runtime:runtime-stop! manager))
+      (format t "~&Saved mine executable: ~A passed.~%" (runtime:compiler-mode-name mode)))))

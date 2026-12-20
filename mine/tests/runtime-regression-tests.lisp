@@ -984,7 +984,7 @@
     (uiop:with-temporary-file (:stream errors :pathname error-path :type "log")
       (finish-output errors)
       :close-stream
-      (let ((manager (mine/protocol/lifecycle::make-%runtime-manager)))
+      (let ((manager (lifecycle::make-%runtime-manager)))
         (unwind-protect
              (handler-case
                  (%call-with-replaced-runtime-function
@@ -1194,7 +1194,7 @@
           "Replacement runtime was not usable: ~S" reply))))))
 
 (defun check-runtime-failed-start-cleans-child ()
-  (let ((manager (mine/protocol/lifecycle::make-%runtime-manager))
+  (let ((manager (lifecycle::make-%runtime-manager))
         (process nil))
     (unwind-protect
          (%call-with-replaced-runtime-function
@@ -1224,7 +1224,7 @@
         (miser-sys:process-wait process)
         (miser-sys:process-close process))))
   ;; Also verify the startup pipe read itself enforces the timeout on a silent child.
-  (let ((manager (mine/protocol/lifecycle::make-%runtime-manager))
+  (let ((manager (lifecycle::make-%runtime-manager :mode lifecycle:Release))
         (process nil))
     (unwind-protect
          (%call-with-replaced-runtime-function

@@ -4184,11 +4184,6 @@ TreeFile other than an .asd file, which the tree lists before the sources."
                   (cl:mapcar #'cl:identity miser-sys:*command-line*)))
     (let best-effort = (any (fn (a) (== a "--best-effort")) args))
     (cond
-      ((any (fn (a) (== a "--runtime-server")) args)
-       ;; Runtime server mode (no TUI)
-       (lisp (-> Void) ()
-         (mine/runtime/server-main:main)
-         (cl:values)))
       ((any (fn (a) (== a "--run-lisp-script")) args)
        ;; Run a Lisp script in this image (no TUI)
        (lisp (-> Void) ()

@@ -1,7 +1,7 @@
 ;;;; package.lisp -- CL binding and runtime package definitions for mine.
 ;;;;
 ;;;; Only defines packages needed by mine/runtime (the server-only system).
-;;;; Editor-only binding packages (terminal) define their own packages in
+;;;; Editor-only bindings (process and terminal) define their own packages in
 ;;;; their respective .lisp files.
 
 ;;; CL binding packages (used via `lisp` escape from Coalton)
@@ -16,16 +16,6 @@
    #:socket-close
    #:socket-local-port
    #:+socket-error+))
-
-(defpackage #:mine/bindings/process
-  (:use #:cl)
-  (:export
-   #:reexec-program
-   #:spawn-subprocess
-   #:process-alive-p
-   #:process-kill
-   #:process-wait
-   #:process-exit-code))
 
 (defpackage #:mine/bindings/thread
   (:use #:cl)
@@ -74,6 +64,9 @@
 
 (defpackage #:mine/runtime/asdf
   (:use #:cl)
+  (:import-from #:mine/runtime/asdf-setup
+                #:project-directory
+                #:initialize-project-source-registry)
   (:export
    #:project-directory
    #:register-project-roots

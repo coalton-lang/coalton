@@ -2,10 +2,13 @@
   (:use #:coalton #:coalton-prelude)
   (:local-nicknames
    (#:client #:mine/protocol/client)
-   (#:cell #:coalton/cell))
+   (#:proc #:mine/bindings/process))
   (:export
+   #:CompilerMode #:Development #:Release
+   #:compiler-mode-name #:other-compiler-mode
    #:RuntimeManager
    #:runtime-manager-new
+   #:runtime-mode #:runtime-set-mode!
    #:runtime-start!
    #:runtime-stop!
    #:runtime-interrupt!
@@ -14,9 +17,29 @@
 
 (in-package #:mine/protocol/lifecycle)
 
+(coalton-toplevel
+  (repr :enum)
+  (derive Eq)
+  (define-type CompilerMode
+    Development
+    Release)
+
+  (declare compiler-mode-name (CompilerMode -> String))
+  (define (compiler-mode-name mode)
+    (match mode
+      ((Development) "Development")
+      ((Release) "Release")))
+
+  (declare other-compiler-mode (CompilerMode -> CompilerMode))
+  (define (other-compiler-mode mode)
+    (match mode
+      ((Development) Release)
+      ((Release) Development))))
+
 ;;; CL-side struct holding the runtime manager's mutable state.
 
 (cl:defstruct %runtime-manager
+  (mode Development)
   (connection (cl:the cl:t (cl:or)) :type cl:t)
   (background-connection (cl:the cl:t (cl:or)) :type cl:t)
   (process    (cl:the cl:t (cl:or)) :type cl:t)
@@ -35,8 +58,8 @@
      :port port
      :active cl:t)))
 
-(cl:defvar *runtime-start-timeout-seconds* 5
-  "Maximum seconds to wait for the runtime child to print its listen port.")
+(cl:defvar *runtime-start-timeout-seconds* 30
+  "Allow time for the child to inflate its world and print its listen port.")
 
 (cl:defun %runtime-do-start (mgr)
   "Start a runtime subprocess and connect. Returns T on success, NIL on failure."
@@ -44,15 +67,13 @@
   ;; this manager before replacing its handles with a new runtime.
   (%runtime-do-stop mgr)
   (cl:handler-case
-      (cl:let* ((abspath (mine/bindings/process:reexec-program))
-                (proc (mine/bindings/process:spawn-subprocess
-                       abspath
-                       (cl:list "--runtime-server")))
-                (stdout (miser-sys:process-output proc)))
-        (cl:setf (%runtime-manager-process mgr) proc)
-        (cl:setf (%runtime-manager-running mgr) cl:t)
+      (cl:let ((proc (proc:spawn-worker (cl:eq (%runtime-manager-mode mgr) Development)
+                                        (cl:list "--runtime-server"))))
+        (cl:setf (%runtime-manager-process mgr) proc
+                 (%runtime-manager-running mgr) cl:t)
         ;; Read port with timeout
-        (cl:let* ((port-line (miser-thread:with-timeout *runtime-start-timeout-seconds*
+        (cl:let* ((stdout (miser-sys:process-output proc))
+                  (port-line (miser-thread:with-timeout *runtime-start-timeout-seconds*
                                (cl:read-line stdout cl:nil cl:nil)))
                   (port (cl:if port-line
                                (cl:parse-integer port-line :junk-allowed cl:t)
@@ -96,18 +117,14 @@
         (cl:error () cl:nil))
       (cl:setf (mine/protocol/client::%connection-stream conn) cl:nil)))
   (cl:let ((proc (%runtime-manager-process mgr)))
+    (cl:setf (%runtime-manager-connection mgr) cl:nil
+             (%runtime-manager-background-connection mgr) cl:nil
+             (%runtime-manager-process mgr) cl:nil
+             (%runtime-manager-port mgr) 0
+             (%runtime-manager-running mgr) cl:nil)
     (cl:when proc
-      (cl:handler-case (mine/bindings/process:process-kill proc)
-        (cl:error () cl:nil))
-      (cl:handler-case (miser-sys:process-wait proc)
-        (cl:error () cl:nil))
-      (cl:handler-case (miser-sys:process-close proc)
-        (cl:error () cl:nil))))
-  (cl:setf (%runtime-manager-connection mgr) cl:nil)
-  (cl:setf (%runtime-manager-background-connection mgr) cl:nil)
-  (cl:setf (%runtime-manager-process mgr) cl:nil)
-  (cl:setf (%runtime-manager-port mgr) 0)
-  (cl:setf (%runtime-manager-running mgr) cl:nil)
+      (cl:unwind-protect (proc:reap-worker proc)
+        (miser-sys:process-close proc))))
   (cl:values))
 
 (cl:defun %runtime-do-interrupt (mgr)
@@ -168,6 +185,20 @@
     "Create a new runtime manager."
     (lisp (-> RuntimeManager) ()
       (make-%runtime-manager)))
+
+  (declare runtime-mode (RuntimeManager -> CompilerMode))
+  (define (runtime-mode mgr)
+    (lisp (-> CompilerMode) (mgr)
+      (%runtime-manager-mode mgr)))
+
+  (declare runtime-set-mode! (RuntimeManager * CompilerMode -> Void))
+  (define (runtime-set-mode! mgr mode)
+    "Select the next world only after retiring the previous one."
+    (lisp (-> Void) (mgr mode)
+      (cl:when (%runtime-manager-process mgr)
+        (cl:error "Stop the runtime before changing its compiler mode."))
+      (cl:setf (%runtime-manager-mode mgr) mode)
+      (cl:values)))
 
   ;;; Start
 

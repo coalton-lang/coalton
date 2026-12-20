@@ -3,6 +3,18 @@
 ;;;; Thin wrappers around miser-sys:run-program for use from Coalton
 ;;;; via the `lisp` escape hatch.
 
+(defpackage #:mine/bindings/process
+  (:use #:cl)
+  (:export
+   #:reexec-program
+   #:spawn-subprocess
+   #:spawn-worker
+   #:reap-worker
+   #:process-alive-p
+   #:process-kill
+   #:process-wait
+   #:process-exit-code))
+
 (in-package #:mine/bindings/process)
 
 ;;; Launcher resolution
@@ -52,6 +64,12 @@ Returns the miser-sys:process object."
                          :error (if merge-stderr ':output ':stream)
                          :search t))
 
+(defun spawn-worker (development-p args &rest options)
+  "Select a headless world for both runtime servers and project builds."
+  (apply #'spawn-subprocess (reexec-program)
+         (cons (if development-p "--development" "--release") args)
+         options))
+
 ;;; Queries
 
 (defun process-alive-p (process)
@@ -86,3 +104,8 @@ On Windows, terminates immediately."
   "Non-blocking wait: check whether PROCESS has exited.
 Returns T if the process has exited, NIL if still running."
   (not (miser-sys:process-alive-p process)))
+
+(defun reap-worker (process)
+  "Stop PROCESS and wait for it to exit before closing its pipes."
+  (unwind-protect (process-kill process)
+    (miser-sys:process-wait process)))
