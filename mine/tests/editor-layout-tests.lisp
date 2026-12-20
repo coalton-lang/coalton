@@ -577,6 +577,26 @@
                                            'string)))
             "Dragging the help scrollbar to its end did not show the end of the help")))
 
+(defun check-help-dispatch-boundary ()
+  (let* ((runtime (term::make-%terminal-input-runtime))
+         (terminal (%test-terminal 80 24 runtime))
+         (queue (term::%terminal-input-runtime-mailbox runtime))
+         (next (input:IEvKey (input:KeyChar #\x) input:ModNone))
+         (frames 0)
+         (*standard-output* (make-broadcast-stream)))
+    (dolist (key (list input:KeyUp input:KeyDown input:KeyDown input:KeyUp input:KeyEnter))
+      (miser-concurrency:send-message queue (input:IEvKey key input:ModNone)))
+    (miser-concurrency:send-message queue next)
+    (%call-with-replaced-runtime-function
+     'mine/bindings/terminal:terminal-flush
+     (lambda () (incf frames) (values))
+     (lambda ()
+       (miser-thread:with-timeout 5
+         (%check (eq coalton:False (mine/app/help:show-help! terminal)) "Enter should close Help"))))
+    (%check (= 2 frames) "Expected the opening and final Help frames, got ~D" frames)
+    (%check (eq next (miser-concurrency:receive-message-no-hang queue))
+            "Help consumed the first editor key after dismissal")))
+
 (defun %highlighted-delimiters (text position)
   "Render TEXT with the cursor at POSITION and return the indexes drawn as matched delimiters."
   (with-test-directory (directory)
@@ -623,6 +643,7 @@
   (check-repl-input-mouse-selection-copies)
   (check-open-files-scrollbar-scrolls-the-list)
   (check-help-scrollbar-can-be-dragged)
+  (check-help-dispatch-boundary)
   (check-editor-highlights-delimiters-like-show-paren-mode)
   t)
 

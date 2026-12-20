@@ -17,6 +17,7 @@
    #:terminal-flush
    #:terminal-clear-screen
    #:terminal-dispatch-input!
+   #:terminal-dispatch-until!
    #:terminal-wait-for-key
    #:terminal-pause-input!
    #:terminal-resume-input!
@@ -130,7 +131,8 @@
             ((cl:eq message *terminal-eof-message*)
              (cl:error 'terminal-eof))
             ((cl:not (cl:eq message *terminal-wakeup-message*))
-             (call-coalton-function handler message)))))))
+             (cl:when (cl:eq True (call-coalton-function handler message))
+               (cl:return))))))))
   (cl:values))
 
 (cl:defun %terminal-input-runtime-read-one (runtime)
@@ -494,12 +496,18 @@ For the input thread or, while that thread is paused, the keyboard debugger."
     (let timeout = (lisp (-> (Optional UFix)) () #+win32 (Some 100) #-win32 None))
     (snd (terminal-poll-input! term timeout)))
 
-  (declare terminal-dispatch-input! (Terminal * Optional UFix * (input:InputEvent -> Void) -> Void))
-  (define (terminal-dispatch-input! term timeout-ms handler)
-    "Wait for an event, wakeup or redraw deadline, then dispatch one batch in order."
+  (declare terminal-dispatch-until! (Terminal * Optional UFix * (input:InputEvent -> Boolean) -> Void))
+  (define (terminal-dispatch-until! term timeout-ms handler)
+    "Dispatch one batch in order. Stop when HANDLER returns True, leaving
+later events in the mailbox for the next consumer."
     (let runtime = (.terminal-input-runtime term))
     (lisp (-> Void) (runtime timeout-ms handler)
       (%terminal-input-runtime-dispatch runtime (%timeout-ms timeout-ms) handler)))
+
+  (declare terminal-dispatch-input! (Terminal * Optional UFix * (input:InputEvent -> Void) -> Void))
+  (define (terminal-dispatch-input! term timeout-ms handler)
+    "Wait for an event, wakeup or redraw deadline, then dispatch one batch in order."
+    (terminal-dispatch-until! term timeout-ms (fn (event) (handler event) False)))
 
   ;;; Blocking key read (for modal dialogs)
 
