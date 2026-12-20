@@ -105,6 +105,40 @@
       (env::update-environment updated)
       (is (= 1 (length updates))))))
 
+(deftest replay-reserves-type-variables-in-code ()
+  (let* ((entry:*global-environment* (tc:make-default-environment))
+         (var (tc:make-variable))
+         (updater (entry::with-environment-updates log
+                    (tc:set-code entry:*global-environment* 'test-code
+                                 (ast:make-node-global-variable :value 'x :type var))
+                    (entry::make-environment-updater log)))
+         (tc:*next-variable-id* 0))
+    (eval updater)
+    (let ((fresh (tc:make-variable)))
+      (is (> (tc:tyvar-id fresh) (tc:tyvar-id var)))
+      (eval updater)
+      (is (> (tc:tyvar-id (tc:make-variable)) (tc:tyvar-id fresh))))))
+
+(deftest replay-freshens-specializations-apart ()
+  (let ((entry:*global-environment* (tc:make-default-environment)))
+    (flet ((updater (name input)
+             (entry::with-environment-updates log
+               (tc:add-specialization
+                entry:*global-environment*
+                (tc:make-specialization-entry
+                 :from 'original :to name
+                 :to-ty (tc:make-function-type* (list input) tc:*integer-type*)))
+               (entry::make-environment-updater log))))
+      (let* ((general (updater 'general (tc:make-variable)))
+             ;; An imported variable can be ahead of the compiling image's counter.
+             (var (tc:make-tyvar :id (1+ tc:*next-variable-id*) :kind tc:+kstar+))
+             (specific (updater 'specific (tc:apply-type-argument tc:*list-type* var)))
+             (tc:*next-variable-id* (tc:tyvar-id var)))
+        (eval general)
+        ;; Reusing VAR while freshening GENERAL would turn the overlap
+        ;; check into a spurious occurs check against (List VAR).
+        (signals tc:overlapping-specialization-error (eval specific))))))
+
 (deftest gadt-evidence-redefinition ()
   ;; Inspect compiler environments only. In particular, never call code
   ;; compiled against one version after accepting an incompatible version.
@@ -266,8 +300,8 @@
     (codegen-test-compile
      "(define-class (PersistSelection :a)
         (persist-selection (:a -> Integer)))
-      (define-instance (PersistSelection Integer)
-        (define (persist-selection x) x))")
+      (define-instance (PersistSelection (List :a))
+        (define (persist-selection _) 42))")
     (let ((base entry:*global-environment*)
           (class (find-symbol "PERSISTSELECTION" *package*)))
       (flet ((selections ()
@@ -276,14 +310,18 @@
                  (tc:environment-instance-environment entry:*global-environment*))
                 class :no-error t)))
         (uiop:with-temporary-file (:stream out :pathname input :type "lisp")
-          (write-string "(cl:defun probe () (coalton (persist-selection (the Integer 42))))" out)
+          (write-string "(cl:defun probe () (coalton (persist-selection Nil)))" out)
           :close-stream
           (uiop:with-temporary-file (:pathname output :type (pathname-type (compile-file-pathname input)))
             (compile-file input :output-file output)
             (setf entry:*global-environment* base)
             (is (null (selections)))
-            (load output)
-            (is (selections))))))))
+            (let ((tc:*next-variable-id* 0))
+              (load output)
+              (let* ((selection (find-if #'tc:ty-predicate-p (selections) :key #'first))
+                     (var (first (tc:type-variables (first selection)))))
+                (is var)
+                (is (> (tc:tyvar-id (tc:make-variable)) (tc:tyvar-id var)))))))))))
 
 #+sbcl
 (deftest test-compiled-instance-interface ()

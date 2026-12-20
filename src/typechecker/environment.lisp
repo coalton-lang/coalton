@@ -286,6 +286,7 @@
    #:distinct-superclass-predicates         ; FUNCTION
    #:possible-suppliers                     ; FUNCTION
    #:solve-fundeps                          ; FUNCTION
+   #:max-type-variable-id                   ; FUNCTION
    #:synchronize-type-variable-counter      ; FUNCTION
    #:extract-delivery-metadata              ; FUNCTION
    ))
@@ -1779,16 +1780,11 @@ constructor instead of MAKE-<name>."
 (defmethod type-variables ((env environment))
   (type-variables (environment-value-environment env)))
 
-(defun synchronize-type-variable-counter (env)
-  "Advance `*next-variable-id*` past any tyvar IDs stored in ENV.
-
-Compiled environment updates can reload typechecker structures whose tyvar IDs
-were chosen in a previous image. When the fresh-variable counter is reset in a
-new image, those persisted IDs can collide with newly inferred tyvars and cause
-unrelated substitutions to alias each other. Shared type structures are scanned
-only once."
-  (declare (type environment env)
-           (values null &optional))
+(defun max-type-variable-id (objects)
+  "Return the greatest tyvar ID in a sequence of typechecker objects, or -1.
+Scan shared structures only once."
+  (declare (type sequence objects)
+           (values fixnum &optional))
   (let ((max-id -1)
         (visited (make-hash-table :test #'eq)))
     (labels ((scan (object)
@@ -1905,13 +1901,18 @@ only once."
                  (cons
                   (scan (car object))
                   (scan (cdr object)))
-                 (list
-                  (dolist (entry object)
-                    (scan entry)))
+                 (simple-vector
+                  (map nil #'scan object))
                  (t nil))))
-      (scan env)
-      (ensure-next-variable-id-at-least max-id))
-    nil))
+      (map nil #'scan objects))
+    max-id))
+
+(defun synchronize-type-variable-counter (env)
+  "Advance `*next-variable-id*` past tyvar IDs in a restored environment.
+Older compiled updates call this after replay. New updates carry their own bound."
+  (declare (type environment env)
+           (values null &optional))
+  (ensure-next-variable-id-at-least (max-type-variable-id (list env))))
 
 (defun extract-delivery-metadata (env)
   "Extract compact runtime source-name maps and Coalton symbol sets from ENV

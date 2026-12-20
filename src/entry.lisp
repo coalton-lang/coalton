@@ -323,6 +323,12 @@
   (declare (ignore environment))
   (selection-load-action-form action))
 
+(defun make-type-variable-reservation (metadata)
+  ;; The allocator covers generated code as well as typechecker structures.
+  ;; Check just this batch for IDs imported from another image.
+  `(tc:ensure-next-variable-id-at-least
+    ,(max (1- tc:*next-variable-id*) (tc:max-type-variable-id metadata))))
+
 (defun expression-entry-point (node)
   (check-compiler-metadata-available 'expression-entry-point)
   (let* ((selections nil)
@@ -336,6 +342,7 @@
     (setf *global-environment* (tc:register-instance-selections *global-environment* selections))
     (let ((register `(progn
                        (check-compiler-metadata-available ':load)
+                       ,(make-type-variable-reservation selections)
                        (setf *global-environment*
                              (tc:register-instance-selections *global-environment*
                                                               ,(util:runtime-quote selections)))
@@ -421,6 +428,8 @@ contexts mention variables determined only by functional dependencies."
                              :when (eq fn 'tc:set-type) :collect name))))
     `(progn
        (check-compiler-metadata-available ':load)
+       ;; Overlap checks can allocate fresh variables during replay.
+       ,(make-type-variable-reservation updates)
        (let ((env *global-environment*)
              (tc:*defer-instance-validation* t)
              (tc:*changed-instance-classes* nil))
@@ -430,7 +439,7 @@ contexts mention variables determined only by functional dependencies."
          ,@(when type-names
              `((tc:validate-gadt-redefinitions *global-environment* env ',type-names)))
          (setf *global-environment* env)
-         (tc:synchronize-type-variable-counter env)))))
+         nil))))
 
 (defun compile-coalton-toplevel (program)
   "Compile PROGRAM and return a single form suitable for direct inclusion by Lisp compiler. For implementing coalton-toplevel macro."
