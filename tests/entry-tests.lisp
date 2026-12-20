@@ -14,7 +14,7 @@
             :while form
             :collect form))))
 
-#+sbcl
+#+(or sbcl miser)
 (deftest test-compiler-fasls-across-modes ()
   "Load this compiler's FASLs in a fresh Lisp targeting the other mode."
   (let ((release-p (not (coalton-impl/settings:coalton-release-p)))
@@ -22,17 +22,18 @@
         (fasls (asdf:input-files 'asdf:monolithic-compile-bundle-op "coalton-compiler")))
     (uiop:with-temporary-file (:stream out :pathname script :type "lisp")
       (with-standard-io-syntax
-        (print '(require ':asdf) out)
+        (print '(require "asdf") out)
+        (print `(setf (uiop:getenv "COALTON_ENV") ,(if release-p "release" "development")) out)
         (print `(mapc #'load ',fasls) out)
         (print `(assert (eq (coalton-impl/settings:coalton-release-p) ,release-p)) out))
       :close-stream
       (finishes
         (uiop:run-program
+         #+sbcl
          (list (namestring sb-ext:*runtime-pathname*) "--noinform" "--no-userinit"
                "--no-sysinit" "--script" (namestring script))
-         :environment (cons (if release-p "COALTON_ENV=release" "COALTON_ENV=development")
-                            (remove-if (lambda (s) (uiop:string-prefix-p "COALTON_ENV=" s))
-                                       (sb-ext:posix-environ)))
+         #+miser
+         (list (namestring (miser-sys:executable-pathname)) (namestring script))
          :output *standard-output* :error-output *error-output*)))))
 
 (deftest test-compile-to-lisp ()
