@@ -967,6 +967,7 @@
       (dolist (form
                 (append
                  (list '(require "asdf")
+                       `(asdf:initialize-output-translations ',asdf:*output-translations-parameter*)
                        `(asdf:initialize-source-registry
                          '(:source-registry
                            ,@(mapcar (lambda (path) (list ':directory path))

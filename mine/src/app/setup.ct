@@ -175,14 +175,15 @@
   (declare draw-options (screen:Screen * UFix * UFix * (List String) * UFix -> Void))
   (define (draw-options scr row center-col options selected)
     "Draw a vertical list of options with SELECTED highlighted."
-    (match options
-      ((Nil) (values))
-      ((Cons opt rest)
-       (let marker = (if (== selected 0) " > " "   "))
-       (let style = (if (== selected 0) style-selected style-normal))
-       (screen:screen-set-string scr row center-col marker style-bold)
-       (screen:screen-set-string scr row (+ center-col 3) opt style)
-       (draw-options scr (+ row 1) center-col rest (- selected 1)))))
+    (rec draw ((remaining options) (index 0))
+      (match remaining
+        ((Nil) (values))
+        ((Cons opt rest)
+         (let active = (== index selected))
+         (screen:screen-set-string scr (+ row index) center-col (if active " > " "   ") style-bold)
+         (screen:screen-set-string scr (+ row index) (+ center-col 3) opt
+                                   (if active style-selected style-normal))
+         (draw rest (+ index 1))))))
 
   ;;; Exit keys
 

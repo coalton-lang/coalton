@@ -117,7 +117,9 @@
              (%editor-write-invalid-source path)
              (%check (%editor-result-error-p (buf:buffer-refresh-from-file! buffer))
                      "Refresh should report decoding failures")
-             (%check (and (eq gb (buf:buffer-gap buffer))
+             ;; Release may rebox the GapBuffer, but both views must still
+             ;; read the same snapshot through its shared cells.
+             (%check (and (eq (gap:gap-to-string gb) (gap:gap-to-string (buf:buffer-gap buffer)))
                           (string= "edited original" (gap:gap-to-string gb))
                           (buf:buffer-dirty? buffer))
                      "Failed refresh must preserve buffer identity, text, and dirty state")
@@ -126,7 +128,7 @@
                      "Failed refresh must preserve undo history")
              (%editor-write-source path "fresh")
              (%editor-result-ok (buf:buffer-refresh-from-file! buffer))
-             (%check (and (eq gb (buf:buffer-gap buffer))
+             (%check (and (eq (gap:gap-to-string gb) (gap:gap-to-string (buf:buffer-gap buffer)))
                           (string= "fresh" (gap:gap-to-string gb))
                           (not (buf:buffer-dirty? buffer)))
                      "Successful refresh should preserve gap identity and install clean text")

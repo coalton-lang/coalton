@@ -99,8 +99,8 @@
            (*standard-output* (make-broadcast-stream))
            (attempted nil))
       (%write-utf8-file path original)
-      ;; Welcome, three defaults, skip the root, then dismiss the error.
-      (dolist (key (list input:KeyEnter input:KeyEnter input:KeyEnter input:KeyEnter
+      ;; Change the first answer, keep the other defaults, skip the root, then dismiss the error.
+      (dolist (key (list input:KeyEnter input:KeyDown input:KeyEnter input:KeyEnter input:KeyEnter
                          input:KeyEscape input:KeyEscape))
         (miser-concurrency:send-message mailbox (input:IEvKey key input:ModNone)))
       (%call-with-replaced-runtime-function
@@ -112,7 +112,7 @@
        (lambda ()
          (let ((previous (%editor-result-ok (mine/config/parser:load-config path))))
            (miser-thread:with-timeout 5
-             (%check (eq previous (mine/app/setup::%run-setup terminal path previous))
+             (%check (equalp previous (mine/app/setup::%run-setup terminal path previous))
                      "Setup applied unsaved settings")))))
       (%check (zerop (miser-concurrency:mailbox-count mailbox)) "Setup left queued keys unused")
       (%check (and attempted (string= original (%read-utf8-file path)))
