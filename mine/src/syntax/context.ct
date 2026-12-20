@@ -18,7 +18,7 @@
    #:SourceContext
    #:source-text #:source-tokens #:source-forms #:source-completeness
    #:token-kind #:token-start #:token-end #:token-complete? #:form-kind
-   #:scan-source #:source-class-at #:source-input-ready? #:token-text #:form-text
+   #:scan-source #:same-snapshot? #:source-class-at #:source-input-ready? #:token-text #:form-text
    #:form-head #:form-start #:form-end #:form-children #:form-complete?
    #:source-package-before #:source-enclosing-head
    #:source-outer-form-range #:source-smallest-list-range
@@ -30,15 +30,18 @@
 
 (coalton-toplevel
 
+  (repr :enum)
   (derive Eq)
   (define-type SourceClass
     SourceCode SourceString SourceLineComment SourceBlockComment
     SourceCharacter SourceEscapedSymbol)
 
+  (repr :enum)
   (derive Eq)
   (define-type Delimiter
     ParenDelimiter BracketDelimiter VectorDelimiter)
 
+  (repr :enum)
   (derive Eq)
   (define-type Completeness
     SourceComplete SourceIncomplete SourceMalformed)
@@ -131,15 +134,15 @@
 
   ;; The scanner never invokes the Lisp reader. It accepts unfinished editor
   ;; input, retaining both its spans and the state at the end of each literal.
-  (declare string-end (String * UFix -> Tuple UFix Boolean))
+  (declare string-end (String * UFix -> UFix * Boolean))
   (define (string-end text pos)
     (match (str:ref text pos)
-      ((None) (Tuple pos False))
+      ((None) (values pos False))
       ((Some #\\)
        (if (< (+ pos 1) (str:length text))
            (string-end text (+ pos 2))
-           (Tuple (+ pos 1) False)))
-      ((Some #\") (Tuple (+ pos 1) True))
+           (values (+ pos 1) False)))
+      ((Some #\") (values (+ pos 1) True))
       (_ (string-end text (+ pos 1)))))
 
   (declare comment-end (String * UFix -> UFix))
@@ -149,29 +152,29 @@
       ((Some #\Newline) pos)
       (_ (comment-end text (+ pos 1)))))
 
-  (declare block-end (String * UFix * UFix -> Tuple UFix Boolean))
+  (declare block-end (String * UFix * UFix -> UFix * Boolean))
   (define (block-end text pos depth)
     (cond
-      ((== depth 0) (Tuple pos True))
-      ((>= pos (str:length text)) (Tuple pos False))
+      ((== depth 0) (values pos True))
+      ((>= pos (str:length text)) (values pos False))
       ((and (char-at? text pos #\#) (char-at? text (+ pos 1) #\|))
        (block-end text (+ pos 2) (+ depth 1)))
       ((and (char-at? text pos #\|) (char-at? text (+ pos 1) #\#))
        (block-end text (+ pos 2) (- depth 1)))
       (True (block-end text (+ pos 1) depth))))
 
-  (declare symbol-end (String * UFix * Boolean * Boolean -> Tuple3 UFix Boolean Boolean))
+  (declare symbol-end (String * UFix * Boolean * Boolean -> UFix * Boolean * Boolean))
   (define (symbol-end text pos in-bars escaped)
     (match (str:ref text pos)
-      ((None) (Tuple3 pos (not in-bars) escaped))
+      ((None) (values pos (not in-bars) escaped))
       ((Some #\\)
        (if (< (+ pos 1) (str:length text))
            (symbol-end text (+ pos 2) in-bars True)
-           (Tuple3 (+ pos 1) False True)))
+           (values (+ pos 1) False True)))
       ((Some #\|) (symbol-end text (+ pos 1) (not in-bars) True))
       ((Some ch)
        (if (and (not in-bars) (delimiter? ch))
-           (Tuple3 pos True escaped)
+           (values pos True escaped)
            (symbol-end text (+ pos 1) in-bars escaped)))))
 
   (declare plain-atom-end (String * UFix -> UFix))
@@ -190,37 +193,54 @@
            pos))
       ((None) pos)))
 
-  (declare short-lambda-end (String * UFix -> Tuple UFix Completeness))
+  (declare short-lambda-end (String * UFix -> UFix * Completeness))
   (define (short-lambda-end text pos)
     (match (str:ref text pos)
-      ((None) (Tuple pos SourceIncomplete))
-      ((Some #\.) (Tuple (+ pos 1) SourceComplete))
+      ((None) (values pos SourceIncomplete))
+      ((Some #\.) (values (+ pos 1) SourceComplete))
       ((Some ch)
        (if (or (char:alpha? ch) (== ch #\_))
            (short-lambda-end text (+ pos 1))
-           (Tuple pos SourceMalformed)))))
+           (values pos SourceMalformed)))))
+
+  ;; Only the spans vary from occurrence to occurrence.
+  (define plain-symbol (SymbolToken False))
+  (define escaped-symbol (SymbolToken True))
+  (define open-paren (OpenToken ParenDelimiter))
+  (define close-paren (CloseToken ParenDelimiter))
+  (define open-bracket (OpenToken BracketDelimiter))
+  (define close-bracket (CloseToken BracketDelimiter))
+  (define open-vector (OpenToken VectorDelimiter))
+  (define prefix (PrefixToken 1))
+  (define feature-prefix (PrefixToken 2))
+  (define line-comment (CommentToken SourceLineComment))
+  (define block-comment (CommentToken SourceBlockComment))
+
+  (declare scan-symbol (String * UFix * Boolean -> SourceToken))
+  (define (scan-symbol text pos dispatch-complete)
+    (let (values end complete escaped) = (symbol-end text pos False False))
+    (SourceToken (if escaped escaped-symbol plain-symbol) pos end (and complete dispatch-complete)))
 
   (declare scan-token (String * UFix -> SourceToken))
   (define (scan-token text pos)
     (let len = (str:length text))
     (match (str:ref text pos)
-      ((Some #\;) (SourceToken (CommentToken SourceLineComment) pos (comment-end text pos) True))
+      ((Some #\;) (SourceToken line-comment pos (comment-end text pos) True))
       ((Some #\")
-       (match (string-end text (+ pos 1))
-         ((Tuple end complete) (SourceToken StringToken pos end complete))))
-      ((Some #\() (SourceToken (OpenToken ParenDelimiter) pos (+ pos 1) True))
-      ((Some #\)) (SourceToken (CloseToken ParenDelimiter) pos (+ pos 1) True))
-      ((Some #\[) (SourceToken (OpenToken BracketDelimiter) pos (+ pos 1) True))
-      ((Some #\]) (SourceToken (CloseToken BracketDelimiter) pos (+ pos 1) True))
-      ((Some #\') (SourceToken (PrefixToken 1) pos (+ pos 1) True))
-      ((Some #\`) (SourceToken (PrefixToken 1) pos (+ pos 1) True))
+       (let (values end complete) = (string-end text (+ pos 1)))
+       (SourceToken StringToken pos end complete))
+      ((Some #\() (SourceToken open-paren pos (+ pos 1) True))
+      ((Some #\)) (SourceToken close-paren pos (+ pos 1) True))
+      ((Some #\[) (SourceToken open-bracket pos (+ pos 1) True))
+      ((Some #\]) (SourceToken close-bracket pos (+ pos 1) True))
+      ((Some #\') (SourceToken prefix pos (+ pos 1) True))
+      ((Some #\`) (SourceToken prefix pos (+ pos 1) True))
       ((Some #\ƒ)
-       (match (short-lambda-end text (+ pos 1))
-         ((Tuple end status)
-          (SourceToken (if (== status SourceMalformed) MalformedToken (PrefixToken 1))
-                       pos end (not (== status SourceIncomplete))))))
+       (let (values end status) = (short-lambda-end text (+ pos 1)))
+       (SourceToken (if (== status SourceMalformed) MalformedToken prefix)
+                    pos end (not (== status SourceIncomplete))))
       ((Some #\,)
-       (SourceToken (PrefixToken 1) pos
+       (SourceToken prefix pos
                     (if (or (char-at? text (+ pos 1) #\@)
                             (char-at? text (+ pos 1) #\.))
                         (+ pos 2) (+ pos 1)) True))
@@ -228,9 +248,8 @@
        (let dispatch = (dispatch-letter-pos text (+ pos 1)))
        (cond
          ((char-at? text (+ pos 1) #\|)
-          (match (block-end text (+ pos 2) 1)
-            ((Tuple end complete)
-             (SourceToken (CommentToken SourceBlockComment) pos end complete))))
+          (let (values end complete) = (block-end text (+ pos 2) 1))
+          (SourceToken block-comment pos end complete))
          ((char-at? text (+ pos 1) #\\)
           ;; The first character is literal even when it is a delimiter.
           (let first-char = (+ pos 2))
@@ -241,33 +260,26 @@
                        ((None) len)))
           (SourceToken CharacterToken pos end (< first-char len)))
          ((char-at? text dispatch #\()
-          (SourceToken (OpenToken VectorDelimiter) pos (+ dispatch 1) True))
+          (SourceToken open-vector pos (+ dispatch 1) True))
          ((or (char-at? text dispatch #\+) (char-at? text dispatch #\-))
-          (SourceToken (PrefixToken 2) pos (+ dispatch 1) True))
+          (SourceToken feature-prefix pos (+ dispatch 1) True))
          ((match (str:ref text dispatch)
             ((Some ch) (list:member ch [#\' #\. #\= #\S #\s #\A #\a #\C #\c ]))
             ((None) False))
-          (SourceToken (PrefixToken 1) pos (+ dispatch 1) True))
-         (True
-          (match (symbol-end text pos False False)
-            ((Tuple3 end complete escaped)
-             (SourceToken (SymbolToken escaped) pos end (and complete (< dispatch len))))))))
-      (_
-       (match (symbol-end text pos False False)
-         ((Tuple3 end complete escaped)
-          (SourceToken (SymbolToken escaped) pos end complete))))))
+          (SourceToken prefix pos (+ dispatch 1) True))
+         (True (scan-symbol text pos (< dispatch len)))))
+      (_ (scan-symbol text pos True))))
 
-  (declare scan-tokens (String * UFix * List SourceToken -> List SourceToken))
-  (define (scan-tokens text pos acc)
-    (match (str:ref text pos)
-      ((None) (list:reverse acc))
-      ((Some ch)
-       (cond
-         ((whitespace? ch)
-          (scan-tokens text (+ pos 1) acc))
-         (True
-          (let token = (scan-token text pos))
-          (scan-tokens text (.token-end token) (Cons token acc)))))))
+  (declare scan-tokens (String * UFix * UFix * List SourceToken -> List SourceToken * UFix))
+  (define (scan-tokens text pos limit acc)
+    ;; Always scan the whole token, even across a proposed splice point.
+    (cond
+      ((>= pos limit) (values (list:reverse acc) pos))
+      ((whitespace? (str:ref-unchecked text pos))
+       (scan-tokens text (+ pos 1) limit acc))
+      (True
+       (let token = (scan-token text pos))
+       (scan-tokens text (.token-end token) limit (Cons token acc)))))
 
   (declare comment-token? (SourceToken -> Boolean))
   (define (comment-token? token)
@@ -282,41 +294,39 @@
 
   ;; Parsing only groups token spans. Malformed close delimiters are retained
   ;; as a status so the REPL can submit them and show a reader error immediately.
-  (declare parse-form (List SourceToken * UFix -> Tuple3 SourceForm (List SourceToken) Boolean))
+  (declare parse-form (List SourceToken * UFix -> SourceForm * List SourceToken * Boolean))
   (declare parse-children (List SourceToken * UFix * Delimiter * List SourceForm * Boolean
-                          -> Tuple4 (List SourceForm) (List SourceToken) (Optional SourceToken) Boolean))
+                          -> List SourceForm * List SourceToken * UFix * Boolean * Boolean))
   (declare parse-prefix-children (List SourceToken * UFix * UFix * List SourceForm * Boolean
-                                 -> Tuple3 (List SourceForm) (List SourceToken) Boolean))
+                                 -> List SourceForm * List SourceToken * Boolean))
 
   (define (parse-children tokens len delimiter acc malformed)
     (match tokens
-      ((Nil) (Tuple4 (list:reverse acc) Nil None malformed))
+      ((Nil) (values (list:reverse acc) Nil len False malformed))
       ((Cons token rest)
        (match (.token-kind token)
          ((CloseToken close)
-          (Tuple4 (list:reverse acc) rest (Some token)
-                  (or malformed (not (compatible-close? delimiter close)))))
+          (let closed = (compatible-close? delimiter close))
+          (values (list:reverse acc) rest (.token-end token) closed (or malformed (not closed))))
          (_
-          (match (parse-form tokens len)
-            ((Tuple3 form remaining bad)
-             (parse-children remaining len delimiter (Cons form acc) (or malformed bad)))))))))
+          (let (values form remaining bad) = (parse-form tokens len))
+          (parse-children remaining len delimiter (Cons form acc) (or malformed bad)))))))
 
   (define (parse-prefix-children tokens len count acc malformed)
     (cond
-      ((== count 0) (Tuple3 (list:reverse acc) tokens malformed))
+      ((== count 0) (values (list:reverse acc) tokens malformed))
       (True
        (match tokens
-         ((Nil) (Tuple3 (list:reverse acc) Nil malformed))
+         ((Nil) (values (list:reverse acc) Nil malformed))
          ((Cons token _)
           (match (.token-kind token)
             ;; The reader rejects a prefix whose operand position holds a
             ;; closing delimiter; only end of input may still be completed.
-            ((CloseToken _) (Tuple3 (list:reverse acc) tokens True))
+            ((CloseToken _) (values (list:reverse acc) tokens True))
             (_
-             (match (parse-form tokens len)
-               ((Tuple3 form remaining bad)
-                (parse-prefix-children remaining len (- count 1) (Cons form acc)
-                                       (or malformed bad)))))))))))
+             (let (values form remaining bad) = (parse-form tokens len))
+             (parse-prefix-children remaining len (- count 1) (Cons form acc)
+                                    (or malformed bad)))))))))
 
   (declare children-complete? (List SourceForm -> Boolean))
   (define (children-complete? children)
@@ -330,65 +340,135 @@
 
   (define (parse-form tokens len)
     (match tokens
-      ((Nil) (Tuple3 (SourceForm SymbolForm len len Nil False) Nil False))
+      ((Nil) (values (SourceForm SymbolForm len len Nil False) Nil False))
       ((Cons token rest)
        (let start = (.token-start token))
        (let end = (.token-end token))
        (match (.token-kind token)
          ((OpenToken delimiter)
-          (match (parse-children rest len delimiter Nil False)
-            ((Tuple4 children remaining close malformed)
-             (let closed = (match close
-                             ((Some closing)
-                              (match (.token-kind closing)
-                                ((CloseToken close) (compatible-close? delimiter close))
-                                (_ False)))
-                             ((None) False)))
-             (let form-end = (match close ((Some closing) (.token-end closing)) ((None) len)))
-             (Tuple3 (SourceForm (DelimitedForm delimiter) start form-end children
-                                 (and closed (children-complete? children)))
-                     remaining malformed))))
+          (let (values children remaining finish closed malformed) =
+            (parse-children rest len delimiter Nil False))
+          (values (SourceForm (DelimitedForm delimiter) start finish children
+                              (and closed (children-complete? children)))
+                  remaining malformed))
          ((PrefixToken count)
-          (match (parse-prefix-children rest len count Nil False)
-            ((Tuple3 children remaining malformed)
-             (Tuple3 (SourceForm (PrefixedForm count) start
-                                 (last-form-end children end) children
-                                 (and (.token-complete token)
-                                      (== (list:length children) count)
-                                      (children-complete? children)))
-                     remaining malformed))))
+          (let (values children remaining malformed) = (parse-prefix-children rest len count Nil False))
+          (values (SourceForm (PrefixedForm count) start
+                              (last-form-end children end) children
+                              (and (.token-complete token)
+                                   (== (list:length children) count)
+                                   (children-complete? children)))
+                  remaining malformed))
          ((MalformedToken)
-          (Tuple3 (SourceForm SymbolForm start end Nil True) rest True))
+          (values (SourceForm SymbolForm start end Nil True) rest True))
          ((CloseToken _)
-          (Tuple3 (SourceForm SymbolForm start end Nil True) rest True))
+          (values (SourceForm SymbolForm start end Nil True) rest True))
          (_
           (let kind = (match (.token-kind token)
                         ((StringToken) StringForm)
                         ((CharacterToken) CharacterForm)
                         (_ SymbolForm)))
-          (Tuple3 (SourceForm kind start end Nil (.token-complete token)) rest False))))))
+          (values (SourceForm kind start end Nil (.token-complete token)) rest False))))))
 
   (declare parse-forms (List SourceToken * UFix * List SourceForm * Boolean
-                       -> Tuple (List SourceForm) Boolean))
+                       -> List SourceForm * Boolean))
   (define (parse-forms tokens len acc malformed)
     (match tokens
-      ((Nil) (Tuple (list:reverse acc) malformed))
+      ((Nil) (values (list:reverse acc) malformed))
       (_
-       (match (parse-form tokens len)
-         ((Tuple3 form remaining bad)
-          (parse-forms remaining len (Cons form acc) (or malformed bad)))))))
+       (let (values form remaining bad) = (parse-form tokens len))
+       (parse-forms remaining len (Cons form acc) (or malformed bad)))))
 
-  (declare %scan-source (String -> SourceContext))
-  (define (%scan-source text)
-    (let tokens = (scan-tokens text 0 Nil))
+  (declare scan-region (String * UFix * UFix -> List SourceToken * List SourceForm * Completeness * UFix))
+  (define (scan-region text start limit)
+    (let (values tokens stop) = (scan-tokens text start limit Nil))
     (let form-tokens = (list:filter (fn (token) (not (comment-token? token))) tokens))
-    (match (parse-forms form-tokens (str:length text) Nil False)
-      ((Tuple forms malformed)
-       (SourceContext text tokens forms
-                      (cond
-                        (malformed SourceMalformed)
-                        ((and (children-complete? forms) (list:all .token-complete tokens)) SourceComplete)
-                        (True SourceIncomplete))))))
+    (let (values forms malformed) = (parse-forms form-tokens (str:length text) Nil False))
+    (values tokens forms
+            (cond
+              (malformed SourceMalformed)
+              ((and (children-complete? forms) (list:all .token-complete tokens)) SourceComplete)
+              (True SourceIncomplete))
+            stop))
+
+  (declare scan-whole-source (String -> SourceContext))
+  (define (scan-whole-source text)
+    (let (values tokens forms status _) = (scan-region text 0 (str:length text)))
+    (SourceContext text tokens forms status))
+
+  ;;; Incremental scanning
+
+  (declare change-range (String * String -> UFix * UFix))
+  (define (change-range old text)
+    "Return the interval of OLD between the common prefix and suffix."
+    (lisp (-> UFix * UFix) (old text)
+      (cl:let ((start (cl:or (cl:mismatch old text) (cl:length old))))
+        (cl:values start (cl:or (cl:mismatch old text :start1 start :start2 start :from-end cl:t)
+                                start)))))
+
+  (declare shift-form (SourceForm * UFix * UFix -> SourceForm))
+  (define (shift-form form from to)
+    (SourceForm (.form-kind form)
+                (+ to (- (.form-start form) from))
+                (+ to (- (.form-end form) from))
+                (map (fn (child) (shift-form child from to)) (.form-children form))
+                (.form-complete form)))
+
+  (declare rescan-source (SourceContext * String -> SourceContext))
+  (define (rescan-source old text)
+    "Reparse between unchanged top-level forms, retaining absolute spans."
+    (let original = (.source-text old))
+    (let (values first last) = (change-range original text))
+    (when (and (== first 0) (== last (str:length original)))
+      (return (scan-whole-source text)))
+    ;; A token ending exactly at FIRST may grow, e.g. typing after a symbol.
+    (let (values start before after) =
+      (rec bounds ((forms (.source-forms old)) (start 0) (before Nil))
+        (match forms
+          ((Nil) (values start before Nil))
+          ((Cons form rest)
+           (cond
+             ((< (.form-end form) first) (bounds rest (.form-end form) (Cons form before)))
+             ((>= (.form-start form) last) (values start before forms))
+             (True (bounds rest start before)))))))
+    (when (and (== start 0) (list:null? after))
+      (return (scan-whole-source text)))
+    ;; FROM and TO name the start of the same suffix in the old and new text.
+    (let from = (match after
+                  ((Cons form _) (.form-start form))
+                  ((Nil) (str:length original))))
+    (let to = (- (str:length text) (- (str:length original) from)))
+    (let (values changed-tokens changed-forms status stop) = (scan-region text start to))
+    ;; A new literal, open delimiter or reader prefix can absorb the suffix.
+    ;; Reuse it only when both the scanner and parser are back at top level.
+    (when (and (not (list:null? after))
+               (or (/= stop to) (/= status SourceComplete)))
+      (return (scan-whole-source text)))
+    (let (values leading trailing) =
+      (rec bounds ((tokens (.source-tokens old)) (leading Nil))
+        (match tokens
+          ((Nil) (values leading Nil))
+          ((Cons token rest)
+           (cond
+             ((<= (.token-end token) start) (bounds rest (Cons token leading)))
+             ((>= (.token-start token) from) (values leading tokens))
+             (True (bounds rest leading)))))))
+    (let shifted-tokens =
+      (if (== from to) trailing
+          (map (fn (token)
+                 (SourceToken (.token-kind token)
+                              (+ to (- (.token-start token) from))
+                              (+ to (- (.token-end token) from))
+                              (.token-complete token)))
+               trailing)))
+    (let shifted-forms =
+      (if (== from to) after (map (fn (form) (shift-form form from to)) after)))
+    (SourceContext text
+                   (lisp (-> List SourceToken) (leading changed-tokens shifted-tokens)
+                     (cl:revappend leading (cl:append changed-tokens shifted-tokens)))
+                   (lisp (-> List SourceForm) (before changed-forms shifted-forms)
+                     (cl:revappend before (cl:append changed-forms shifted-forms)))
+                   status))
 
   ;; Rendering, status hints, and editing commands all need the context of
   ;; the same buffer text, often several times for one input event. Contexts
@@ -401,25 +481,38 @@
   (declare %recent-contexts (Cell (List SourceContext)))
   (define %recent-contexts (cell:new Nil))
 
+  (declare %scan-source (String -> SourceContext))
+  (define (%scan-source text)
+    (match (cell:read %recent-contexts)
+      ((Cons previous _)
+       (if (== (.source-completeness previous) SourceComplete)
+           (rescan-source previous text)
+           (scan-whole-source text)))
+      ((Nil) (scan-whole-source text))))
+
   (declare same-text? (String * String -> Boolean))
   (define (same-text? a b)
     (lisp (-> Boolean) (a b)
       (to-boolean (cl:or (cl:eq a b) (cl:string= a b)))))
 
-  (declare same-context? (SourceContext * SourceContext -> Boolean))
-  (define (same-context? a b)
-    (lisp (-> Boolean) (a b)
-      (to-boolean (cl:eq a b))))
+  (declare same-snapshot? (SourceContext * SourceContext -> Boolean))
+  (define (same-snapshot? a b)
+    "Compare the backing strings: an unpacked call may rebox the context."
+    (coalton/functions:unsafe-pointer-eq? (.source-text a) (.source-text b)))
 
   (declare scan-source (String -> SourceContext))
   (define (scan-source text)
     "Return the context of TEXT, reusing a recent scan of the same text."
     (let recent = (cell:read %recent-contexts))
+    (match recent
+      ((Cons latest _)
+       (when (same-text? (.source-text latest) text) (return latest)))
+      ((Nil) (values)))
     (let context =
-      (match (list:find (fn (cached) (same-text? (.source-text cached) text)) recent)
+      (match (list:find (fn (cached) (same-text? (.source-text cached) text)) (list:cdr recent))
         ((Some cached) cached)
         ((None) (%scan-source text))))
-    (let others = (list:filter (fn (cached) (not (same-context? cached context))) recent))
+    (let others = (list:filter (fn (cached) (not (same-snapshot? cached context))) recent))
     (cell:write! %recent-contexts (Cons context (list:take (- %recent-context-limit 1) others)))
     context)
 
@@ -461,7 +554,7 @@
            ((or (< pos (.token-end token))
                 (and (== pos (.token-end token))
                      (or (not (.token-complete token))
-                         (and (== (.token-kind token) (CommentToken SourceLineComment))
+                         (and (== (.token-kind token) line-comment)
                               (== pos (str:length (.source-text context)))))))
             (token-class-at token pos))
            (True (scan rest)))))))
@@ -532,7 +625,13 @@
 
   (declare find-form (List SourceForm * UFix -> Optional SourceForm))
   (define (find-form forms pos)
-    (list:find (fn (form) (contains-position? form pos)) forms))
+    (match forms
+      ((Nil) None)
+      ((Cons form rest)
+       (cond
+         ((> (.form-start form) pos) None)
+         ((contains-position? form pos) (Some form))
+         (True (find-form rest pos))))))
 
   (declare source-form-at (SourceContext * UFix -> Optional SourceForm))
   (define (source-form-at context pos)
@@ -754,16 +853,20 @@
          (cond
            ((> (.form-end form) pos) package)
            (True
+            ;; Don't decode every top-level symbol on every cursor move.
             (let found =
-              (match (form-head context form)
-                ((Some head)
+              (match (.form-children form)
+                ((Cons name (Cons arg (Nil)))
                  (if (and (.form-complete form)
-                          (named-head? head "IN-PACKAGE" ["CL" "COMMON-LISP"]))
-                     (match (.form-children form)
-                       ((Cons _ (Cons arg (Nil))) (package-argument context arg))
-                       (_ None))
+                          (>= (- (.form-end name) (.form-start name)) (str:length "IN-PACKAGE")))
+                     (match (form-head context form)
+                       ((Some spelling)
+                        (if (named-head? spelling "IN-PACKAGE" ["CL" "COMMON-LISP"])
+                            (package-argument context arg)
+                            None))
+                       ((None) None))
                      None))
-                ((None) None)))
+                (_ None)))
             (scan rest (match found ((Some _) found) ((None) package)))))))))
 
   (declare compile-wrapper? (SourceContext * SourceForm -> Boolean))

@@ -35,6 +35,9 @@
   (declare viewport-cursor (input:InputWidget * wt:Rect -> Optional (Tuple UFix UFix)))
   (define (viewport-cursor iw rect) (.iv-cursor (input:input-widget-viewport iw rect)))
 
+  (declare highlight-index (mine/syntax/lexer:SourceHighlight -> Vector (List mine/syntax/context:SourceToken)))
+  (define (highlight-index highlight) (.highlight-tails highlight))
+
   (declare screen-cursor (screen:Screen -> Tuple UFix UFix))
   (define (screen-cursor scr)
     (Tuple (cell:read (.screen-cursor-col scr))
@@ -385,18 +388,21 @@
               "Wheel events over output should scroll it"))))
 
 (defun %source-scans-during (function)
-  "Call FUNCTION and return the texts it scanned without reusing a recent scan."
-  (let ((original (symbol-function 'mine/syntax/context::%scan-source))
+  "Return the texts actually lexed and parsed while calling FUNCTION."
+  (let ((original (symbol-function 'mine/syntax/context::scan-region))
         (texts nil))
     (%call-with-replaced-runtime-function
-     'mine/syntax/context::%scan-source
-     (lambda (text) (push text texts) (funcall original text))
+     'mine/syntax/context::scan-region
+     (lambda (text start limit)
+       (push text texts)
+       (funcall original text start limit))
      function)
     (nreverse texts)))
 
-(defun %current-source-highlight ()
-  (app::%coalton-optional-value-or-nil
-   (coalton/cell:read mine/syntax/lexer::%last-highlight)))
+(defun %current-highlight-index ()
+  (let ((highlight (app::%coalton-optional-value-or-nil
+                    (coalton/cell:read mine/syntax/lexer::%last-highlight))))
+    (when highlight (mine-tests/editor-layout::highlight-index highlight))))
 
 (defun check-editor-frames-share-one-source-scan ()
   (with-test-directory (directory)
@@ -412,11 +418,11 @@
        (lambda ()
          (let ((gb (buf:buffer-gap (%test-current-buffer state))))
            (app::render-app state terminal)
-           (let ((highlight (%current-source-highlight)))
+           (let ((highlight (%current-highlight-index)))
              (%check highlight "Rendering Lisp source should index its highlighting")
              (%check (null (%source-scans-during (lambda () (app::render-app state terminal))))
                      "An unchanged frame should reuse the buffer's source scan")
-             (%check (eq highlight (%current-source-highlight))
+             (%check (eq highlight (%current-highlight-index))
                      "An unchanged frame should reuse its highlight index")
              (let ((scans (%source-scans-during
                            (lambda ()
@@ -424,7 +430,7 @@
                              (app::render-app state terminal)))))
                (%check (equal (list (gap:gap-to-string gb)) scans)
                        "An edited frame should scan its new text exactly once: ~S" scans)
-               (%check (not (eq highlight (%current-source-highlight)))
+               (%check (not (eq highlight (%current-highlight-index)))
                        "An edited frame should index its new source snapshot")))))))))
 
 (defun check-scrollbar-drag-follows-pointer-off-the-bar ()

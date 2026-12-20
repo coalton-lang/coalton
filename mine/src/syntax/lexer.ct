@@ -628,11 +628,6 @@ token preceding TOKENS ends; gaps between tokens are colored as whitespace."
          (vec:push! remaining tails)
          (collect rest)))))
 
-  (declare same-snapshot? (source:SourceContext * source:SourceContext -> Boolean))
-  (define (same-snapshot? a b)
-    (lisp (-> Boolean) (a b)
-      (to-boolean (cl:eq a b))))
-
   ;; Replaced as a whole, so concurrent readers never see a partial index.
   (declare %last-highlight (Cell (Optional SourceHighlight)))
   (define %last-highlight (cell:new None))
@@ -649,7 +644,7 @@ token preceding TOKENS ends; gaps between tokens are colored as whitespace."
     (match (cell:read %last-highlight)
       ((Some highlight)
        (if (and (== mode (.highlight-mode highlight))
-                (same-snapshot? context (.highlight-context highlight)))
+                (source:same-snapshot? context (.highlight-context highlight)))
            highlight
            (index-source! context mode)))
       ((None) (index-source! context mode))))
