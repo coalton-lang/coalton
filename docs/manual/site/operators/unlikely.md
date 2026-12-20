@@ -32,6 +32,6 @@ weight: 90
 
 ## Other notes
 
-- `unlikely` is defined as an identity function on `Boolean` in `coalton` (`src/intrinsic-applications.lisp`); the compiler does not currently emit host branch-prediction hints for it.
+- The compiler does not currently emit host branch-prediction hints for `unlikely`.
 - Use [`likely`](/manual/operators/likely/) for the complementary hint when a condition is expected to be `True`.
 

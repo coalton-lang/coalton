@@ -13,23 +13,16 @@ Coalton is a language embedded in Lisp, and indeed, Coalton compiles to Lisp cod
 
 *See [Configuring Coalton](/manual/topics/configuring-coalton/) for a broader discussion of compiler modes.*
 
-First and foremost, there are two ways to globally compile Coalton. This is determined by
-an environment variable `COALTON_ENV` which in turn sets a Lisp feature `:coalton-release`
-and controls a Lisp function `(coalton-release-p)`.
+Coalton defaults to development mode. To select release mode, set
+`COALTON_ENV=release` before loading the compiler. This adds `:coalton-release`
+to `*features*`. The function `coalton-impl/settings:coalton-release-p` tests
+for that feature.
 
-If `COALTON_ENV=release`, then `:coalton-release` will appear in `*features*`, and
-`(coalton-release-p)` will return a true (non-null) value.
-
-Otherwise, Coalton is in development mode, `*features*` will not contain `:coalton-release`, and `(coalton-release-p)` will return `nil`.
-
-As the names imply, these two modes have different behaviors that optimize for either development or release.
-
-**WARNING**: *All* Coalton code, *including* the compiler and the standard library, *must*
-be compiled in the same mode.
-
-The default is development mode. If you want to run Coalton in release mode, you must set
-the appropriate environment variable before compiling and loading Coalton, and you must
-ensure that ASDF is not loading cached fasls compiled for development mode.
+The compiler itself (`coalton-compiler`) can be compiled once and used in
+either mode. **All Coalton code loaded into one Lisp image must use the same
+mode.** This includes the standard library and `coalton-toplevel` forms in
+Common Lisp files. When switching modes, start a fresh Lisp and make sure
+ASDF does not reuse those files' FASLs from the other mode.
 
 ### Development mode
 
@@ -49,12 +42,6 @@ Release mode freezes most structures and optimizes them.
 ### Pitfalls of having two modes
 
 Unfortunately, having two modes may mean that a user might inadvertently depend on the behavior of one mode that is not supported in the other. We advise testing your code against both modes.
-
-### Developing the compiler
-
-In release mode, the Coalton compiler will `declaim freeze-type` on its internal data
-structures. Altering one of these structures in release mode will likely require you to
-restart your Lisp process and reload Coalton.
 
 ## Promises of data and basic data types
 

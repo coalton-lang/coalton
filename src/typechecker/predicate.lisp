@@ -128,9 +128,6 @@ PRED is already substituted.")
 (defmethod make-load-form ((self qualified-ty) &optional env)
   (make-load-form-saving-slots self :environment env))
 
-#+(and sbcl coalton-release)
-(declaim (sb-ext:freeze-type qualified-ty))
-
 (util:define-list-type qualified-ty-list qualified-ty-p)
 
 (defun qualify (predicates type)

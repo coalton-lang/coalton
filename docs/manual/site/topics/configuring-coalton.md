@@ -9,7 +9,7 @@ Coalton allows a bit of configuration. **For ordinary development, it is not nec
 
 ## Example configuration through `:coalton-config`
 
-The `:coalton-config` keyword's symbol-plist is inspected just before the Coalton system is compiled. Therefore, the easiest is to add configure Coalton is to add configuration options to your Lisp system's init file (such as SBCL's `.sbclrc`). Here is an example configuration that one might use for day-to-day development:
+The compiler reads the property list of `:coalton-config` when it loads. Set these properties before loading Coalton, for example in your Lisp system's init file (such as SBCL's `.sbclrc`). Here is an example configuration for day-to-day development:
 
 ```
 (let ((config '((:compiler-mode                   "development")
@@ -45,7 +45,10 @@ This puts Coalton in release mode, tells Coalton to perform specialization, tell
 
 ### `:compiler-mode`
 
-This tells the Coalton compiler in which mode it should compile all code.
+This selects the mode for compiling Coalton code, including the standard library.
+The same `coalton-compiler` FASLs work in either mode. When switching modes,
+start a fresh Lisp and use a separate ASDF cache for the standard library and
+your Coalton code, or recompile them.
 
 Allowed options:
 - `"development"`: Makes most things redefinable. Disables certain optimizations that impede interactive development. Functions default to the `:lisp` calling convention unless an explicit `(abi ...)` attribute is provided.

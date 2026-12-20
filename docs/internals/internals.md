@@ -218,4 +218,9 @@ lexical variable. Constant propagation and alias elimination use
 `node-mutated-variables` to distinguish bindings that are assigned from
 immutable ones; a constant initializer alone does not make a binding constant.
 
-Actual code generation is handled in the respective files: `codegen-*.lisp`. Of special note is `intrinsic-applications.lisp` which handles "special" functions like `inline`.
+Actual code generation is handled in the respective files: `codegen-*.lisp`.
+`src/codegen/intrinsic-applications.lisp` recognizes calls to `inline` and
+`noinline` by symbol. The function definitions for these hints, `likely`, and
+`unlikely` live in `library/intrinsic-applications.ct` and are available when
+`coalton/library` loads. Keeping Coalton definitions out of `coalton-compiler`
+lets the same compiler FASLs generate code in either mode.

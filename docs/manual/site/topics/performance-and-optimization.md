@@ -17,7 +17,7 @@ Note also that while Coalton's own AST rewrites (such as inlining, specializatio
 
 By default, Coalton compiles in **development mode**, which prioritizes interactive redefinition at the REPL (for example, compiling algebraic data types as CLOS classes so types and methods can be redefined).
 
-Setting the environment variable `COALTON_ENV=release` before compiling Coalton (or configuring `(:compiler-mode "release")` via [`:coalton-config`](/manual/topics/configuring-coalton/)) enables **release mode**, which:
+Setting the environment variable `COALTON_ENV=release` before loading the compiler (or configuring `(:compiler-mode "release")` via [`:coalton-config`](/manual/topics/configuring-coalton/)) enables **release mode**, which:
 
 - Compiles algebraic data types and structs as `cl:defstruct` definitions with `sb-ext:freeze-type` on SBCL.
 - Emits concrete Common Lisp `(declare (type ...))` annotations on function parameters, [`let`](/manual/operators/let/)/[`let*`](/manual/operators/let-star/) bindings, [`for`](/manual/operators/for/)/[`for*`](/manual/operators/for-star/) bindings, and [`match`](/manual/operators/match/) pattern variables.

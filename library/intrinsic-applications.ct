@@ -1,9 +1,9 @@
 (in-package #:coalton)
 
-;; Define "faux applications" in the package `#:coalton' that are
-;; treated as identity functions but are used by codegen to apply
-;; optimizations.
+#+coalton-release
+(cl:declaim #.coalton-impl/settings:*coalton-optimize-library*)
 
+;; These hints are ordinary identity functions when used as values.
 (coalton-toplevel
   (declare inline (:a -> :a))
   (define (inline application)
