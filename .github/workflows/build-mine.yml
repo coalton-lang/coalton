@@ -142,9 +142,11 @@ jobs:
         shell: bash
         run: miser mine/ci/fetch-deps.lisp
 
-      - name: Test mine
+      - name: Test mine in both compiler modes
         shell: bash
-        run: miser mine/tests/run.lisp
+        run: |
+          COALTON_ENV=development miser mine/tests/run.lisp
+          COALTON_ENV=release miser mine/tests/run.lisp
 
       - name: Build mine (Unix)
         if: runner.os != 'Windows'

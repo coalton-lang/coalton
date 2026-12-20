@@ -128,7 +128,8 @@ Use the [Miser](https://github.com/coalton-lang/miser) revision in `mine/ci/mise
 
 ```sh
 make deps      # fetch and patch pinned Common Lisp dependencies into mine/.deps/
-make test      # run the mine test suite
+make test      # run the mine test suite in development mode
+COALTON_ENV=release make test  # exercise the editor's delivery mode
 make mine      # build the standalone mine executable
 make mine-app  # build the desktop application (requires Node.js and Rust)
 ```

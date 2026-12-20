@@ -501,8 +501,7 @@
                                             (coalton/cell:new (coalton/vector:new))
                                             (coalton/cell:new 40) (coalton/cell:new 12)))
          (handler (app::make-handler state term))
-         (repl (mine/app/state:get-repl-pane state))
-         (copied nil))
+         (repl (mine/app/state:get-repl-pane state)))
     (flet ((render ()
              (let ((*standard-output* (make-broadcast-stream))) (app::render-app state term)))
            (row-text (y)
@@ -527,11 +526,15 @@
         (%check (not (equalp mine/term/color:highlight-bg
                              (mine-tests/editor-layout::screen-cell-background scr 9 y)))
                 "The input highlight extended past the selection")
-        (%call-with-replaced-runtime-function
-         'mine/app/clipboard:clipboard-copy!
-         (lambda (text) (setf copied text) (coalton-prelude:Ok coalton:Unit))
-         (lambda () (send (mine/event/types:EvKey (input:KeyCtrl #\c) input:ModNone))))
-        (%check (equal "(+ 1 2)" copied) "Ctrl+c copied ~S instead of the input selection" copied)
+        (uiop:with-temporary-file (:pathname copied)
+          (let ((mine/app/find-clipboard:*clipboard-copy*
+                  (%test-clipboard-command
+                   `(with-open-file (*standard-output* ,(namestring copied)
+                                                       :direction ':output :if-exists ':supersede)
+                      (write-string (read-line))))))
+            (send (mine/event/types:EvKey (input:KeyCtrl #\c) input:ModNone)))
+          (%check (equal "(+ 1 2)" (uiop:read-file-string copied))
+                  "Ctrl+c did not copy just the input selection"))
         (send (mine/event/types:EvMouse input:MousePress input:MouseLeft 4 y))
         (send (mine/event/types:EvMouse input:MouseDrag input:MouseLeft 6 y))
         (send (mine/event/types:EvKey (input:KeyChar #\x) input:ModNone))

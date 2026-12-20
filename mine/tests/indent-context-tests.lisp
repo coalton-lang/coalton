@@ -61,7 +61,7 @@
          (context (source:scan-source text))
          (pos (1+ (position #\Newline text)))
          (prepared (indent:prepare-indent-from-source context 1 pos coalton:False)))
-    (check (eq context (indent:prepared-source prepared))
+    (check (source:same-snapshot? context (indent:prepared-source prepared))
            "Prepared indentation must retain the existing parse result")
     (check (equal '("when") (indent:prepared-indent-heads prepared))
            "Prepared indentation must expose its runtime rule heads")
