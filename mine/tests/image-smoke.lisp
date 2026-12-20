@@ -50,6 +50,47 @@
   (assert (runtime:runtime-process-alive? manager))
   (assert (not (runtime:runtime-interrupt! manager))))
 
+(defun check-builds ()
+  ;; Both workers must compile the same source, not reuse the other mode's tape.
+  (let* ((root (merge-pathnames
+                (format nil "mine-build-~{~2,'0X~}/" (coerce (miser-sys:os-random-bytes 12) 'list))
+                (uiop:temporary-directory)))
+         (project (merge-pathnames "project files/" root))
+         (dependency (merge-pathnames "library root/mine-mode-library.asd" root))
+         (roots (list (namestring (uiop:pathname-directory-pathname dependency))))
+         (asd (merge-pathnames "mine-mode-smoke.asd" project))
+         (log (merge-pathnames "build.log" root))
+         (output (merge-pathnames #+win32 "demo app.exe" #-win32 "demo app" root)))
+    (ensure-directories-exist asd)
+    (unwind-protect
+         (progn
+           (ensure-directories-exist dependency)
+           (alexandria:write-string-into-file "(asdf:defsystem \"mine-mode-library\")" dependency)
+           (alexandria:write-string-into-file
+            "(assert (not (find-package \"MINE/APP/MINE\")))
+             (asdf:defsystem \"mine-mode-smoke\"
+               :defsystem-depends-on (\"coalton-asdf\" \"mine-mode-library\")
+               :depends-on (\"coalton\") :components ((:ct-file \"main\")))" asd)
+           (alexandria:write-string-into-file
+            "(cl:defpackage #:mine-mode-smoke (:use #:coalton #:coalton-prelude))
+             (cl:in-package #:mine-mode-smoke)
+             (cl:assert (cl:notany #'cl:find-package '(#:mine/app/mine #:mine/protocol/client)))
+             (cl:defconstant +mode+ #+coalton-release \"Release\" #-coalton-release \"Development\")
+             (coalton-toplevel
+               (declare main (Void -> Void))
+               (define (main)
+                 (lisp (-> Void) () (cl:write-line +mode+) (cl:values))))"
+            (merge-pathnames "main.ct" project))
+           (dolist (mode (list runtime:Release runtime:Development))
+             (let ((code (mine/app/build::%run-build
+                          (namestring asd) (namestring output) (namestring log)
+                          "mine-mode-smoke::main" mode roots #'identity)))
+               (assert (eql 0 code) () "Build failed: ~A" (uiop:read-file-string log)))
+             (assert (string= (runtime:compiler-mode-name mode)
+                              (uiop:stripln (uiop:run-program (list (namestring output)) :output ':string))))
+             (delete-file output)))
+      (uiop:delete-directory-tree root :validate t))))
+
 (defun check-compiler (connection development-p)
   (let ((mode (request connection
                        (msg:ReqEval (msg:RequestId 4)
@@ -80,7 +121,9 @@
       (beam 7 "(coalton-toplevel
                  (declare mine-offset Integer)
                  (define mine-offset 2))")
-      (assert (equal '("43") (quick 8))))))
+      (assert (equal '("43") (quick 8)))
+      (check-builds)
+      (assert (equal '("43") (quick 9))))))
 
 ;; REEXEC-PROGRAM normally gets the editor path from argv[0].
 (let ((miser-sys:*command-line* (list (namestring (truename (first (miser-sys:program-arguments))))))

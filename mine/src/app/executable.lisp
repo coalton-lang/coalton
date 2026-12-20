@@ -20,6 +20,11 @@
       "[unknown-build]"))
 
 (defun main ()
+  (dolist (arg (miser-sys:program-arguments))
+    (when (and (uiop:string-prefix-p "--" arg)
+               (not (member arg '("--best-effort" "--setup" "--print-font-config") :test #'string=)))
+      (format *error-output* "Unknown Mine option: ~A~%" arg)
+      (miser-sys:exit :code 1)))
   (mine/runtime/asdf-setup:restore "release")
   (handler-bind
       ((error

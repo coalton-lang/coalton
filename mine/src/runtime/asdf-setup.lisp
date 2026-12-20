@@ -1,7 +1,7 @@
 (defpackage #:mine/runtime/asdf-setup
   (:use #:cl)
   (:export #:prepare #:restore
-           #:project-directory #:initialize-project-source-registry))
+           #:project-directory #:project-asd-pathname #:initialize-project-source-registry))
 
 (in-package #:mine/runtime/asdf-setup)
 
@@ -40,6 +40,12 @@
    (if (uiop:string-prefix-p "~/" path)
        (merge-pathnames (subseq path 2) (user-homedir-pathname))
        (merge-pathnames path))))
+
+(defun project-asd-pathname (path)
+  (let ((file (truename path)))
+    (unless (string-equal (pathname-type file) "asd")
+      (error "Expected an .asd file, got ~A" path))
+    file))
 
 (defun initialize-project-source-registry (roots)
   (asdf:initialize-source-registry
