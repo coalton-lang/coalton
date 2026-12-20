@@ -26,9 +26,7 @@ test:
 	$(MISER_BIN) tests/run.lisp
 
 mine:
-	$(MISER_BIN) \
-		--load coalton-config.lisp \
-		--load ci/build-mine.lisp
+	$(MISER_BIN) ci/build-mine.lisp
 
 TAURI_TARGET_TRIPLE := $(shell rustc -vV | grep host | cut -d' ' -f2)
 IOSEVKA_VERSION := 34.3.0

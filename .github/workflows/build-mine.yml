@@ -158,7 +158,8 @@ jobs:
         run: .\mine\ci\build-mine.ps1
 
       - name: Test saved executable
-        run: ./mine/${{ matrix.binary }} --run-lisp-script mine/tests/image-smoke.lisp
+        shell: bash
+        run: COALTON_ENV=release miser mine/tests/image-smoke.lisp ./mine/${{ matrix.binary }}
 
       - name: Test saved executable --print-font-config
         shell: bash

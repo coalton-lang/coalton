@@ -6,21 +6,11 @@
 
 ;;; Public API
 
-(defun project-directory (path)
-  "Resolve PATH as a directory relative to the working directory, or home for ~/."
-  (uiop:ensure-directory-pathname
-   (if (uiop:string-prefix-p "~/" path)
-       (merge-pathnames (subseq path 2) (user-homedir-pathname))
-       (merge-pathnames path))))
-
 (defun register-project-roots (roots)
   "Search ROOTS for new systems without rebuilding systems baked into mine."
   (let ((loaded (asdf:already-loaded-systems)))
     (mapc #'asdf:register-immutable-system loaded)
-    (asdf:initialize-source-registry
-     `(:source-registry
-       ,@(loop :for root :in roots :collect `(:tree ,(project-directory root)))
-       :inherit-configuration))
+    (initialize-project-source-registry roots)
     ;; ASDF skips DEFINE-OP for immutable primaries. Read their definitions
     ;; directly so secondary systems in the user's trees are discoverable.
     (maphash

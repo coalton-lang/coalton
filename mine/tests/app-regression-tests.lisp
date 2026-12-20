@@ -545,6 +545,18 @@
                (%check (eq later (miser-concurrency:receive-message-no-hang mailbox))
                        "Build progress consumed input after its dismissal key")))))))))
 
+(defun check-runtime-inflation-failure ()
+  (let* ((block (miser-deflate:deflate #(1 2 3) :format ':zlib))
+         (truncated (subseq block 0 (1- (length block)))))
+    (with-open-stream (out (miser-sys:open-temporary-file :element-type '(unsigned-byte 8)))
+      (%check (handler-case
+                  (progn
+                    (mine/app/executable::%inflate-world (list block truncated block) out)
+                    nil)
+                (miser-deflate:deflate-error () t))
+              "A decompression failure did not reach the launcher")
+      (%check (= 3 (file-position out)) "The launcher wrote past a damaged block"))))
+
 (defun %call-with-build-worker (expression function)
   "Substitute a controlled Miser child for the saved Mine image."
   (let ((spawn #'proc:spawn-subprocess) (script nil) (child nil))
@@ -855,6 +867,7 @@
                   check-session-end-protects-background-edits
                   check-beam-project-offers-to-save-project-files
                   check-build-saves-the-confirmed-project
+                  check-runtime-inflation-failure
                   check-build-drains-worker-output
                   check-build-log-failures
                   check-preview-keeps-permanently-open-buffer

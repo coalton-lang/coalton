@@ -8,24 +8,20 @@
   :pathname "src/"
   :serial t
   :components
-  ((:file "package")
+  ((:file "runtime/asdf-setup")
+   (:file "package")
 
-   ;; CL bindings -- runtime-only (no terminal/signal)
+   ;; CL bindings shared by the server and editor
    (:module "bindings"
     :serial t
     :components ((:file "socket")
-                 (:file "process")
                  (:file "thread")))
 
-   ;; Protocol
+   ;; Server side of the protocol
    (:module "protocol"
     :serial t
-    :components ((:ct-file "wire")
-                 (:ct-file "messages")
-                 (:ct-file "client")
-                 (:file "diagnostics")
-                 (:file "server")
-                 (:ct-file "lifecycle")))
+    :components ((:file "diagnostics")
+                 (:file "server")))
 
    ;; Runtime server (CL side)
    (:module "runtime"
@@ -33,7 +29,8 @@
     :components ((:file "eval")
                  (:file "introspect")
                  (:file "asdf")
-                 (:file "server-main")))))
+                 (:file "server-main")
+                 (:file "image")))))
 
 ;;; Full TUI editor (depends on mine/runtime)
 (asdf:defsystem "mine"
@@ -41,17 +38,25 @@
   :author "Coalton contributors (https://github.com/coalton-lang/coalton)"
   :license "MIT"
   :defsystem-depends-on ("coalton-asdf")
-  :depends-on ("mine/runtime" "miser-concurrency" "miser-term")
+  :depends-on ("mine/runtime" "miser-concurrency" "miser-term" "miser-deflate")
   :in-order-to ((asdf:test-op (asdf:test-op "mine-tests")))
   :pathname "src/"
   :serial t
   :components
   ((:file "version")
 
-   ;; CL bindings -- editor-only (terminal)
+   ;; Editor bindings and client side of the protocol
    (:module "bindings"
     :serial t
-    :components ((:file "terminal")))
+    :components ((:file "process")
+                 (:file "terminal")))
+
+   (:module "protocol"
+    :serial t
+    :components ((:ct-file "wire")
+                 (:ct-file "messages")
+                 (:ct-file "client")
+                 (:ct-file "lifecycle")))
 
    ;; Shared text layout helpers
    (:module "text"

@@ -9,6 +9,4 @@ MISER_BIN=${MISER_BIN:-miser}
 
 cd "$PROJECT_ROOT"
 
-"$MISER_BIN" \
-  --load coalton-config.lisp \
-  --load ci/build-mine.lisp
+"$MISER_BIN" ci/build-mine.lisp
