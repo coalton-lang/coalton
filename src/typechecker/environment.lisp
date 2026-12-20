@@ -1700,8 +1700,11 @@ constructor instead of MAKE-<name>."
   (type-variables (environment-value-environment env)))
 
 (defun max-type-variable-id (objects)
-  "Return the greatest tyvar ID in a sequence of typechecker objects, or -1.
-Scan shared structures only once."
+  "Scan the sequence OBJECTS for typechecker metadata and return the greatest
+tyvar ID found, or -1 if none. Visit shared structures only once.
+
+Instances must have compiled dictionary signatures, which include their
+heads. The scan does not traverse arbitrary codegen ASTs passed to SET-CODE."
   (declare (type sequence objects)
            (values fixnum &optional))
   (let ((max-id -1)
@@ -1827,7 +1830,7 @@ Scan shared structures only once."
     max-id))
 
 (defun synchronize-type-variable-counter (env)
-  "Advance `*next-variable-id*` past tyvar IDs in a restored environment.
+  "Advance `*next-variable-id*` past tyvar IDs in ENV's typechecker metadata.
 Older compiled updates call this after replay. New updates carry their own bound."
   (declare (type environment env)
            (values null &optional))

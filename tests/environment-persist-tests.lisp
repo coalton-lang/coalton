@@ -139,6 +139,46 @@
         ;; check into a spurious occurs check against (List VAR).
         (signals tc:overlapping-specialization-error (eval specific))))))
 
+(deftest replay-independently-compiled-instances ()
+  (with-codegen-test-environment
+    (codegen-test-compile
+     "(define-class (Branch :a :b) (branch-tag (:a * :b -> Integer)))")
+    (let ((base entry:*global-environment*)
+          (start tc:*next-variable-id*)
+          (class (find-symbol "BRANCH"))
+          (fasl-type (pathname-type (compile-file-pathname "branch.lisp"))))
+      (flet ((compile-sibling (fasl type tag)
+               (let ((entry:*global-environment* base)
+                     (tc:*next-variable-id* start))
+                 (uiop:with-temporary-file (:stream out :pathname source :type "lisp")
+                   (format out "(coalton-toplevel
+                                  (define-instance (Branch :x ~A)
+                                    (define (branch-tag _ _) ~D)))" type tag)
+                   :close-stream
+                   (is (not (nth-value 2 (compile-file source :output-file fasl :verbose nil :print nil)))))))
+             (check-order (first second)
+               (let ((entry:*global-environment* base)
+                     (tc:*next-variable-id* start))
+                 (load first :verbose nil)
+                 (let ((between (tc:tyvar-id (tc:make-variable))))
+                   (load second :verbose nil)
+                   ;; Each sibling bound its own :x with the same ID.
+                   (destructuring-bind (id1 id2)
+                       (loop :for instance :in (tc:lookup-class-instances entry:*global-environment* class)
+                             :for head := (tc:ty-class-instance-predicate instance)
+                             :collect (tc:tyvar-id (first (tc:ty-predicate-types head))))
+                     (is (= id1 id2))
+                     (is (> between id1)))
+                   (is (> (tc:tyvar-id (tc:make-variable)) between)))
+                 (is (= 1 (codegen-test-eval "(branch-tag True (the Integer 0))")))
+                 (is (= 2 (codegen-test-eval "(branch-tag True False)"))))))
+        (uiop:with-temporary-file (:pathname integers :type fasl-type)
+          (uiop:with-temporary-file (:pathname booleans :type fasl-type)
+            (compile-sibling integers "Integer" 1)
+            (compile-sibling booleans "Boolean" 2)
+            (check-order integers booleans)
+            (check-order booleans integers)))))))
+
 (deftest gadt-evidence-redefinition ()
   ;; Inspect compiler environments only. In particular, never call code
   ;; compiled against one version after accepting an incompatible version.
