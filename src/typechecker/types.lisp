@@ -251,7 +251,8 @@
 ;;; Type Variables
 ;;;
 
-(defparameter *next-variable-id* 0)
+(defvar *next-variable-id* 0
+  "Next fresh tyvar ID. Like the global environment, it survives compiler reloads.")
 
 #+sbcl
 (declaim (sb-ext:always-bound *next-variable-id*))
