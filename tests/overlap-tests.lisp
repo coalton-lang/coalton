@@ -71,7 +71,11 @@
     (signals parser:parse-error (check-coalton-types text)))
   (dolist (instances '("(define-instance (C :a)) (overlap) (define-instance (C Integer))"
                        "(overlap) (define-instance (C :a)) (define-instance (C Integer))"
-                       "(define-instance (C Integer)) (overlap) (define-instance (C :a))"))
+                       "(define-instance (C Integer)) (overlap) (define-instance (C :a))"
+                       ;; Neither head subsumes the other, but they intersect at
+                       ;; (List Integer) and (Boolean -> Integer), respectively.
+                       "(define-instance (C (:f Integer))) (overlap) (define-instance (C (List :a)))"
+                       "(define-instance (C (Boolean -> :a))) (overlap) (define-instance (C (:f Integer)))"))
     (signals tc:tc-error
       (check-coalton-types (concatenate 'string "(define-class (C :a))" instances)))))
 
@@ -273,6 +277,21 @@
     ;; Equivalent definitions do not invalidate dictionary choices.
     (overlap-compile "(overlap) (define-instance (Pick :b) (define (pick _) 1))")
     (is (= 1 (overlap-eval "(client)")))))
+
+(deftest redefinition-checks-dictionary-parameter-order ()
+  (with-overlap-environment
+    (overlap-compile
+     "(define-class (Needs :a))
+      (define-instance (Needs Integer))
+      (define-instance (Needs Boolean))
+      (define-class (Pick :a :b) (pick (:a * :b -> Boolean)))
+      (define-instance ((Needs :a) (Needs :b) => Pick :a :b) (define (pick _ _) True))
+      (define (client) (pick (the Integer 42) False))")
+    (overlap-compile
+     "(define-instance ((Needs :x) (Needs :y) => Pick :x :y) (define (pick _ _) True))")
+    (signals tc:stale-instance-selection-error
+      (overlap-compile
+       "(define-instance ((Needs :y) (Needs :x) => Pick :x :y) (define (pick _ _) True))"))))
 
 (deftest redefinition-validates-compiled-instance-context ()
   (with-overlap-environment
