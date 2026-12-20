@@ -93,10 +93,10 @@
 
   ;;; Rendering
 
-  (declare statusbar-render (StatusBar * screen:Screen * wt:Rect -> Void))
-  (define (statusbar-render sb scr rect)
+  (declare statusbar-render (StatusBar * screen:Screen * wt:Rect &key (:shortcut-hint String) -> Void))
+  (define (statusbar-render sb scr rect &key (shortcut-hint ""))
     "Render the status bar within a single-row RECT.
-Format: [MODE] optional current project, temporary messages, and symbol info."
+Format: [MODE PROJECT], temporary messages, and symbol info."
     (let y = (.rect-y rect))
     (let w = (.rect-width rect))
     ;; Auto-expire messages
@@ -112,27 +112,23 @@ Format: [MODE] optional current project, temporary messages, and symbol info."
                               color:AttrNone))
     ;; Fill the entire row.
     (render:fill-rect scr rect #\Space style)
-    ;; Build the left portion: [MODE]
-    (let mode-str = (<> " [" (<> (cell:read (.mode-text sb)) "] ")))
-    ;; Check for a temporary message overlay.
-    (let display-left =
-      (match (cell:read (.message sb))
-        ((Some msg) (<> mode-str msg))
-        ((None)
-         (match (cell:read (.project-name sb))
-           ((Some project) (<> mode-str (<> "Current Project: " project)))
-           ((None) mode-str)))))
+    (let mode = (cell:read (.mode-text sb)))
+    (let label = (match (cell:read (.project-name sb))
+                   ((Some project) (<> mode (<> " " project)))
+                   ((None) mode)))
+    (let mode-str = (<> " [" (<> label "] ")))
+    (let display-left = (<> mode-str (coalton/optional:from-some-or "" (cell:read (.message sb)))))
     ;; Draw left-aligned text.
     (let left-len = (cellw:string-cell-width display-left))
     (screen:screen-set-string scr y (.rect-x rect) display-left style)
-    ;; Draw symbol info after the left portion
-    (let sym = (cell:read (.symbol-info sb)))
-    (when (> (str:length sym) 0)
-      (let sym-display = (<> " " sym))
-      (let sym-width = (cellw:string-cell-width sym-display))
-      (let sym-style = (color:Style color:text-fg
-                                    color:status-bar-bg
-                                    color:AttrNone))
-      (when (< (+ left-len sym-width) w)
-        (screen:screen-set-string scr y (+ (.rect-x rect) left-len) sym-display sym-style)))
+    (let info-style = (color:Style color:text-fg color:status-bar-bg color:AttrNone))
+    (cond
+      ((/= shortcut-hint "")
+       (render:draw-text-clipped scr rect (<> " " shortcut-hint)
+                                 y (+ (.rect-x rect) left-len) info-style))
+      (True
+       (let sym = (cell:read (.symbol-info sb)))
+       (let sym-display = (<> " " sym))
+       (when (and (/= sym "") (< (+ left-len (cellw:string-cell-width sym-display)) w))
+         (screen:screen-set-string scr y (+ (.rect-x rect) left-len) sym-display info-style))))
     (values)))

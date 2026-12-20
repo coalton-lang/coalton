@@ -53,7 +53,7 @@ Quit `mine` with **F1:mine > Quit** menu or press **Ctrl+q**.
 
 `mine` has a fixed layout:
 
-- The **Open Files** pane: lists the current open files. It automatically collapses when editing. Switch to it with Ctrl+t. You can switch to (Enter), close (c), save (s), or reload (r) files here.
+- The **Open Files** pane: lists the current open files. It automatically collapses when editing. Switch to it with Ctrl+t; the status bar shows its shortcuts while the list is focused. Press Ctrl+w to close the current file directly.
 - The **Project Tree**: lists your project's `.asd` file and all of the files it names. You can open files from this tree.
 - The **Editor** pane: where you do all your editing. Switch to it with Ctrl+e. Enter uses the file's first line ending (LF or CRLF), or LF if there isn't one yet.
 - The **REPL** pane: where you interact with your program. Switch to it with Ctrl+r.
@@ -79,7 +79,7 @@ The biggest difference between `mine` and conventional IDEs is an idea we call "
 4. Go to the REPL and try it out. Edit code. Beam. Iterate.
 5. Define a `main` function, and build an executable with F5:Project > Build Executable.
 
-Use Ctrl+s in the editor to save the current file, or F2:File > Save All to save all modified files. If another program changed, created, or deleted a file, `mine` asks before overwriting or recreating it. Cancel keeps your edits in memory. To use the disk version instead, press `r` in Open Files.
+Use Ctrl+s in the editor to save the current file, or F2:File > Save All to save all modified files. If parent folders are missing, choose **Create Folders and Save** to create them and save the file. If another program changed, created, or deleted a file, `mine` asks before overwriting or recreating it. Cancel keeps your edits in memory. To use the disk version instead, press `r` in Open Files.
 
 Beam Project and Build Executable offer to save modified files in the project directory. For a build, that's the directory of the `.asd` file you confirm in the form. **Save All**, **Save and Beam**, and **Save and Build** stop at the first cancellation or error; files already saved stay saved. The build dialog shows the latest output; the build log contains the full output.
 

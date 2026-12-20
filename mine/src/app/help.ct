@@ -137,7 +137,7 @@ automatically based on each item's height."
      (Binding "Ctrl+v"            "Paste clipboard")
      (Binding "Ctrl+z / Ctrl+y"   "Undo / Redo")
      (Binding "Ctrl+Space"        "Toggle selection")
-     (Binding "Ctrl+1-5"          "View open file numbered 1 to 5")
+     (Binding "Ctrl+1-9"          "View open file numbered 1 to 9")
      (Binding "Ctrl+← / Ctrl+→"   "Backward / forward word")
      (Binding "Ctrl+Backspace"    "Backward word delete")
      Blank
@@ -176,6 +176,7 @@ automatically based on each item's height."
      Blank
      (Section "REPL")
      (Binding "Enter"     "Evaluate")
+     (Binding "Shift+Enter / Alt+Enter" "Insert newline")
      (Binding "↑ / ↓"     "History")
      (Binding "Ctrl+c"    "Copy text selected with the mouse")
      (Binding ",restart"  "Restart runtime (clean slate)")

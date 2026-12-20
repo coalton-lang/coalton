@@ -78,6 +78,27 @@
    (uiop:read-file-string (asdf:system-relative-pathname "mine" "src/syntax/lexer.ct"))))
 
 (defun run-lexer-context-tests ()
+  (let* ((text "(LET* ((x 1)) (cl:require x))")
+         (tokens (lexer:lex-source (source:scan-source text) 1)))
+    (assert (equal '("LET*" "require")
+                   (loop for token in tokens
+                         when (eq tok:TokCoaltonKeyword (tok:token-kind token))
+                           collect (subseq text (tok:token-start token) (tok:token-end token))))))
+  (dolist (mode '(0 1))
+    (let* ((text "let* rec dynamic-bind for* define-exception define-toplevel-macro protect handle resumable cond do* tagbody handler-case &key forall ∀ -> → => ⇒ <-")
+           (tokens (lexer:lex-source (source:scan-source text) mode))
+           (spans (mapcar (lambda (token)
+                            (cons (subseq text (tok:token-start token) (tok:token-end token))
+                                  (tok:token-kind token)))
+                          tokens)))
+      (dolist (word '("let*" "rec" "dynamic-bind" "for*" "define-exception"
+                      "define-toplevel-macro" "protect" "handle" "resumable"
+                      "cond" "do*" "tagbody" "handler-case" "&key" "forall" "∀"))
+        (assert (eq tok:TokCoaltonKeyword (cdr (assoc word spans :test #'string=)))
+                () "Expected ~S to be highlighted as a syntax keyword in mode ~D" word mode))
+      (dolist (arrow '("->" "→" "=>" "⇒" "<-"))
+        (assert (eq tok:TokArrow (cdr (assoc arrow spans :test #'string=)))
+                () "Expected ~S to be highlighted as an arrow in mode ~D" arrow mode))))
   (assert (equal (list (list tok:TokOpenParen "(")
                       (list tok:TokSymbol "|x) [ y|")
                       (list tok:TokWhitespace " ")

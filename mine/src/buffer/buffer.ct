@@ -14,7 +14,7 @@
    #:buffer-new #:buffer-new-file #:buffer-from-file
    #:buffer-read-file #:buffer-resolve-path #:buffer-file-exists?
    #:buffer-refresh-from-file! #:buffer-disk-text #:buffer-save-if-unchanged!
-   #:SaveError #:SaveConflict #:SaveFailure
+   #:SaveError #:SaveConflict #:SaveMissingDirectory #:SaveFailure
    #:buffer-replace-range! #:buffer-sync-dirty!
    #:buffer-id #:buffer-name #:buffer-path #:buffer-document-key
    #:buffer-gap #:buffer-undo #:buffer-dirty? #:buffer-mode
@@ -223,26 +223,34 @@ for missing files keeps a document's identity when its file is created or delete
 
   (define-type SaveError
     (SaveConflict (Optional String))
+    SaveMissingDirectory
     (SaveFailure String))
 
-  (declare buffer-save-if-unchanged! (Buffer * Optional String -> Result SaveError Unit))
-  (define (buffer-save-if-unchanged! buffer expected)
-    "Save only over EXPECTED. A conflict returns the version found on disk."
+  (declare buffer-save-if-unchanged! (Buffer * Optional String &key (:create-parents Boolean) -> Result SaveError Unit))
+  (define (buffer-save-if-unchanged! buffer expected &key (create-parents False))
+    "Save only over EXPECTED. Create missing parent directories only when requested."
     (match (buffer-path buffer)
       ((None) (Err (SaveFailure "Buffer has no file path")))
       ((Some path)
        (let text = (gap:gap-to-string (buffer-gap buffer)))
        (let result =
-         (lisp (-> (Result SaveError Unit)) (path text expected)
+         (lisp (-> (Result SaveError Unit)) (path text expected create-parents)
            (cl:handler-case
-               (cl:multiple-value-bind (saved current)
-                   (mine/utils/file-system:write-file-atomically
-                    path text :external-format (coalton-impl/source:source-external-format)
-                    :expected (cl:unless (coalton-impl/runtime/optional:cl-none-p expected)
-                                (coalton-impl/runtime/optional:unwrap-cl-some expected)))
-                 (cl:if saved
-                        (Ok Unit)
-                        (Err (SaveConflict (cl:if current (Some current) None)))))
+               (cl:cond
+                 ((cl:and (cl:not create-parents)
+                          (cl:not (uiop:directory-exists-p (uiop:pathname-directory-pathname path))))
+                  (Err SaveMissingDirectory))
+                 (cl:t
+                  (cl:when create-parents
+                    (cl:ensure-directories-exist path))
+                  (cl:multiple-value-bind (saved current)
+                      (mine/utils/file-system:write-file-atomically
+                       path text :external-format (coalton-impl/source:source-external-format)
+                       :expected (cl:unless (coalton-impl/runtime/optional:cl-none-p expected)
+                                   (coalton-impl/runtime/optional:unwrap-cl-some expected)))
+                    (cl:if saved
+                           (Ok Unit)
+                           (Err (SaveConflict (cl:if current (Some current) None)))))))
              (cl:error (condition)
                (Err (SaveFailure (cl:format cl:nil "~A" condition)))))))
        (when (coalton/result:ok? result)
