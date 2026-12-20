@@ -6,7 +6,10 @@
    (#:term #:mine/term/terminal)
    (#:input #:mine/term/input)
    (#:render #:mine/widget/render)
+   (#:cell #:coalton/cell)
+   (#:list #:coalton/list)
    (#:str #:coalton/string)
+   (#:vec #:coalton/vector)
    (#:wt #:mine/widget/types))
   (:export
    #:show-help!))
@@ -16,11 +19,6 @@
 (coalton-toplevel
 
   ;;; Helpers
-
-  (declare %scroll-row (UFix * UFix -> UFix))
-  (define (%scroll-row row scroll)
-    "Subtract scroll from row, returning a large value on underflow."
-    (if (>= row scroll) (- row scroll) 99999))
 
   (declare make-rule-string (UFix -> String))
   (define (make-rule-string n)
@@ -75,27 +73,11 @@ automatically based on each item's height."
     (Paragraph String)
     Blank)
 
-  (declare help-item-height (HelpItem * UFix -> UFix))
-  (define (help-item-height item wrap-width)
-    "Vertical rows occupied by an item, given the wrap width for prose."
-    (match item
-      ((Title _) 2)
-      ((Glossary term definition)
-       (length (wrap-words (<> term (<> ": " definition)) wrap-width)))
-      ((Paragraph s) (length (wrap-words s wrap-width)))
-      ((Tip s) (length (wrap-words s wrap-width)))
-      (_ 1)))
-
-  (declare help-total-height ((List HelpItem) * UFix -> UFix))
-  (define (help-total-height items wrap-width)
-    (fold (fn (acc item) (+ acc (help-item-height item wrap-width))) 0 items))
-
   ;;; Content
 
   (declare help-content (Void -> (List HelpItem)))
   (define (help-content)
-    (make-list
-     (Title "Introduction")
+    [(Title "Introduction")
      (Paragraph "mine should be a familiar editor; common keybindings work. The usual workflow is to open a file or project, open a REPL, edit code, and beam code to the REPL to try it out. When your program is done, you can save an executable.")
      Blank
      (Paragraph "Be sure to run the F6:Site > Setup Wizard for basic setup.")
@@ -188,178 +170,119 @@ automatically based on each item's height."
      (Section "Debugger")
      (Binding "↑ / ↓"     "Move between restarts/backtrace")
      (Binding "0-9"       "Invoke restart")
-     (Binding "q / a"     "Abort")))
+     (Binding "q / a"     "Abort")])
 
-  ;;; Drawing
+  ;;; Layout
 
-  (declare draw-wrapped-lines
-    (screen:Screen * (List String) * UFix * UFix * color:Style -> Void))
-  (define (draw-wrapped-lines scr lines content-row scroll style)
-    (match lines
-      ((Nil) (values))
-      ((Cons line rest)
-       (screen:screen-set-string scr (%scroll-row content-row scroll) 5 line style)
-       (draw-wrapped-lines scr rest (+ content-row 1) scroll style))))
+  (define-type HelpRun (HelpRun UFix String color:Style))
 
-  (declare draw-glossary-item
-    (screen:Screen * String * String * UFix * UFix * UFix * color:Style * color:Style
-     -> Void))
-  (define (draw-glossary-item scr term definition content-row scroll wrap-width term-s para-s)
-    "Draw a glossary paragraph, with the term highlighted on the first line."
-    (let text = (<> term (<> ": " definition)))
-    (draw-wrapped-lines scr (wrap-words text wrap-width) content-row scroll para-s)
-    (screen:screen-set-string scr (%scroll-row content-row scroll) 5 term term-s))
+  (define bg-style (color:Style color:text-fg color:panel-bg color:AttrNone))
+  (define heading-style (color:Style color:accent-fg color:panel-bg color:AttrBold))
+  (define key-style (color:Style color:info-fg color:panel-bg color:AttrBold))
+  (define tip-style (color:Style color:text-dimmer-fg color:panel-bg color:AttrItalic))
 
-  (declare draw-help-item
-    (screen:Screen * HelpItem * UFix * UFix * UFix
-     * color:Style * color:Style * color:Style * color:Style * color:Style
-     -> Void))
-  (define (draw-help-item scr item content-row scroll wrap-width
-                          heading-s key-s desc-s tip-s para-s)
-    (let r = (%scroll-row content-row scroll))
+  (declare help-item-lines (UFix * HelpItem -> List (List HelpRun)))
+  (define (help-item-lines width item)
     (match item
       ((Title s)
-       (screen:screen-set-string scr r 3 s heading-s)
-       (screen:screen-set-string scr (%scroll-row (+ content-row 1) scroll) 3
-                                 (make-rule-string (str:length s))
-                                 desc-s))
-      ((Section s)
-       (screen:screen-set-string scr r 3 s heading-s))
-      ((Binding k d)
-       (screen:screen-set-string scr r 5  k key-s)
-       (screen:screen-set-string scr r 32 d desc-s))
+       [[(HelpRun 3 s heading-style)]
+        [(HelpRun 3 (make-rule-string (str:length s)) bg-style)]])
+      ((Section s) [[(HelpRun 3 s heading-style)]])
+      ((Binding k d) [[(HelpRun 5 k key-style) (HelpRun 32 d bg-style)]])
       ((Glossary term definition)
-       (draw-glossary-item scr term definition content-row scroll wrap-width key-s para-s))
-      ((Tip s)
-       (draw-wrapped-lines scr (wrap-words s wrap-width) content-row scroll tip-s))
-      ((Paragraph s)
-       (draw-wrapped-lines scr (wrap-words s wrap-width) content-row scroll para-s))
-      ((Blank) (values))))
+       (let text = (<> term (<> ": " definition)))
+       (match (wrap-words text width)
+         ((Cons line rest)
+          (Cons [(HelpRun 5 line bg-style) (HelpRun 5 term key-style)]
+                [[(HelpRun 5 s bg-style)] :for s :in rest]))
+         ((Nil) Nil)))
+      ((Tip s) [[(HelpRun 5 line tip-style)] :for line :in (wrap-words s width)])
+      ((Paragraph s) [[(HelpRun 5 line bg-style)] :for line :in (wrap-words s width)])
+      ((Blank) [Nil])))
 
-  (declare draw-help-items
-    (screen:Screen * (List HelpItem) * UFix * UFix * UFix
-     * color:Style * color:Style * color:Style * color:Style * color:Style
-     -> Void))
-  (define (draw-help-items scr items content-row scroll wrap-width
-                           heading-s key-s desc-s tip-s para-s)
-    (match items
-      ((Nil) (values))
-      ((Cons item rest)
-       (draw-help-item scr item content-row scroll wrap-width
-                       heading-s key-s desc-s tip-s para-s)
-       (draw-help-items scr rest (+ content-row (help-item-height item wrap-width))
-                        scroll wrap-width heading-s key-s desc-s tip-s para-s))))
+  (declare layout-help (UFix -> Vector (List HelpRun)))
+  (define (layout-help cols)
+    "Lay out the leading blank and all content rows once per terminal width."
+    (let width = (if (> cols 7) (- cols 7) 1))
+    (into (Cons Nil (list:concatMap (fn (item) (help-item-lines width item)) (help-content)))))
 
-  (declare %draw-help-content (screen:Screen * UFix * UFix * UFix -> Void))
-  (define (%draw-help-content scr cols rows scroll)
-    "Draw the help screen content with SCROLL offset."
-    (let bg = (color:Style color:text-fg color:panel-bg color:AttrNone))
-    (let heading-s = (color:Style color:accent-fg color:panel-bg color:AttrBold))
-    (let key-s = (color:Style color:info-fg color:panel-bg color:AttrBold))
-    (let desc-s = bg)
-    (let tip-s = (color:Style color:text-dimmer-fg color:panel-bg color:AttrItalic))
-    (let para-s = bg)
-    ;; Wrap prose so it ends before the scrollbar (text starts at col 5,
-    ;; scrollbar at col cols-1, with a 1-col gap).
-    (let wrap-width = (if (> cols 7) (- cols 7) 1))
-    ;; Clear screen with background
-    (render:fill-rect scr (wt:Rect 0 0 cols rows) #\Space bg)
-    ;; Draw items starting at content row 1 (row 0 is leading top padding).
-    (draw-help-items scr (help-content) 1 scroll wrap-width
-                     heading-s key-s desc-s tip-s para-s)
-    ;; Footer (fixed at bottom)
-    (let footer-y = (if (> rows 1) (- rows 1) 0))
-    (render:fill-rect scr (wt:Rect 0 footer-y cols 1) #\Space bg)
-    (screen:screen-set-string scr footer-y 3 "↑/↓ to scroll, Enter to close" tip-s)
-    ;; Scrollbar on right edge (above footer). Total includes the leading
-    ;; top-padding row, matching the offset passed to draw-help-items above.
-    (let track-s = (color:Style color:scrollbar-track-fg
-                                color:scrollbar-track-bg
-                                color:AttrNone))
-    (let thumb-s = (color:Style color:scrollbar-thumb-fg
-                                color:scrollbar-track-bg
-                                color:AttrNone))
-    (let sb-col = (if (> cols 0) (- cols 1) 0))
-    (let sb-h = (if (> rows 1) (- rows 1) 0))
-    (let total-lines = (+ 1 (help-total-height (help-content) wrap-width)))
-    (render:draw-scrollbar scr sb-col 0 sb-h total-lines scroll track-s thumb-s)
-    (values))
+  (declare draw-help (screen:Screen * UFix * UFix * Vector (List HelpRun) * UFix -> Void))
+  (define (draw-help scr cols viewport lines scroll)
+    (render:fill-rect scr (wt:Rect 0 0 cols (+ 1 viewport)) #\Space bg-style)
+    (for ((row 0 (+ row 1))) :repeat (min viewport (- (vec:length lines) scroll))
+      (rec draw ((runs (vec:index-unsafe (+ scroll row) lines)))
+        (match runs
+          ((Nil) (values))
+          ((Cons (HelpRun col text style) rest)
+           (screen:screen-set-string scr row col text style)
+           (draw rest)))))
+    (screen:screen-set-string scr viewport 3 "↑/↓ to scroll, Enter to close" tip-style)
+    (when (and (> cols 0) (> viewport 0))
+      (render:draw-scrollbar scr (- cols 1) 0 viewport (vec:length lines) scroll
+                             (color:Style color:scrollbar-track-fg color:scrollbar-track-bg color:AttrNone)
+                             (color:Style color:scrollbar-thumb-fg color:scrollbar-track-bg color:AttrNone))))
 
   ;;; Scroll loop
 
-  (declare %help-scroll-loop (term:Terminal * UFix * Boolean -> Boolean))
-  (define (%help-scroll-loop term scroll grabbed)
-    "Handle scrolling input for the help screen. Returns True if user wants to quit.
-GRABBED is True while a mouse button pressed on the scrollbar is held."
-    (let scr = (.terminal-screen term))
-    (screen:screen-hide-cursor scr)
-    (term:terminal-flush term)
-    (let ev = (term:terminal-wait-for-key term))
-    (let cols = (term:terminal-cols term))
-    (let rows = (term:terminal-rows term))
-    (let wrap-width = (if (> cols 7) (- cols 7) 1))
-    (let total-lines = (+ 1 (help-total-height (help-content) wrap-width)))
-    (let viewport = (if (> rows 1) (- rows 1) 0))
-    (let max-scroll = (if (> total-lines viewport) (- total-lines viewport) 0))
-    (match ev
-      ((input:IEvKey (input:KeyEnter) _) False)
-      ((input:IEvKey (input:KeyEscape) _) False)
-      ((input:IEvKey (input:KeyChar #\q) _) False)
-      ((input:IEvKey (input:KeyCtrl #\h) _) False)
-      ((input:IEvKey (input:KeyCtrl #\q) _) True)
-      ((input:IEvKey (input:KeyUp) _)
-       (let new-scroll = (if (> scroll 0) (- scroll 1) 0))
-       (%draw-help-content scr cols rows new-scroll)
-       (%help-scroll-loop term new-scroll grabbed))
-      ((input:IEvKey (input:KeyDown) _)
-       (let new-scroll = (if (< scroll max-scroll) (+ scroll 1) scroll))
-       (%draw-help-content scr cols rows new-scroll)
-       (%help-scroll-loop term new-scroll grabbed))
-      ((input:IEvMouse (input:MousePress) btn col row)
-       (match btn
-         ((input:MouseScrollUp)
-          (let new-scroll = (if (>= scroll 3) (- scroll 3) 0))
-          (%draw-help-content scr cols rows new-scroll)
-          (%help-scroll-loop term new-scroll grabbed))
-         ((input:MouseScrollDown)
-          (let new-scroll = (min max-scroll (+ scroll 3)))
-          (%draw-help-content scr cols rows new-scroll)
-          (%help-scroll-loop term new-scroll grabbed))
-         ;; A press on the scrollbar, drawn in the last column above the
-         ;; footer when the content does not fit, grabs it.
-         (_
-          (cond
-            ((and (> max-scroll 0) (and (== (+ col 1) cols) (< row viewport)))
-             (let new-scroll = (render:scrollbar-offset-at row total-lines viewport))
-             (%draw-help-content scr cols rows new-scroll)
-             (%help-scroll-loop term new-scroll True))
-            (True (%help-scroll-loop term scroll False))))))
-      ((input:IEvMouse (input:MouseDrag) _ _ row)
-       (cond
-         ((and grabbed (> viewport 0))
-          (let new-scroll = (render:scrollbar-offset-at (min row (- viewport 1))
-                                                        total-lines viewport))
-          (%draw-help-content scr cols rows new-scroll)
-          (%help-scroll-loop term new-scroll True))
-         (True (%help-scroll-loop term scroll grabbed))))
-      ((input:IEvMouse (input:MouseRelease) _ _ _)
-       (%help-scroll-loop term scroll False))
-      ((input:IEvResize _ _)
-       (term:terminal-update-size! term)
-       (screen:screen-resize (.terminal-screen term)
-                             (term:terminal-cols term)
-                             (term:terminal-rows term))
-       (%draw-help-content (.terminal-screen term)
-                           (term:terminal-cols term) (term:terminal-rows term) scroll)
-       (%help-scroll-loop term scroll grabbed))
-      (_ (%help-scroll-loop term scroll grabbed))))
-
-  ;;; Entry point
-
   (declare show-help! (term:Terminal -> Boolean))
   (define (show-help! term)
-    "Show keybindings help overlay, scrollable, dismiss on Enter.
-Returns True if the user pressed Ctrl+q to quit."
+    "Show the scrollable help overlay. Return True on Ctrl+q."
     (let scr = (.terminal-screen term))
-    (%draw-help-content scr (term:terminal-cols term) (term:terminal-rows term) 0)
-    (%help-scroll-loop term 0 False)))
+    (let scroll = (cell:new 0))
+    (let grabbed = (cell:new False))
+    (let done = (cell:new None))
+    (let dismiss = (fn (quit) (cell:write! done (Some quit)) (values)))
+    (let move = (fn (pos) (cell:write! scroll pos) (values)))
+    (screen:screen-hide-cursor scr)
+    (rec display ((lines (layout-help (term:terminal-cols term))) (redraw True))
+      (let cols = (term:terminal-cols term))
+      (let rows = (term:terminal-rows term))
+      (let viewport = (if (> rows 1) (- rows 1) 0))
+      (let total = (vec:length lines))
+      (let limit = (if (> total viewport) (- total viewport) 0))
+      (let start = (min limit (cell:read scroll)))
+      (cell:write! scroll start)
+      (when redraw
+        (draw-help scr cols viewport lines start)
+        (term:terminal-flush term))
+      (match (cell:read done)
+        ((Some quit) (return quit))
+        ((None) (values)))
+      (let resize = (cell:new False))
+      ;; Apply each movement in order (including clamping at the ends), but
+      ;; paint only the resulting viewport. A dismissal ends the batch.
+      (term:terminal-dispatch-until! term None
+        (fn (event)
+          (let pos = (cell:read scroll))
+          (match event
+            ((input:IEvKey (input:KeyEnter) _) (dismiss False))
+            ((input:IEvKey (input:KeyEscape) _) (dismiss False))
+            ((input:IEvKey (input:KeyChar #\q) _) (dismiss False))
+            ((input:IEvKey (input:KeyCtrl #\h) _) (dismiss False))
+            ((input:IEvKey (input:KeyCtrl #\q) _) (dismiss True))
+            ((input:IEvKey (input:KeyUp) _)
+             (when (> pos 0) (move (- pos 1))))
+            ((input:IEvKey (input:KeyDown) _)
+             (move (min limit (+ pos 1))))
+            ((input:IEvMouse (input:MousePress) (input:MouseScrollUp) _ _)
+             (move (if (>= pos 3) (- pos 3) 0)))
+            ((input:IEvMouse (input:MousePress) (input:MouseScrollDown) _ _)
+             (move (min limit (+ pos 3))))
+            ((input:IEvMouse (input:MousePress) _ col row)
+             (let on-bar = (and (> limit 0) (and (== (+ col 1) cols) (< row viewport))))
+             (cell:write! grabbed on-bar)
+             (when on-bar (move (render:scrollbar-offset-at row total viewport))))
+            ((input:IEvMouse (input:MouseDrag) _ _ row)
+             (when (and (cell:read grabbed) (> viewport 0))
+               (move (render:scrollbar-offset-at (min row (- viewport 1)) total viewport))))
+            ((input:IEvMouse (input:MouseRelease) _ _ _) (cell:write! grabbed False) (values))
+            ((input:IEvResize _ _) (cell:write! resize True) (values))
+            (_ (values)))
+          (or (some? (cell:read done)) (cell:read resize))))
+      (cond
+        ((cell:read resize)
+         (term:terminal-update-size! term)
+         (let width = (term:terminal-cols term))
+         (screen:screen-resize scr width (term:terminal-rows term))
+         (display (if (== width cols) lines (layout-help width)) True))
+        (True (display lines (/= start (cell:read scroll))))))))
