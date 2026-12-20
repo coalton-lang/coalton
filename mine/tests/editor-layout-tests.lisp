@@ -68,6 +68,9 @@
     (let index = (+ (* y (cell:read (.screen-width scr))) x))
     (.screen-cell-ch (vec:index-unsafe index (cell:read (.screen-back scr)))))
 
+  (declare back-buffer (screen:Screen -> Vector screen:ScreenCell))
+  (define (back-buffer scr) (cell:read (.screen-back scr)))
+
   (declare find-positions (state:MineState -> Optional (Vector UFix)))
   (define (find-positions st)
     (map (fn (search) (.positions search))
@@ -151,9 +154,32 @@
                    (= 0 (mine/pane/editor:editor-pane-scroll-row ep)))
               "Restoring a view after a shorter refresh should clamp all document positions"))))
 
+(defun check-screen-bulk-drawing ()
+  (let* ((scr (mine/term/screen:screen-new 8 2))
+         (style mine/term/color:default-style)
+         (dim (mine/term/color:with-attr style mine/term/color:AttrDim)))
+    (flet ((at (x y) (mine-tests/editor-layout::screen-cell-character scr x y))
+           (frame () (with-output-to-string (*standard-output*) (mine/term/screen:screen-flush scr))))
+      (mine/widget/render:fill-rect scr (wt:Rect 1 0 10 3) #\X style)
+      (let ((back (mine-tests/editor-layout::back-buffer scr)))
+        (%check (and (eq (aref back 1) (aref back 15)) (char= #\Space (at 0 1)))
+                "A clipped fill should share one immutable tile without wrapping into column zero"))
+      ;; Both wide glyphs straddle the clip rectangle.
+      (mine/widget/render:draw-text-clipped scr (wt:Rect 2 0 3 1) "界a界" 0 1 dim)
+      (%check (and (char= #\X (at 2 0)) (char= #\a (at 3 0)) (char= #\X (at 4 0)))
+              "Clipped text should skip partial glyphs without shifting subsequent cells")
+      (frame)
+      (mine/term/screen:screen-set-cell scr 1 2 #\X dim)
+      (%check (= 1 (count #\X (frame))) "Changing only a cell's style must repaint the glyph")
+      (mine/term/screen:screen-set-cell scr 1 2 #\X (mine/term/color:with-attr style mine/term/color:AttrDim))
+      (%check (zerop (count #\X (frame))) "A fresh equivalent style must not repaint the glyph")
+      (mine/term/screen:screen-invalidate-all! scr)
+      (%check (= 13 (count #\X (frame))) "Invalidation must repaint even shared tiles"))))
+
 (defun run-editor-layout-tests ()
   (dolist (test '(check-editor-center-layout-table
                   check-editor-input-viewport-matches-rendering
+                  check-screen-bulk-drawing
                   check-editor-view-round-trip))
     (funcall test))
   t)

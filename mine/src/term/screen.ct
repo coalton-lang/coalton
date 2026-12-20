@@ -10,7 +10,8 @@
    #:ScreenCell
    #:Screen
    #:screen-new #:screen-resize
-   #:screen-set-cell #:screen-set-string
+   #:screen-set-cell #:screen-set-string #:screen-set-string-clipped
+   #:screen-fill-rect
    #:screen-flush #:screen-clear
    #:screen-set-cursor
    #:screen-hide-cursor
@@ -42,15 +43,15 @@
 
   ;;; Helpers
 
-  (declare default-cell (Void -> ScreenCell))
-  (define (default-cell)
-    "A blank screen cell with default style."
+  (declare blank-cell ScreenCell)
+  (define blank-cell
+    "Immutable blank shared by both buffers and across frames."
     (ScreenCell #\Space color:default-style 1))
 
   (declare make-buffer (UFix -> (vec:Vector ScreenCell)))
   (define (make-buffer size)
     "Allocate a buffer of blank cells."
-    (vec:with-initial-element size (default-cell)))
+    (vec:with-initial-element size blank-cell))
 
   (declare make-dirty-buffer (UFix -> (vec:Vector ScreenCell)))
   (define (make-dirty-buffer size)
@@ -99,6 +100,13 @@ Uses a dirty front buffer to force the next flush to re-emit every cell."
 
   ;;; Cell access
 
+  (declare %put-cell! (Vector ScreenCell * UFix * Char * color:Style * UFix -> Void))
+  (define (%put-cell! buf idx ch style span)
+    "Write a glyph whose entire span is known to fit on this row."
+    (vec:set! idx (ScreenCell ch style span) buf)
+    (when (== span 2)
+      (vec:set! (+ idx 1) (ScreenCell #\Space style 0) buf)))
+
   (declare screen-set-cell (Screen * UFix * UFix * Char * color:Style -> Void))
   (define (screen-set-cell scr row col ch style)
     "Set a cell in the back buffer at (row, col). Handles wide characters."
@@ -107,33 +115,60 @@ Uses a dirty front buffer to force the next flush to re-emit every cell."
     (when (and (< row h) (< col w))
       (let span = (cellw:char-cell-width ch))
       (when (and (> span 0) (<= (+ col span) w))
-        (let idx = (+ (* row w) col))
-        (let buf = (cell:read (.screen-back scr)))
-        (vec:set! idx (ScreenCell ch style span) buf)
-        (when (== span 2)
-          (vec:set! (+ idx 1) (ScreenCell #\Space style 0) buf))))
-    (values))
+        (%put-cell! (cell:read (.screen-back scr)) (+ (* row w) col) ch style span))))
+
+  (declare screen-fill-rect (Screen * UFix * UFix * UFix * UFix * Char * color:Style -> Void))
+  (define (screen-fill-rect scr row col width height ch style)
+    "Fill the part of a rectangle inside the screen, starting at (ROW, COL)."
+    (let w = (screen-w scr))
+    (let h = (screen-h scr))
+    (when (and (< row h) (< col w))
+      (let rows = (min height (- h row)))
+      (let cols = (min width (- w col)))
+      (let span = (cellw:char-cell-width ch))
+      (let buf = (cell:read (.screen-back scr)))
+      (cond
+        ((== span 1)
+         (let tile = (if (and (== ch #\Space)
+                              (coalton/functions:unsafe-pointer-eq? style color:default-style))
+                         blank-cell
+                         (ScreenCell ch style 1)))
+         (lisp (-> Void) (buf tile w row col rows cols)
+           (cl:dotimes (r rows)
+             (cl:let ((start (cl:+ (cl:* (cl:+ row r) w) col)))
+               (cl:fill buf tile :start start :end (cl:+ start cols))))
+           (cl:values)))
+        ;; Preserve screen-set-cell's continuation and right-edge behavior.
+        ((== span 2)
+         (for ((y row (+ y 1))) :repeat rows
+           (for ((x col (+ x 1))) :repeat cols
+             (screen-set-cell scr y x ch style))))
+        (True (values)))))
+
+  (declare screen-set-string-clipped (Screen * UFix * UFix * String * color:Style * UFix * UFix -> Void))
+  (define (screen-set-string-clipped scr row col text style left right)
+    "Write only whole glyphs inside [LEFT, RIGHT) and the physical screen."
+    (when (< row (screen-h scr))
+      (let w = (screen-w scr))
+      (let limit = (min right w))
+      (let base = (* row w))
+      (let buf = (cell:read (.screen-back scr)))
+      (lisp (-> Void) (buf base col text style left limit)
+        (cl:let ((cursor col))
+          (cl:loop :for ch :across text
+                   :while (cl:< cursor limit)
+                   :do (cl:let* ((span (cellw:char-cell-width-cl ch))
+                                 (end (cl:+ cursor span)))
+                         (cl:when (cl:> end limit) (cl:return))
+                         (cl:when (cl:and (cl:plusp span) (cl:>= cursor left))
+                           (%put-cell! buf (cl:+ base cursor) ch style span))
+                         (cl:setf cursor end))))
+        (cl:values))))
 
   (declare screen-set-string (Screen * UFix * UFix * String * color:Style -> Void))
   (define (screen-set-string scr row col text style)
     "Write a string to the back buffer starting at (row, col)."
-    (let h = (screen-h scr))
-    (when (< row h)
-      (lisp (-> Void) (scr row col text style)
-        (cl:let ((cursor col)
-                 (text-len (cl:length text)))
-          (cl:dotimes (i text-len)
-            (cl:let* ((ch (cl:char text i))
-                      (span (mine/text/width:char-cell-width-cl ch)))
-              (cl:cond
-                ((cl:zerop span))
-                ((cl:<= (cl:+ cursor span) (screen-w scr))
-                 (screen-set-cell scr row cursor ch style)
-                 (cl:incf cursor span))
-                (cl:t
-                 (cl:return))))))
-        (cl:values)))
-    (values))
+    (screen-set-string-clipped scr row col text style 0 (screen-w scr)))
 
   ;;; Clear
 
@@ -141,11 +176,8 @@ Uses a dirty front buffer to force the next flush to re-emit every cell."
   (define (screen-clear scr)
     "Fill the back buffer with blank cells."
     (let buf = (cell:read (.screen-back scr)))
-    (let size = (* (screen-w scr) (screen-h scr)))
-    (let dc = (default-cell))
-    (lisp (-> Void) (buf size dc)
-      (cl:dotimes (i size)
-        (cl:setf (cl:aref buf i) dc))
+    (lisp (-> Void) (buf)
+      (cl:fill buf blank-cell)
       (cl:values)))
 
   ;;; Cursor
@@ -203,12 +235,10 @@ Uses a dirty front buffer to force the next flush to re-emit every cell."
   (define (screen-invalidate-all! scr)
     "Mark all front-buffer cells dirty to force full re-emission on next flush."
     (let front = (cell:read (.screen-front scr)))
-    (let size = (* (screen-w scr) (screen-h scr)))
     (let nul = (lisp (-> Char) () (cl:code-char 0)))
     (let dirty = (ScreenCell nul color:default-style 1))
-    (lisp (-> Void) (front size dirty)
-      (cl:dotimes (i size)
-        (cl:setf (cl:aref front i) dirty))
+    (lisp (-> Void) (front dirty)
+      (cl:fill front dirty)
       (cl:values)))
 
   ;;; Flush — emit ANSI escape sequences via terminal-write-string
@@ -219,15 +249,13 @@ Uses a dirty front buffer to force the next flush to re-emit every cell."
 Diffs front vs back buffer to minimize output.  Returns an empty
 string (return type kept for API compatibility)."
     (let w = (screen-w scr))
-    (let h = (screen-h scr))
-    (let size = (* w h))
     (let back = (cell:read (.screen-back scr)))
     (let front = (cell:read (.screen-front scr)))
     (let crow = (cell:read (.screen-cursor-row scr)))
     (let ccol = (cell:read (.screen-cursor-col scr)))
     (let cvis = (cell:read (.screen-cursor-visible scr)))
-    (lisp (-> String) (w h size back front crow ccol cvis)
-      (%flush-to-terminal w h size back front crow ccol cvis)
+    (lisp (-> String) (w back front crow ccol cvis)
+      (%flush-to-terminal w back front crow ccol cvis)
       "")))
 
 ;;; -----------------------------------------------------------------------
@@ -244,14 +272,15 @@ string (return type kept for API compatibility)."
 
 (cl:in-package #:mine/term/screen)
 
-(cl:defun %flush-to-terminal (w _h size back front crow ccol cvis)
+(cl:defun %flush-to-terminal (w back front crow ccol cvis)
   "Diff back vs front buffer and emit ANSI escape sequences.
 Uses synchronized output (DEC mode 2026) for flicker-free rendering."
-  (cl:declare (cl:type cl:fixnum w _h size crow ccol)
-              (cl:type cl:vector back front)
-              (cl:ignore _h))
+  (cl:declare (cl:type cl:fixnum w crow ccol)
+              (cl:type cl:vector back front))
   (cl:let ((out (cl:make-array 4096 :element-type 'cl:character
                                     :fill-pointer 0 :adjustable cl:t))
+           (keys (cl:make-hash-table :test #'cl:eq))
+           (sgrs (cl:make-hash-table :test #'cl:eql))
            (last-style-key -1)
            (last-row -1)
            (last-col -1))
@@ -259,35 +288,40 @@ Uses synchronized output (DEC mode 2026) for flicker-free rendering."
     (%write-csi out "?2026h")
     ;; Hide cursor during update
     (%write-csi out "?25l")
-    ;; Diff back vs front, emitting only changed cells
-    (cl:dotimes (i size)
-      (cl:let* ((bc (cl:aref back i))
-                (b-ch (screencell/screencell-_0 bc))
-                (b-style (screencell/screencell-_1 bc))
-                (b-span (screencell/screencell-_2 bc))
-                (b-key (%style-key b-style)))
-        ;; Skip unchanged cells
-        (cl:unless (cl:and (cl:char= b-ch (screencell/screencell-_0 (cl:aref front i)))
-                           (cl:= b-key (%style-key (screencell/screencell-_1 (cl:aref front i))))
-                           (cl:= b-span (screencell/screencell-_2 (cl:aref front i))))
-          ;; Skip continuation cells (span=0)
-          (cl:unless (cl:zerop b-span)
-            (cl:let ((row (cl:floor i w))
-                     (col (cl:mod i w)))
-              (cl:unless (cl:and (cl:= row last-row)
-                                 (cl:= col last-col))
-                (%write-cursor-to out (cl:1+ row) (cl:1+ col)))
-              (cl:unless (cl:= b-key last-style-key)
-                (%append-string out (%style-sgr b-style))
-                (cl:setf last-style-key b-key))
-              (cl:vector-push-extend
-               (cl:if (cl:< (cl:char-code b-ch) 32) #\Space b-ch)
-               out)
-              (cl:setf last-row row
-                       last-col (cl:+ col b-span))
-              (cl:when (cl:= last-col w)
-                (%write-csi out "0m")
-                (cl:setf last-style-key -1)))))))
+    ;; Widgets share immutable styles within a frame, but may construct
+    ;; equivalent new objects on the next one. Don't retain them across flushes.
+    (cl:labels ((style-key (style)
+                  (cl:or (cl:gethash style keys)
+                         (cl:setf (cl:gethash style keys) (%style-key style))))
+                (same-style-p (a b)
+                  (cl:or (cl:eq a b) (cl:= (style-key a) (style-key b))))
+                (emit (i ch style span)
+                  (cl:multiple-value-bind (row col) (cl:floor i w)
+                    (cl:unless (cl:and (cl:= row last-row) (cl:= col last-col))
+                      (%write-cursor-to out (cl:1+ row) (cl:1+ col)))
+                    (cl:let ((key (style-key style)))
+                      (cl:unless (cl:= key last-style-key)
+                        (%append-string out (cl:or (cl:gethash key sgrs)
+                                                   (cl:setf (cl:gethash key sgrs) (%style-sgr style))))
+                        (cl:setf last-style-key key)))
+                    (cl:vector-push-extend (cl:if (cl:< (cl:char-code ch) 32) #\Space ch) out)
+                    (cl:setf last-row row
+                             last-col (cl:+ col span))
+                    (cl:when (cl:= last-col w)
+                      (%write-csi out "0m")
+                      (cl:setf last-style-key -1)))))
+      (cl:loop :for i :from 0
+               :for bc :across back
+               :for fc :across front
+               :unless (cl:eq bc fc)
+                 :do (cl:let ((ch (screencell/screencell-_0 bc))
+                              (style (screencell/screencell-_1 bc))
+                              (span (screencell/screencell-_2 bc)))
+                       (cl:unless (cl:or (cl:zerop span)
+                                         (cl:and (cl:char= ch (screencell/screencell-_0 fc))
+                                                 (cl:= span (screencell/screencell-_2 fc))
+                                                 (same-style-p style (screencell/screencell-_1 fc))))
+                         (emit i ch style span)))))
     ;; Reset SGR
     (%write-csi out "0m")
     ;; Position and show/hide cursor
@@ -303,8 +337,7 @@ Uses synchronized output (DEC mode 2026) for flicker-free rendering."
     (mine/bindings/terminal:terminal-write-string out)
     (mine/bindings/terminal:terminal-flush)
     ;; Copy back → front
-    (cl:dotimes (i size)
-      (cl:setf (cl:aref front i) (cl:aref back i)))))
+    (cl:replace front back)))
 
 ;;; String-building helpers
 
