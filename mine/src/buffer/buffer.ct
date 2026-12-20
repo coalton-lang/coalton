@@ -181,7 +181,7 @@ for missing files keeps a document's identity when its file is created or delete
     "Read source text without confusing an I/O or decoding error with an empty file."
     (lisp (-> (Result String String)) (fpath)
       (cl:handler-case
-          (Ok (uiop:read-file-string fpath :external-format (coalton-impl/source:source-external-format)))
+          (Ok (uiop:read-file-string fpath :external-format mine/utils/file-system:*source-external-format*))
         (cl:error (condition)
           (Err (cl:format cl:nil "~A" condition))))))
 
@@ -245,7 +245,7 @@ for missing files keeps a document's identity when its file is created or delete
                     (cl:ensure-directories-exist path))
                   (cl:multiple-value-bind (saved current)
                       (mine/utils/file-system:write-file-atomically
-                       path text :external-format (coalton-impl/source:source-external-format)
+                       path text :external-format mine/utils/file-system:*source-external-format*
                        :expected (cl:unless (coalton-impl/runtime/optional:cl-none-p expected)
                                    (coalton-impl/runtime/optional:unwrap-cl-some expected)))
                     (cl:if saved

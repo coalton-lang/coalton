@@ -2,6 +2,7 @@
 
 (defpackage #:mine/app/executable
   (:use #:cl)
+  (:local-nicknames (#:server #:mine/protocol/server))
   (:export #:build))
 
 (in-package #:mine/app/executable)
@@ -25,7 +26,7 @@
                (not (member arg '("--best-effort" "--setup" "--print-font-config") :test #'string=)))
       (format *error-output* "Unknown Mine option: ~A~%" arg)
       (miser-sys:exit :code 1)))
-  (mine/runtime/asdf-setup:restore "release")
+  (uiop:call-image-restore-hook)
   (handler-bind
       ((error
          (lambda (c)
@@ -88,24 +89,48 @@
         ;; RUN-WORLD requires the main thread alone and takes the open file.
         (miser-exe:run-world file :arguments args)))))
 
-(defun %make-toplevel (development-world release-world)
+(defun %make-toplevel (development-world release-world project-world)
   (let ((development (%worker-launcher development-world))
-        (release (%worker-launcher release-world)))
+        (release (%worker-launcher release-world))
+        (project (%worker-launcher project-world)))
     (lambda ()
       (let* ((args (miser-sys:program-arguments))
              (command (first args)))
         (cond
           ((equal command "--development") (funcall development (rest args)))
           ((equal command "--release") (funcall release (rest args)))
+          ((equal command "--project-reader") (funcall project (rest args)))
           ((equal command "--runtime-server") (funcall release args))
           (t
-           ;; Children re-execute Mine; the editor needs neither payload.
-           (setf development nil release nil)
+           ;; Children re-execute Mine; the editor needs none of the payloads.
+           (setf development nil release nil project nil)
            (main)))))))
 
-(defun build (development-world release-world)
+(defun %editor-library-packages ()
+  ;; Offline indentation and reading :REPL-INIT resolve library symbols by name.
+  (loop :for package :in (list-all-packages)
+        :for name = (package-name package)
+        :unless (or (uiop:string-prefix-p "MINE/" name)
+                    (uiop:string-prefix-p "MISER-INTERNAL/" name)
+                    (coalton-impl/strip::compiler-only-package-p package))
+          :collect package))
+
+(defun %freeze-indent-rules (packages)
+  "Preserve offline indentation, including &BODY rules, before losing MACRO-FUNCTION."
+  (let ((rules (make-hash-table :test 'eq)))
+    (dolist (package packages)
+      (do-symbols (symbol package)
+        (when (eq package (symbol-package symbol))
+          (let ((rule (server::%image-indent-rule-for-symbol symbol)))
+            (when rule (setf (gethash symbol rules) rule))))))
+    (setf server::*indent-rule-lookup* (lambda (symbol) (gethash symbol rules)))))
+
+(defun build (development-world release-world project-world)
   (mine/runtime/image:prepare :release t)
   (mine/bindings/terminal:terminal-reset-for-image-save)
   (setf mine/version:*mine-version* (%detect-version))
-  (miser-exe:save-executable #+win32 "mine.exe" #-win32 "mine"
-                             :toplevel (%make-toplevel development-world release-world) :level 0))
+  (let ((packages (%editor-library-packages)))
+    (%freeze-indent-rules packages)
+    (miser-exe:save-executable #+win32 "mine.exe" #-win32 "mine"
+                               :toplevel (%make-toplevel development-world release-world project-world)
+                               :level 3 :keep-exe t :keep-packages (mapcar #'package-name packages))))

@@ -178,7 +178,10 @@ jobs:
           }
 
           check 14 'Iosevka Fixed Slab Extended'
-          printf '%s\n' '(:app-font-size 18 :app-font-family "Mine \"Mono\" 体")' > mine-test-home/.mine
+          # Stripping must leave library names readable in :repl-init.
+          printf '%s\n' '(:app-font-size 18 :app-font-family "Mine \"Mono\" 体"
+            :repl-init (when (coalton-impl/settings:coalton-release-p)
+                         (list (quote coalton:fn) (function asdf:load-system) (function uiop:getenv))))' > mine-test-home/.mine
           check 18 'Mine "Mono" 体'
           echo '(:app-font-size 0)' > mine-test-home/.mine
           if font_config; then

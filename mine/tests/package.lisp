@@ -81,6 +81,7 @@
                   check-indent-coalton-binding-and-labeled-loops
                   check-indent-runtime-rules-cover-standard-forms
                   check-indent-runtime-rules-fall-back-until-package-exists
+                  check-offline-indent-rules-survive-macro-removal
                   check-indent-newline-before-project-package-exists
                   check-indent-newline-before-close-paren-uses-blank-context
                   check-editor-nonprinting-character-widths
@@ -154,7 +155,10 @@
                   run-app-runtime-session-tests
                   run-app-source-service-tests))
     (format t "~&~A~%" test)
-    (funcall test))
+    ;; Use this test image's ASDF registry. The saved-image smoke test
+    ;; exercises the separate reader process and its pipes.
+    (let ((mine/project/asdf-parser::*project-reader* #'mine/runtime/project:inspect-project))
+      (funcall test)))
   t)
 
 (defun run-source-context-tests ()

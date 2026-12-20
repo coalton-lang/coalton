@@ -15,12 +15,6 @@
 
 ;;; Wire format
 
-(defun encode-protocol-sexp (object)
-  "Encode protocol data independently of the user's printer settings."
-  (with-standard-io-syntax
-    (let ((*print-case* ':downcase))
-      (prin1-to-string object))))
-
 (defun decode-protocol-sexp (text)
   "Read exactly one protocol object without reader evaluation or user syntax."
   (with-standard-io-syntax
@@ -783,10 +777,13 @@ indentation only when the runtime can expose a macro lambda list containing
             (when body-start
               (list body-start nil nil nil nil nil nil nil nil)))))))
 
+(defparameter *indent-rule-lookup* #'%image-indent-rule-for-symbol
+  "The server inspects live macros. The stripped editor uses a saved lookup table.")
+
 (defun %indent-rule-spec-for-head (head package-name)
   "Return a protocol-friendly indentation rule spec for HEAD."
   (let* ((sym (%read-symbol-token-in-package head package-name))
-         (rule (and sym (%image-indent-rule-for-symbol sym))))
+         (rule (and sym (funcall *indent-rule-lookup* sym))))
     (if rule
         (destructuring-bind (body-start lambda-index if-p local-bindings-p defmethod-p
                              &optional binding-index clause-index loop-p tagbody-p)

@@ -9,6 +9,7 @@
   (:use #:cl)
   (:local-nicknames (#:client #:mine/protocol/client)
                     (#:msg #:mine/protocol/messages)
+                    (#:parser #:mine/project/asdf-parser)
                     (#:server #:mine/protocol/server)
                     (#:runtime #:mine/protocol/lifecycle)))
 (in-package #:mine-image-smoke)
@@ -50,6 +51,34 @@
   (assert (runtime:runtime-process-alive? manager))
   (assert (not (runtime:runtime-interrupt! manager))))
 
+(defun check-project-reader (asd roots)
+  (let ((worker nil)
+        (native (merge-pathnames "mine-reader-native.asd" asd)))
+    (alexandria:write-string-into-file
+     "(assert (notany #'find-package
+               '(#:coalton #:coalton-impl/entry #:mine/app/mine #:mine/protocol/server)))
+      (assert (not (member :coalton-release *features*)))
+      (asdf:defsystem \"mine-reader-native\"
+        :defsystem-depends-on (\"coalton-asdf\")
+        :components ((:coalton-file \"native\")))" native)
+    (parser:call-with-project-reader
+     roots
+     (lambda ()
+       (flet ((first-source (file)
+                (let ((tree (coalton/optional:from-some-or
+                             nil (parser:parse-asd-to-tree (namestring file)))))
+                  (assert tree)
+                  (coalton/optional:from-some-or nil (mine/app/mine::%first-file-path tree)))))
+         ;; No native source file exists: inspection only needs its pathname.
+         (assert (string= "native.coal" (file-namestring (first-source native))))
+         (setf worker parser::*project-worker*)
+         (assert (equal (truename (first-source asd)) (truename (merge-pathnames "main.ct" asd)))))
+       (assert (string= "mine-mode-smoke::main"
+                        (mine/app/build:guess-entry-point (namestring asd) "mine-mode-smoke")))
+       (assert (eq worker parser::*project-worker*))))
+    (assert (not (miser-sys:process-alive-p worker)))
+    (assert (not (find-package "MINE-MODE-PROJECT-DEFINITION")))))
+
 (defun check-builds ()
   ;; Both workers must compile the same source, not reuse the other mode's tape.
   (let* ((root (merge-pathnames
@@ -65,22 +94,34 @@
     (unwind-protect
          (progn
            (ensure-directories-exist dependency)
-           (alexandria:write-string-into-file "(asdf:defsystem \"mine-mode-library\")" dependency)
+           (alexandria:write-string-into-file
+            "(asdf:defsystem \"mine-mode-library\" :components ((:file \"helper\")))" dependency)
+           ;; The reader can compile Lisp dependencies, but neither compiler
+           ;; world should pick up a helper tape compiled without Coalton.
+           (alexandria:write-string-into-file
+            "(assert (eq #.(not (null (find-package \"COALTON\")))
+                         (not (null (find-package \"COALTON\")))))"
+            (merge-pathnames "helper.lisp" dependency))
            (alexandria:write-string-into-file
             "(assert (not (find-package \"MINE/APP/MINE\")))
+             (defpackage #:mine-mode-project-definition)
+             (write-line \"Project definition loaded\")
              (asdf:defsystem \"mine-mode-smoke\"
                :defsystem-depends-on (\"coalton-asdf\" \"mine-mode-library\")
+               :description #.(file-namestring *load-truename*)
                :depends-on (\"coalton\") :components ((:ct-file \"main\")))" asd)
            (alexandria:write-string-into-file
             "(cl:defpackage #:mine-mode-smoke (:use #:coalton #:coalton-prelude))
              (cl:in-package #:mine-mode-smoke)
-             (cl:assert (cl:notany #'cl:find-package '(#:mine/app/mine #:mine/protocol/client)))
+             (cl:assert (cl:notany #'cl:find-package
+                          '(#:mine/app/mine #:mine/protocol/client #:mine/runtime/project)))
              (cl:defconstant +mode+ #+coalton-release \"Release\" #-coalton-release \"Development\")
              (coalton-toplevel
                (declare main (Void -> Void))
                (define (main)
                  (lisp (-> Void) () (cl:write-line +mode+) (cl:values))))"
             (merge-pathnames "main.ct" project))
+           (check-project-reader asd roots)
            (dolist (mode (list runtime:Release runtime:Development))
              (let ((code (mine/app/build::%run-build
                           (namestring asd) (namestring output) (namestring log)
@@ -97,7 +138,7 @@
                         "(assert (equal (miser-sys:program-arguments) '(\"--runtime-server\")))
                          (values (coalton-impl/settings:coalton-release-p)
                                  (remove-if-not #'find-package
-                                  '(#:mine/app/mine #:mine/pane/editor #:mine/bindings/terminal
+                                  '(#:mine/app/mine #:mine/runtime/project #:mine/pane/editor #:mine/bindings/terminal
                                     #:mine/bindings/process #:mine/protocol/client
                                     #:mine/protocol/lifecycle #:mine/protocol/messages #:mine/protocol/wire)))"
                         "CL-USER" coalton:False))))
@@ -123,7 +164,12 @@
                  (define mine-offset 2))")
       (assert (equal '("43") (quick 8)))
       (check-builds)
-      (assert (equal '("43") (quick 9))))))
+      (assert (equal '("43") (quick 9)))
+      (assert (equal '(:values ("NIL"))
+                     (request connection
+                              (msg:ReqEval (msg:RequestId 10)
+                               "(find-package \"MINE-MODE-PROJECT-DEFINITION\")"
+                               "CL-USER" coalton:False)))))))
 
 ;; REEXEC-PROGRAM normally gets the editor path from argv[0].
 (let ((miser-sys:*command-line* (list (namestring (truename (first (miser-sys:program-arguments))))))

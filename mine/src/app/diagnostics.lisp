@@ -134,7 +134,9 @@
 
 (defun delete-compile-temporary (file)
   "Remove a private compile input and its default compiled output."
-  (ignore-errors (delete-file (compile-file-pathname file)))
+  ;; COMPILE-FILE-PATHNAME is unavailable in the stripped editor.
+  (let ((type (load-time-value (pathname-type (compile-file-pathname "input.lisp")))))
+    (ignore-errors (delete-file (make-pathname :defaults file :type type))))
   (ignore-errors (delete-file file)))
 
 (defun clear-compile-file-remap ()
@@ -171,7 +173,7 @@
                              :prefix "mine-beam-"
                              :type (pathname-type (pathname original-path))
                              :direction ':output :keep t
-                             :external-format (coalton-impl/source:source-external-format))
+                             :external-format mine/utils/file-system:*source-external-format*)
     (write-string text stream)
     (store:store-add-remap! *diagnostic-store*
                             (normalize-document-key (namestring tmp-path))

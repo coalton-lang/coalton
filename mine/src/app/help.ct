@@ -87,7 +87,7 @@ automatically based on each item's height."
      (Title "Glossary")
      (Glossary "Beam, Beaming" "To send code to the REPL for further interaction in the REPL or debugger.")
      (Glossary "Form" "A piece of executable source code.")
-     (Glossary "Project" "A group of source files unified by a system definition (a .asd file).")
+     (Glossary "Project" "A group of files defined by an .asd file. Opening a project runs its definition in a separate process. Open only projects you trust.")
      (Glossary "Structural Editing" "A way of editing Lisp code where parentheses are always handled in pairs, so as to never unbalance them.")
      (Glossary "Quick Result" "Immediately evaluate an expression and see its result.")
      (Glossary "Tape" "An intermediate compilation artifact that is cached to make builds faster.")

@@ -67,7 +67,7 @@
 
 (cl:defun %read-all-forms (s)
   "Read all top-level S-expressions from string S."
-  (cl:let ((forms cl:nil) (pos 0) (len (cl:length s)))
+  (cl:let ((cl:*read-eval* cl:nil) (forms cl:nil) (pos 0) (len (cl:length s)))
     (cl:loop
       (cl:loop :while (cl:and (cl:< pos len)
                                (cl:member (cl:char s pos) '(#\Space #\Tab #\Newline)))
