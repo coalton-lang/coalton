@@ -8,7 +8,46 @@ permissions:
   contents: read
 
 jobs:
+  # A commit pin needs Miser's portable world and ASDF port. Build them
+  # once, as Miser's package workflow does, rather than relying on expiring
+  # development artifacts. A release tag still uses the published zips.
+  miser:
+    runs-on: ubuntu-24.04
+    outputs:
+      snapshot: ${{ steps.bootstrap.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Bootstrap unreleased Miser
+        id: bootstrap
+        shell: bash
+        run: |
+          ref=$(tr -d '\r\n' < mine/ci/miser-version.txt)
+          if [[ $ref == v* ]]; then exit 0; fi
+          if [[ ! $ref =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Expected a Miser release tag or full commit SHA, got: $ref" >&2
+            exit 1
+          fi
+          export MISER_VERSION="dev+${ref:0:7}"
+          echo "version=$MISER_VERSION" >> "$GITHUB_OUTPUT"
+          sudo apt-get update
+          sudo apt-get install -y sbcl libffi-dev
+          mkdir "$RUNNER_TEMP/miser"
+          cd "$RUNNER_TEMP/miser"
+          curl -fsSL "https://github.com/coalton-lang/miser/archive/$ref.tar.gz" | tar -xzf - --strip-components=1
+          make release-world
+          sbcl --script tools/libraries.lisp asdf
+          tar -czf "$RUNNER_TEMP/miser.tgz" Makefile build.bat LICENSE src tools modules \
+            build/miser.mir build/libraries/miser-asdf/asdf.lisp
+      - uses: actions/upload-artifact@v6
+        if: steps.bootstrap.outputs.version
+        with:
+          name: miser-bootstrap
+          path: ${{ runner.temp }}/miser.tgz
+          if-no-files-found: error
+          retention-days: 1
+
   build:
+    needs: miser
     strategy:
       fail-fast: false
       matrix:
@@ -31,8 +70,41 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      - uses: actions/download-artifact@v7
+        if: needs.miser.outputs.snapshot
+        with:
+          name: miser-bootstrap
+          path: ${{ runner.temp }}
+
+      - name: Build pinned Miser
+        if: needs.miser.outputs.snapshot
+        shell: bash
+        env:
+          MISER_VERSION: ${{ needs.miser.outputs.snapshot }}
+        run: |
+          cd "$RUNNER_TEMP"
+          mkdir miser
+          tar -xzf miser.tgz -C miser
+          cd miser
+          case "$RUNNER_OS" in
+            Linux)
+              docker run --rm -u "$(id -u):$(id -g)" -e MISER_VERSION -v "$PWD:/src" -w /src \
+                quay.io/pypa/manylinux2014_x86_64 sh -c \
+                'sh tools/build-libffi.sh build/libffi && make build/miser-vm CC=gcc FFI=1 FFI_CFLAGS="-isystem build/libffi/include" FFI_LIBS="build/libffi/lib/libffi.a"'
+              ;;
+            macOS) make build/miser-vm ;;
+            Windows)
+              "$VCPKG_INSTALLATION_ROOT/vcpkg.exe" install libffi:x64-windows-static
+              FFI=1 cmd.exe //c build.bat msvc ucrt
+              ;;
+          esac
+          sh tools/release.sh package "${{ matrix.miser-platform }}" "$MISER_VERSION" "dev-${MISER_VERSION#dev+}"
+          dir="$PWD/build/package/miser"
+          if [[ "$RUNNER_OS" == Windows ]]; then dir=$(cygpath -w "$dir"); fi
+          printf '%s\n' "$dir" >> "$GITHUB_PATH"
+
       - name: Setup Miser (Unix)
-        if: runner.os != 'Windows'
+        if: needs.miser.outputs.snapshot == '' && runner.os != 'Windows'
         shell: bash
         run: |
           set -euo pipefail
@@ -46,7 +118,7 @@ jobs:
           echo "$RUNNER_TEMP/miser-install/miser" >> "$GITHUB_PATH"
 
       - name: Setup Miser (Windows)
-        if: runner.os == 'Windows'
+        if: needs.miser.outputs.snapshot == '' && runner.os == 'Windows'
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
