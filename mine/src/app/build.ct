@@ -10,13 +10,13 @@
    (#:wt #:mine/widget/types)
    (#:render #:mine/widget/render)
    (#:dialogs #:mine/app/dialogs)
+   (#:lifecycle #:mine/protocol/lifecycle)
    (#:parser #:mine/project/asdf-parser)
    (#:model #:mine/project/asdf-model))
   (:export
    #:guess-entry-point
    #:prompt
-   #:run!
-   #:run-lisp-script))
+   #:run!))
 
 (in-package #:mine/app/build)
 
@@ -54,22 +54,6 @@
                       (cl:format cl:nil "~Amine-build.log" (uiop:temporary-directory))))
     (dialogs:build-form-dialog term asd-path output log-path
                                (guess-entry-point asd-path system-name))))
-
-;;; CL-side: run a Lisp script (used for build worker and general scripting)
-
-(cl:defun run-lisp-script ()
-  "Load and execute a Lisp script from the --run-lisp-script argument."
-  (cl:let* ((args miser-sys:*command-line*)
-            (pos (cl:position "--run-lisp-script" args :test #'cl:string=))
-            (script-path (cl:and pos (cl:nth (cl:1+ pos) args))))
-    (cl:unless script-path
-      (cl:format cl:*error-output* "Usage: mine --run-lisp-script <script.lisp>~%")
-      (miser-sys:exit :code 1))
-    (cl:handler-case
-        (cl:load script-path)
-      (cl:error (c)
-        (cl:format cl:*error-output* "~&;; Error: ~A~%" c)
-        (miser-sys:exit :code 2)))))
 
 ;;; CL-side: check if project defines main in the system's package
 
@@ -154,11 +138,10 @@ in a package matching SYSTEM-NAME."
                  (cl:setf (%build-tail-lines display) rows)))
   (cl:finish-output log-stream))
 
-(cl:defun %run-worker (script-path log-stream progress)
-  (cl:let* ((args (cl:list "--run-lisp-script" script-path))
-            (display (make-%build-tail))
-            (reader cl:nil)
-            (child (proc:spawn-subprocess (proc:reexec-program) args :merge-stderr cl:t)))
+(cl:defun %run-worker (args log-stream mode progress)
+  (cl:let ((display (make-%build-tail))
+           (reader cl:nil)
+           (child (proc:spawn-worker (cl:eq mode lifecycle:Development) args :merge-stderr cl:t)))
     (cl:unwind-protect
          (cl:progn
            ;; Even a single character can block on an incomplete UTF-8 sequence.
@@ -179,15 +162,10 @@ in a package matching SYSTEM-NAME."
                             (cl:when failure (cl:error failure)))))
            (cl:values (proc:process-exit-code child) (%snapshot display)))
       (cl:unwind-protect
-           (cl:progn
-             ;; On unwind, stop a still-running child before joining a blocked reader.
-             (proc:process-kill child)
-             (miser-sys:process-wait child)
+           ;; Stop a still-running child before joining a blocked reader.
+           (cl:unwind-protect (proc:reap-worker child)
              (cl:when reader (miser-thread:join-thread reader)))
         (miser-sys:process-close child)))))
-
-(cl:defvar *build-project-roots* cl:nil
-  "Configured :project-roots forwarded to the Build Executable worker.")
 
 (cl:defun %normalize-output-path (output-path)
   "Match Miser's Windows .exe defaulting so Mine builds and reports the exact file."
@@ -199,57 +177,13 @@ in a package matching SYSTEM-NAME."
       (cl:t
        output-path))))
 
-(cl:defun %run-build (asd-path output-path log-path entry-point progress)
-  "Keep the script until the worker exits and close the log before dismissal."
-  (uiop:with-temporary-file (:stream out :pathname path :direction ':output
-                             :prefix "mine-build-" :type "lisp")
-    (cl:write-line "(in-package :cl-user)" out)
-    (cl:terpri out)
-    (cl:with-standard-io-syntax
-      (cl:let ((cl:*print-readably* cl:nil))
-        (cl:format out "(let* ((asd-path ~S)~%" asd-path)
-        (cl:format out "       (output-path ~S)~%" output-path)
-        (cl:format out "       (entry-point ~S)~%" entry-point)
-        (cl:format out "       (project-roots '~S)~%" *build-project-roots*)))
-    (cl:write-line "       (project-root (namestring" out)
-    (cl:write-line "                       (uiop:pathname-directory-pathname (truename asd-path))))" out)
-    (cl:write-line "       (system-name (pathname-name asd-path))" out)
-    (cl:write-line "       ;; Snapshot IDE packages before loading user code so user packages" out)
-    (cl:write-line "       ;; (including any with MINE/ nicknames) are never stripped." out)
-    (cl:write-line "       (ide-packages" out)
-    (cl:write-line "         (loop :for pkg :in (list-all-packages)" out)
-    (cl:write-line "               :for name := (package-name pkg)" out)
-    (cl:write-line "               :when (or (string= name \"MINE\")" out)
-    (cl:write-line "                         (and (>= (length name) 5)" out)
-    (cl:write-line "                              (string= \"MINE/\" name :end2 5)))" out)
-    (cl:write-line "                 :collect name)))" out)
-    (cl:write-line "  (format t \"~&;; Build worker starting~%\")" out)
-    (cl:write-line "  (format t \";; Project: ~A~%\" asd-path)" out)
-    (cl:write-line "  (format t \";; System:  ~A~%\" system-name)" out)
-    (cl:write-line "  (format t \";; Output:  ~A~%\" output-path)" out)
-    (cl:write-line "  (format t \";; Entry:   ~A~%\" entry-point)" out)
-    (cl:write-line "  (force-output)" out)
-    (cl:write-line "  ;; Mark all pre-loaded systems as immutable and register project roots" out)
-    (cl:write-line "  ;; using the same ASDF setup as the REPL runtime." out)
-    (cl:write-line "  (dolist (name (asdf:registered-systems))" out)
-    (cl:write-line "    (asdf:register-immutable-system name))" out)
-    (cl:write-line "  (mine/runtime/asdf:register-project-roots (cons project-root project-roots))" out)
-    (cl:write-line "  (asdf:load-asd (truename asd-path))" out)
-    (cl:write-line "  (format t \";; Loading system ~A...~%\" system-name)" out)
-    (cl:write-line "  (force-output)" out)
-    (cl:write-line "  (asdf:load-system system-name :verbose t)" out)
-    (cl:write-line "  (format t \";; Stripping IDE & compiler metadata and saving executable to ~A...~%\" output-path)" out)
-    (cl:write-line "  (force-output)" out)
-    (cl:write-line "  (miser-exe:save-executable output-path" out)
-    (cl:write-line "    :toplevel (fdefinition (read-from-string entry-point))" out)
-    (cl:write-line "    :level 3" out)
-    (cl:write-line "    :drop-packages ide-packages))" out)
-    (cl:finish-output out)
-    :close-stream
-    (cl:with-open-file (log-stream log-path :direction ':output
-                                            :if-exists ':supersede
-                                            :if-does-not-exist ':create)
-      (%run-worker (cl:namestring path) log-stream progress))))
+(cl:defun %run-build (asd-path output-path log-path entry-point mode project-roots progress)
+  "Pass project data as separate arguments and close the log before dismissal."
+  (cl:with-open-file (log-stream log-path :direction ':output
+                                          :if-exists ':supersede
+                                          :if-does-not-exist ':create)
+    (%run-worker (cl:list* "--build-executable" asd-path output-path entry-point project-roots)
+                 log-stream mode progress)))
 
 ;;; Build progress dialog
 
@@ -295,15 +229,14 @@ in a package matching SYSTEM-NAME."
     (when done?
       (dialogs:wait-for-dismiss term (fn (t) (%draw-progress t lines True)))))
 
-  (declare run! (term:Terminal * String * String * String * String * (List String) -> Result String String))
-  (define (run! term asd output log-path entry project-roots)
+  (declare run! (term:Terminal * String * String * String * String * lifecycle:CompilerMode * List String -> Result String String))
+  (define (run! term asd output log-path entry mode project-roots)
     "Run a confirmed build and return its output path or a user-facing error."
-    (lisp (-> (Result String String)) (term asd output log-path entry project-roots)
+    (lisp (-> (Result String String)) (term asd output log-path entry mode project-roots)
       (cl:handler-case
-          (cl:let ((resolved-output (%normalize-output-path output))
-                   (*build-project-roots* project-roots))
+          (cl:let ((resolved-output (%normalize-output-path output)))
             (cl:multiple-value-bind (code lines)
-                (%run-build asd resolved-output log-path entry
+                (%run-build asd resolved-output log-path entry mode project-roots
                             (cl:lambda (lines) (%show-progress! term lines False)))
               (cl:let ((success (cl:eql code 0)))
                 (%show-progress! term lines True)

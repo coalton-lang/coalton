@@ -66,11 +66,13 @@
   (:use #:cl)
   (:import-from #:mine/runtime/asdf-setup
                 #:project-directory
+                #:project-asd-pathname
                 #:initialize-project-source-registry)
   (:export
    #:project-directory
    #:register-project-roots
    #:load-system
+   #:build-executable
    #:beam-system))
 
 (defpackage #:mine/runtime/server-main

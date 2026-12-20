@@ -41,3 +41,32 @@ Returns T on success, or (values NIL error-message) on failure."
     (asdf:load-asd (truename asd-path)))
   (asdf:load-system system-name)
   t)
+
+(defun build-executable (asd-path output-path entry-point project-roots)
+  "Load the saved project in this fresh compiler world and deliver its entry point."
+  (let* ((asd (project-asd-pathname asd-path))
+         (system (pathname-name asd))
+         (root (namestring (uiop:pathname-directory-pathname asd)))
+         ;; Snapshot before loading the project so we never drop a user's packages.
+         (mine-packages (loop :for package :in (list-all-packages)
+                              :for name = (package-name package)
+                              :when (or (string= name "MINE") (uiop:string-prefix-p "MINE/" name))
+                                :collect name)))
+    (format t "~&;; Build worker starting~%;; Coalton mode: ~:[Development~;Release~]~%"
+            (coalton-impl/settings:coalton-release-p))
+    (format t ";; Project: ~A~%;; System:  ~A~%;; Output:  ~A~%;; Entry:   ~A~%"
+            asd-path system output-path entry-point)
+    (force-output)
+    (register-project-roots (cons root project-roots))
+    (asdf:load-asd asd)
+    (format t ";; Loading system ~A...~%" system)
+    (force-output)
+    (asdf:load-system system :verbose t)
+    (let ((entry (mine/protocol/server::%find-symbol-flexibly
+                  (string-trim '(#\Space #\Tab) entry-point) "CL-USER")))
+      (unless (and entry (fboundp entry) (not (macro-function entry)) (not (special-operator-p entry)))
+        (error "Not a function: ~A" entry-point))
+      (format t ";; Stripping compiler metadata and saving executable to ~A...~%" output-path)
+      (force-output)
+      (miser-exe:save-executable output-path :toplevel (fdefinition entry)
+                                            :level 3 :drop-packages mine-packages))))

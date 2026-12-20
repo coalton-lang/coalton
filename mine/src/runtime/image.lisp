@@ -16,9 +16,19 @@
 (defun runtime-main ()
   (mine/runtime/asdf-setup:restore
    (if (coalton-impl/settings:coalton-release-p) "release" "development"))
-  (unless (equal (miser-sys:program-arguments) '("--runtime-server"))
-    (error "Expected a runtime server command."))
-  (mine/runtime/server-main:main))
+  (let ((args (miser-sys:program-arguments)))
+    (cond
+      ((equal args '("--runtime-server"))
+       (mine/runtime/server-main:main))
+      ((equal (first args) "--build-executable")
+       (handler-case
+           (destructuring-bind (asd output entry &rest roots) (rest args)
+             (mine/runtime/asdf:build-executable asd output entry roots))
+         (error (condition)
+           (format *error-output* "~&;; Build failed: ~A~%" condition)
+           (miser-sys:exit :code 2))))
+      (t
+       (error "Expected a runtime server or project build command.")))))
 
 (defun save-runtime-world (path &key release)
   (prepare :release release)

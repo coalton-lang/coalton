@@ -527,9 +527,9 @@
                    (app::build-executable! state terminal)))
           (%call-with-replaced-runtime-function
            'mine/app/build::%run-build
-           (lambda (path output log entry progress)
-             (declare (ignore output log entry))
-             (setf built (list (truename path) (uiop:read-file-string source)))
+           (lambda (path output log entry mode roots progress)
+             (declare (ignore output log entry roots))
+             (setf built (list (truename path) (uiop:read-file-string source) mode))
              (key input:KeyEnter)
              (miser-concurrency:send-message mailbox later)
              (funcall progress nil)
@@ -540,7 +540,8 @@
                (%check (and (null built) (string= "target" (uiop:read-file-string source)))
                        "Cancelling Save and Build still saved or launched")
                (build #\y)
-               (%check (and (buf:buffer-dirty? other) (equal built (list (truename target) "edited target")))
+               (%check (and (buf:buffer-dirty? other)
+                            (equal built (list (truename target) "edited target" lifecycle:Release)))
                        "Build did not save just the selected project before starting")
                (%check (eq later (miser-concurrency:receive-message-no-hang mailbox))
                        "Build progress consumed input after its dismissal key")))))))))
@@ -559,27 +560,23 @@
 
 (defun %call-with-build-worker (expression function)
   "Substitute a controlled Miser child for the saved Mine image."
-  (let ((spawn #'proc:spawn-subprocess) (script nil) (child nil))
+  (let ((spawn #'proc:spawn-subprocess) (child nil))
     (unwind-protect
          (progn
            (%call-with-replaced-runtime-function
             'proc:spawn-subprocess
             (lambda (program args &key merge-stderr)
-              (declare (ignore program))
-              (setf script (car (last args)))
-              (%check (probe-file script) "Missing worker script at launch")
+              (declare (ignore program args))
               (setf child (funcall spawn (namestring (miser-sys:executable-pathname))
                                    (list "-e" expression)
                                    :merge-stderr merge-stderr)))
             (lambda () (miser-thread:with-timeout 15 (funcall function))))
            (%check (and child (not (proc:process-alive-p child))
-                        (not (open-stream-p (miser-sys:process-output child)))
-                        (not (probe-file script)))
-                   "Build leaked its worker, pipe or script"))
+                        (not (open-stream-p (miser-sys:process-output child))))
+                   "Build leaked its worker or pipe"))
       (when (and child (proc:process-alive-p child))
         (proc:process-kill child)
-        (miser-sys:process-close child))
-      (when (and script (probe-file script)) (delete-file script)))))
+        (miser-sys:process-close child)))))
 
 (defun check-build-drains-worker-output ()
   (with-test-directory (directory)
@@ -597,7 +594,7 @@
                (namestring resume))
        (lambda ()
          (multiple-value-bind (code rows)
-             (mine/app/build::%run-build "demo.asd" "demo" log "demo::main"
+             (mine/app/build::%run-build "demo.asd" "demo" log "demo::main" lifecycle:Release nil
                                          (lambda (lines)
                                            (when (equal (first lines) "part")
                                              (%write-utf8-file resume ""))))
@@ -620,7 +617,7 @@
   (with-test-directory (directory)
     (flet ((build (log)
              (mine/app/build::%run-build "demo.asd" "demo" (namestring (merge-pathnames log directory))
-                                         "demo::main" #'identity)))
+                                         "demo::main" lifecycle:Development nil #'identity)))
       (%call-with-replaced-runtime-function
        'proc:spawn-subprocess
        (lambda (&rest args) (declare (ignore args)) (error "Launched before opening the log"))
