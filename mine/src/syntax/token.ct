@@ -22,6 +22,7 @@
 
   ;;; TokenKind
 
+  (repr :enum)
   (derive Eq)
   (define-type TokenKind
     "Classification of a lexical token."

@@ -107,6 +107,14 @@
 
   ;;; EditorPane
 
+  (define-struct RenderedLine
+    "Undecorated, unwrapped text cells, excluding the gutter and scrollbar."
+    (text String)
+    (mode UFix)
+    (tab-width UFix)
+    (scroll UFix)
+    (cells (Vector screen:ScreenCell)))
+
   (define-struct EditorPane
     "The main source-code editing pane."
     (buffer-id            (Cell (Optional buf:BufferId)))
@@ -116,7 +124,8 @@
     (show-line-numbers    (Cell Boolean))
     (highlight-current-line (Cell Boolean))
     (line-wrap-enabled    (Cell Boolean))
-    (last-text-width      (Cell UFix)))
+    (last-text-width      (Cell UFix))
+    (rendered-lines       (Cell (Vector (Optional RenderedLine)))))
 
   (define-struct EditorView
     (saved-cursor cursor:CursorSnapshot)
@@ -194,7 +203,8 @@
                 (cell:new True)
                 (cell:new True)
                 (cell:new False)
-                (cell:new 80)))
+                (cell:new 80)
+                (cell:new (vec:new))))
 
   ;;; Buffer binding
 
@@ -205,6 +215,7 @@
     (cell:write! (.scroll-row ep) 0)
     (cell:write! (.scroll-segment ep) 0)
     (cell:write! (.scroll-col ep) 0)
+    (cell:write! (.rendered-lines ep) (vec:new))
     (values))
 
   ;;; Scroll accessors
@@ -754,6 +765,38 @@ scroll-col is pinned to 0 and vertical scroll is computed in screen rows."
       ((Some indexed) (lexer:highlight-line-tokens indexed start end))
       ((None) Nil)))
 
+  (declare reusable-line? (LineRenderContext * Optional lexer:SourceHighlight *
+                           UFix * UFix * UFix * UFix -> Boolean))
+  (define (reusable-line? context highlight start end sel-start sel-end)
+    ;; Overlays depend on the current frame, not just the source text.
+    (when (and (< sel-start end) (> sel-end start)) (return False))
+    (unless (list:null? (.lrc-spans context)) (return False))
+    (when (or (some? (.erc-search (.lrc-editor context)))
+              (some? (.erc-quick (.lrc-editor context))))
+      (return False))
+    (match (.lrc-parens context)
+      ((Some (Tuple a b))
+       (when (or (and (>= a start) (< a end)) (and (>= b start) (< b end)))
+         (return False)))
+      ((None) (values)))
+    (match highlight
+      ((None) True)
+      ((Some indexed) (lexer:self-contained-line? indexed start end))))
+
+  (declare restore-line! (Optional RenderedLine * String * UFix * UFix * UFix *
+                          Vector screen:ScreenCell * UFix * UFix -> Boolean))
+  (define (restore-line! entry text mode tab-width scroll back offset width)
+    (match entry
+      ((None) False)
+      ((Some line)
+       (let cells = (.cells line))
+       (when (or (/= width (vec:length cells)) (/= mode (.mode line))) (return False))
+       (when (or (/= tab-width (.tab-width line)) (/= scroll (.scroll line))) (return False))
+       (when (/= text (.text line)) (return False))
+       (lisp (-> Void) (back offset cells)
+         (cl:replace back cells :start1 offset))
+       True)))
+
   (declare editor-pane-render-with-context (EditorPane * screen:Screen * wt:Rect * gap:GapBuffer * cursor:CursorState * EditorRenderContext -> Void))
   (define (editor-pane-render-with-context ep scr rect gb cs context)
     "Render the visible portion of the gap buffer within RECT.
@@ -830,11 +873,19 @@ segments) and highlights the current visual row."
     (let cur-seg-idx = (if wrap-on
                            (segment-for-col (wrap-points cur-text wrap-w tab-w) cur-col)
                            0))
+    ;; A viewport-sized ring keeps the same slot for each logical line while
+    ;; scrolling. Save only the pane's text, before any popups are drawn.
+    (when (/= height (vec:length (cell:read (.rendered-lines ep))))
+      (cell:write! (.rendered-lines ep) (vec:with-initial-element height None)))
+    (let cache = (cell:read (.rendered-lines ep)))
+    (let back = (cell:read (.screen-back scr)))
+    (let stride = (cell:read (.screen-width scr)))
     ;; Draw the visible rows.
     (lisp (-> Void) (scr gb sr sc show-ln-cl hl-cur-cl cur-line cur-seg-idx
                      line-count height text-x text-width gw wrap-w
                      gutter-style hl-style rect-x0 rect-y0
-                     sel-start sel-end context paren-match highlight scroll-segment)
+                     sel-start sel-end context paren-match highlight scroll-segment
+                     cache back stride lexer-mode)
       (cl:let ((screen-row 0)
                (line-idx sr)
                (tw mine/buffer/gap::*tab-width*))
@@ -846,7 +897,8 @@ segments) and highlights the current visual row."
                     (line-end (cl:+ line-buf-offset text-len))
                     (line-context (line-render-context context line-buf-offset line-end paren-match))
                     (diag-rank (line-diagnostic-rank line-context))
-                    (tokens (mine/pane/editor::%line-tokens highlight line-buf-offset line-end))
+                    (tokens cl:nil)
+                    (vcols cl:nil)
                     (pts (cl:if (cl:plusp wrap-w)
                                 (mine/pane/editor::wrap-points text wrap-w tw)
                                 cl:nil))
@@ -858,12 +910,6 @@ segments) and highlights the current visual row."
                 (cl:let* ((y (cl:+ rect-y0 screen-row))
                           (is-first (cl:zerop seg-idx))
                           (seg-char-start (cl:if pts (cl:aref pts seg-idx) 0))
-                          (seg-char-end (cl:if pts
-                                               (cl:aref pts (cl:1+ seg-idx))
-                                               text-len))
-                          (seg-vcol (cl:if pts
-                                           (mine/buffer/gap:visual-col text seg-char-start tw)
-                                           sc))
                           (row-width (cl:if pts wrap-w text-width))
                           (is-current-row
                            (cl:and (cl:plusp hl-cur-cl)
@@ -871,7 +917,6 @@ segments) and highlights the current visual row."
                                    (cl:or (cl:null pts)
                                           (cl:= seg-idx cur-seg-idx))))
                           (line-style (cl:if is-current-row hl-style color:default-style)))
-                  (cl:declare (cl:ignorable seg-char-start seg-char-end))
                   ;; Gutter.
                   (cl:when (cl:plusp show-ln-cl)
                     (cl:cond
@@ -912,16 +957,30 @@ segments) and highlights the current visual row."
                     (mine/widget/render:fill-rect
                      scr (mine/widget/types:Rect text-x y row-width 1)
                      #\Space hl-style))
-                  ;; Draw the segment's characters.
-                  (mine/pane/editor::draw-line-segment
-                   scr y text-x row-width seg-vcol text line-style
-                   sel-start sel-end line-buf-offset tw tokens line-context)
-                  ;; Draw any zero-width diagnostic end-of-line markers on
-                  ;; the row that actually contains the line end (last seg).
-                  (cl:when (cl:= seg-idx (cl:1- n-segs))
-                    (mine/pane/editor::draw-diagnostic-point-markers
-                     scr y text-x row-width seg-vcol text
-                     line-style line-buf-offset tw line-context))
+                  (cl:let* ((offset (cl:+ (cl:* y stride) text-x))
+                            (slot (cl:and (cl:null pts) (cl:not is-current-row)
+                                          (cl:<= (cl:+ text-x row-width) stride)
+                                          (cl:<= (cl:+ offset row-width) (cl:length back))
+                                          (cl:eq True (reusable-line? line-context highlight
+                                                                      line-buf-offset line-end
+                                                                      sel-start sel-end))
+                                          (cl:mod line-idx height))))
+                    (cl:unless (cl:and slot
+                                       (cl:eq True (restore-line! (cl:aref cache slot) text lexer-mode
+                                                                  tw sc back offset row-width)))
+                      (cl:unless vcols
+                        (cl:setf vcols (%build-vcol-map text tw)
+                                 tokens (%line-tokens highlight line-buf-offset line-end)))
+                      (cl:let ((seg-vcol (cl:if pts (cl:aref vcols seg-char-start) sc)))
+                        (draw-line-segment scr y text-x row-width seg-vcol text line-style
+                                           sel-start sel-end line-buf-offset vcols tokens line-context)
+                        (cl:when (cl:and (cl:plusp diag-rank) (cl:= seg-idx (cl:1- n-segs)))
+                          (draw-diagnostic-point-markers scr y text-x row-width seg-vcol text
+                                                         line-style line-buf-offset vcols line-context)))
+                      (cl:when slot
+                        (cl:setf (cl:aref cache slot)
+                                 (Some (RenderedLine text lexer-mode tw sc
+                                                     (vec:subseq back offset (cl:+ offset row-width))))))))
                   (cl:incf screen-row))))
             (cl:incf line-idx)))
         ;; Remaining rows past end of buffer: tilde in gutter.
@@ -987,19 +1046,15 @@ segments) and highlights the current visual row."
   (define (%build-vcol-map text tab-w)
     "Build a visual-column map: for each char index, its visual column."
     (let text-len = (str:length text))
-    (let v = (vec:new))
-    (let vc = (cell:new 0))
-    (lisp (-> Void) (text text-len v vc tab-w)
-      (cl:dotimes (i text-len)
-        (vec:push! (coalton/cell:read vc) v)
-        (cl:let ((ch (cl:char text i)))
-          (coalton/cell:write!
-           vc
-           (cl:if (cl:char= ch #\Tab)
-                  (cl:* (cl:1+ (cl:floor (coalton/cell:read vc) tab-w)) tab-w)
-                  (cl:+ (coalton/cell:read vc)
-                        (mine/text/width:editor-char-cell-width-cl ch))))))
-      (vec:push! (coalton/cell:read vc) v)
+    (let v = (vec:with-capacity (+ text-len 1)))
+    (lisp (-> Void) (text v tab-w)
+      (cl:let ((vc 0))
+        (cl:loop :for ch :across text
+                 :do (cl:vector-push-extend vc v)
+                     (cl:incf vc (cl:if (cl:char= ch #\Tab)
+                                        (cl:- tab-w (cl:mod vc tab-w))
+                                        (cellw:editor-char-cell-width-cl ch))))
+        (cl:vector-push-extend vc v))
       (cl:values))
     v)
 
@@ -1058,36 +1113,31 @@ segments) and highlights the current visual row."
 
   (declare draw-chars-with-tabs
     (screen:Screen * UFix * UFix * String * UFix * UFix * color:Style *
-     (Vector UFix) * UFix * UFix * UFix * UFix * UFix * UFix * LineRenderContext -> Void))
+     (Vector UFix) * UFix * UFix * UFix * UFix * UFix * LineRenderContext -> Void))
   (define (draw-chars-with-tabs scr y text-x text char-start char-end style
                                 vcol-map scroll-vcol vis-vcol-end
-                                line-buf-offset sel-start sel-end tab-w context)
+                                line-buf-offset sel-start sel-end context)
     "Draw characters TEXT[CHAR-START..CHAR-END) with tab expansion."
     (let vm-len = (vec:length vcol-map))
     (let end = (min char-end (if (> vm-len 0) (- vm-len 1) 0)))
     (lisp (-> Void) (scr y text-x text char-start end style
                      vcol-map scroll-vcol vis-vcol-end
-                     line-buf-offset sel-start sel-end tab-w context)
+                     line-buf-offset sel-start sel-end context)
       (cl:loop
         :for ci :from char-start :below end
         :for ch-vcol := (vec:index-unsafe ci vcol-map)
+        :for next-vcol := (vec:index-unsafe (cl:1+ ci) vcol-map)
         :while (cl:< ch-vcol vis-vcol-end)
-        :when (cl:> (vec:index-unsafe (cl:1+ ci) vcol-map) scroll-vcol)
+        :when (cl:> next-vcol scroll-vcol)
         :do
         (cl:let* ((ch (cl:char text ci))
-                  (ch-width (mine/text/width:editor-char-cell-width-cl ch))
                   (display-text (mine/text/width:editor-control-char-representation-cl ch))
                   (abs-pos (cl:+ line-buf-offset ci))
                   (s (%pick-style context abs-pos sel-start sel-end style)))
           (cl:cond
             ((cl:char= ch #\Tab)
-             (cl:let ((next-vcol (cl:* (cl:1+ (cl:floor ch-vcol tab-w)) tab-w)))
-               (cl:loop :for v :from ch-vcol :below next-vcol
-                        :do (cl:when (cl:and (cl:>= v scroll-vcol)
-                                             (cl:< v vis-vcol-end))
-                              (mine/term/screen:screen-set-cell
-                               scr y (cl:+ text-x (cl:- v scroll-vcol))
-                               #\Space s)))))
+             (cl:loop :for v :from (cl:max ch-vcol scroll-vcol) :below (cl:min next-vcol vis-vcol-end)
+                      :do (screen:screen-set-cell scr y (cl:+ text-x (cl:- v scroll-vcol)) #\Space s)))
             (display-text
              (cl:loop :for j :from 0 :below (cl:length display-text)
                       :for v := (cl:+ ch-vcol j)
@@ -1096,9 +1146,9 @@ segments) and highlights the current visual row."
                             (mine/term/screen:screen-set-cell
                              scr y (cl:+ text-x (cl:- v scroll-vcol))
                              (cl:char display-text j) s))))
-            ((cl:and (cl:plusp ch-width)
+            ((cl:and (cl:> next-vcol ch-vcol)
                      (cl:>= ch-vcol scroll-vcol)
-                     (cl:<= (cl:+ ch-vcol ch-width) vis-vcol-end))
+                     (cl:<= next-vcol vis-vcol-end))
              (mine/term/screen:screen-set-cell
               scr y (cl:+ text-x (cl:- ch-vcol scroll-vcol))
               ch s)))))
@@ -1106,37 +1156,35 @@ segments) and highlights the current visual row."
 
   (declare draw-line-segment
     (screen:Screen * UFix * UFix * UFix * UFix *
-     String * color:Style * UFix * UFix * UFix * UFix *
+     String * color:Style * UFix * UFix * UFix * (Vector UFix) *
      (List tok:Token) * LineRenderContext -> Void))
   (define (draw-line-segment scr y text-x text-width scroll-vcol
                              text default-style sel-start sel-end
-                             line-buf-offset tab-w tokens context)
+                             line-buf-offset vcol-map tokens context)
     "Draw a portion of TEXT at screen (Y, TEXT-X) spanning TEXT-WIDTH visual
 columns starting at SCROLL-VCOL. TOKENS are the pre-lexed tokens for the
 whole logical line (same tokens can be reused for every segment of that
 line)."
     (let text-len = (str:length text))
-    (let vcol-map = (%build-vcol-map text tab-w))
     (let vis-vcol-end = (+ scroll-vcol text-width))
     (let def-bg = (.style-bg default-style))
     (match tokens
       ((Nil)
        (draw-chars-with-tabs scr y text-x text 0 text-len default-style
                              vcol-map scroll-vcol vis-vcol-end
-                             line-buf-offset sel-start sel-end tab-w context))
+                             line-buf-offset sel-start sel-end context))
       (_
        (%draw-hl-tokens tokens scr y text-x text text-len default-style def-bg
                         vcol-map scroll-vcol vis-vcol-end
-                        line-buf-offset sel-start sel-end tab-w context))))
+                        line-buf-offset sel-start sel-end context))))
 
   (declare draw-diagnostic-point-markers
     (screen:Screen * UFix * UFix * UFix * UFix *
-     String * color:Style * UFix * UFix * LineRenderContext -> Void))
+     String * color:Style * UFix * (Vector UFix) * LineRenderContext -> Void))
   (define (draw-diagnostic-point-markers scr y text-x text-width scroll-vcol
-                                         text default-style line-buf-offset tab-w context)
+                                         text default-style line-buf-offset vcol-map context)
     "Render zero-length diagnostic spans as one-cell markers at their start position."
     (let text-len = (str:length text))
-    (let vcol-map = (%build-vcol-map text tab-w))
     (let vis-vcol-end = (+ scroll-vcol text-width))
     (let line-end = (+ line-buf-offset text-len))
     (let best = (fold (fn (rank span)
@@ -1153,10 +1201,10 @@ line)."
   (declare %draw-hl-tokens
     ((List tok:Token) * screen:Screen * UFix * UFix * String * UFix *
      color:Style * color:Color * (Vector UFix) * UFix * UFix *
-     UFix * UFix * UFix * UFix * LineRenderContext -> Void))
+     UFix * UFix * UFix * LineRenderContext -> Void))
   (define (%draw-hl-tokens tokens scr y text-x text text-len
                            default-style def-bg vcol-map scroll-vcol vis-vcol-end
-                           line-buf-offset sel-start sel-end tab-w context)
+                           line-buf-offset sel-start sel-end context)
     "Draw tokens with syntax highlighting."
     (match tokens
       ((Nil) (values))
@@ -1174,10 +1222,10 @@ line)."
                (color:Style (.style-fg style) def-bg (.style-attr style))))
          (draw-chars-with-tabs scr y text-x text tok-start tok-end
                                final-style vcol-map scroll-vcol vis-vcol-end
-                               line-buf-offset sel-start sel-end tab-w context))
+                               line-buf-offset sel-start sel-end context))
        (%draw-hl-tokens rest scr y text-x text text-len
                         default-style def-bg vcol-map scroll-vcol vis-vcol-end
-                        line-buf-offset sel-start sel-end tab-w context)))))
+                        line-buf-offset sel-start sel-end context)))))
 
 (cl:defun render-spans-from-triples (triples)
   "Adapt native diagnostic (start end severity) triples to the renderer's typed view."

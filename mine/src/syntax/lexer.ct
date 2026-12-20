@@ -12,7 +12,7 @@
    #:LexerState
    #:lexer-state-new
    #:lex-line #:lex-source #:tokens-for-line
-   #:SourceHighlight #:source-highlight #:highlight-line-tokens))
+   #:SourceHighlight #:source-highlight #:highlight-line-tokens #:self-contained-line?))
 
 (in-package #:mine/syntax/lexer)
 
@@ -655,21 +655,37 @@ token preceding TOKENS ends; gaps between tokens are colored as whitespace."
       ((Cons token _) (.token-end token))
       ((Nil) 0)))
 
+  (declare first-token-after (SourceHighlight * UFix -> UFix))
+  (define (first-token-after highlight pos)
+    "Index of the first token ending strictly after POS, or the token count."
+    (let tails = (.highlight-tails highlight))
+    (rec search ((low 0) (high (vec:length tails)))
+      (if (>= low high)
+          low
+          (let ((middle (lisp (-> UFix) (low high) (cl:floor (cl:+ low high) 2))))
+            (if (> (tail-end (vec:index-unsafe middle tails)) pos)
+                (search low middle)
+                (search (+ middle 1) high))))))
+
+  (declare token-crosses? (SourceHighlight * UFix -> Boolean))
+  (define (token-crosses? highlight pos)
+    (match (vec:index (first-token-after highlight pos) (.highlight-tails highlight))
+      ((Some (Cons token _)) (< (.token-start token) pos))
+      (_ False)))
+
+  (declare self-contained-line? (SourceHighlight * UFix * UFix -> Boolean))
+  (define (self-contained-line? highlight start end)
+    "Whether this complete logical line can be colored from its text alone.
+A string, block comment or escaped symbol may cross either boundary."
+    (not (or (token-crosses? highlight start) (token-crosses? highlight end))))
+
   (declare highlight-line-tokens (SourceHighlight * UFix * UFix -> List tok:Token))
   (define (highlight-line-tokens highlight start end)
     "Return the tokens of the line [START, END) relative to START, as clipping
 LEX-SOURCE would, while lexing only the source tokens that overlap the line."
     (let tails = (.highlight-tails highlight))
     (let count = (vec:length tails))
-    ;; Token ends never decrease, so bisect for the first token ending after START.
-    (let index =
-      (rec search ((low 0) (high count))
-        (if (>= low high)
-            low
-            (let ((middle (lisp (-> UFix) (low high) (cl:floor (cl:+ low high) 2))))
-              (if (> (tail-end (vec:index-unsafe middle tails)) start)
-                  (search low middle)
-                  (search (+ middle 1) high))))))
+    (let index = (first-token-after highlight start))
     ;; Atoms cannot open strings or block comments, so a fresh lexer state
     ;; matches the one LEX-SOURCE threads through every token. A symbol that
     ;; LEX-SOURCE merges with one ending at or before START clips identically.
