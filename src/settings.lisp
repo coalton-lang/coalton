@@ -78,17 +78,21 @@ found, return DEFAULT instead."
 Must be one of (:TYPES :ALIASES :TYPES-AND-ALIASES).")
 
 (defun coalton-release-p ()
-  "Return true when compiling Coalton code in release mode.
+  "Return true if `:coalton-release' is present in `*features*'.
 
 Development mode, the default, favors interactive redefinition. Release
 mode permits optimizations that assume definitions will not change.
 The same compiler FASLs support both modes.
 
-Enable release mode either by setting the UNIX environment variable COALTON_ENV to \"release\", by
+To select release mode, add the feature before compiling or loading any
+Coalton code, including the standard library:
 
-    (setf (get ':coalton-config ':compiler-mode) \"release\")
+    (pushnew ':coalton-release *features*)
 
-or by pushing `:coalton-release' into `*features*'. Set the mode before loading the compiler."
+The compiler also adds the feature when it loads if the environment
+variable COALTON_ENV is set to \"release\" or if you have evaluated
+
+    (setf (get ':coalton-config ':compiler-mode) \"release\")"
   (uiop:featurep ':coalton-release))
 
 (when (or (string-equal (uiop:getenv "COALTON_ENV")           "release")

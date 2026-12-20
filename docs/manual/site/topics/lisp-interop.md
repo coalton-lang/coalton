@@ -11,18 +11,31 @@ Coalton is a language embedded in Lisp, and indeed, Coalton compiles to Lisp cod
 
 ## Interaction mode
 
-*See [Configuring Coalton](/manual/topics/configuring-coalton/) for a broader discussion of compiler modes.*
+Coalton uses release mode when `:coalton-release` is present in `*features*`.
+Otherwise it uses development mode, the default. You can check the current
+mode with `(coalton-impl/settings:coalton-release-p)`.
 
-Coalton defaults to development mode. To select release mode, set
-`COALTON_ENV=release` before loading the compiler. This adds `:coalton-release`
-to `*features*`. The function `coalton-impl/settings:coalton-release-p` tests
-for that feature.
+You can add the feature directly even if `coalton-compiler` is already loaded.
+Do so **before compiling or loading any Coalton code**, including the standard
+library. Since loading `coalton` also loads the library, a Lisp build script
+can select release mode like this:
 
-The compiler itself (`coalton-compiler`) can be compiled once and used in
-either mode. **All Coalton code loaded into one Lisp image must use the same
-mode.** This includes the standard library and `coalton-toplevel` forms in
-Common Lisp files. When switching modes, start a fresh Lisp and make sure
-ASDF does not reuse those files' FASLs from the other mode.
+```lisp
+(pushnew ':coalton-release *features*)
+(asdf:load-system "coalton")
+```
+
+Alternatively, the compiler adds the same feature if either of the following
+is set **before the compiler loads**:
+
+* In a shell or CI job, set the environment variable `COALTON_ENV=release`.
+* In a Lisp init file, use `(setf (get ':coalton-config ':compiler-mode) "release")`.
+  See [Configuring Coalton](/manual/topics/configuring-coalton/).
+
+The same compiler FASLs work in both modes, but all Coalton code in one Lisp
+image must use the same mode. To switch modes, start a fresh Lisp and use a
+separate ASDF cache or recompile the standard library and your Coalton code,
+including `coalton-toplevel` forms in Common Lisp files.
 
 ### Development mode
 
