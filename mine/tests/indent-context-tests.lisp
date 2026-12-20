@@ -18,7 +18,8 @@
 (defun when-rules ()
   (list (indent:IndentRuleEntry
          "when" (indent:RuleKnown (coalton:Some 2) coalton:None
-                                  coalton:False coalton:False coalton:False))))
+                                  coalton:False coalton:False coalton:False
+                                  coalton:None coalton:None coalton:False coalton:False))))
 
 (defun indentation (text line &optional rules)
   (optional-value

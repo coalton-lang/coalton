@@ -406,6 +406,34 @@
       (app::dispatch-menu-action! state term mine/pane/menubar:ActionSetupWizard)
       (%check app::*restart-into-setup* "Setup did not restart after confirmation"))))
 
+(defun check-save-offers-to-create-parent-folders ()
+  (with-test-directory (directory)
+    (let* ((parent (merge-pathnames "new/nested/" directory))
+           (path (merge-pathnames "example.lisp" parent))
+           (state (%test-state))
+           (input (mine/term/terminal::%terminal-input-runtime-new))
+           (terminal (%test-terminal 100 30 input)))
+      (app::open-loose-file! state (namestring path))
+      (let ((buffer (%test-current-buffer state))
+            (text "(print :saved)"))
+        (ops:insert-string! buffer (buf:buffer-undo buffer)
+                            (mine/app/state:get-cursor-state state) text)
+        (flet ((save (answer)
+                 (miser-concurrency:send-message
+                  (mine/term/terminal::%terminal-input-runtime-mailbox input)
+                  (input:IEvKey (input:KeyChar answer) input:ModNone))
+                 (let ((*standard-output* (make-broadcast-stream)))
+                   (app::save-current-file! state terminal))))
+          (save #\n)
+          (%check (and (not (uiop:directory-exists-p (merge-pathnames "new/" directory)))
+                       (buf:buffer-dirty? buffer)
+                       (string= text (gap:gap-to-string (buf:buffer-gap buffer))))
+                  "Cancelling save must not create folders or discard the draft")
+          (save #\y)
+          (%check (and (not (buf:buffer-dirty? buffer))
+                       (string= text (uiop:read-file-string path)))
+                  "Confirming save must create both folders, write the draft, and mark it clean"))))))
+
 (defun check-beam-project-offers-to-save-project-files ()
   (with-test-directory (directory)
     (let* ((project (merge-pathnames "Project/" directory))
@@ -822,6 +850,7 @@
                   check-terminal-paste-follows-focus
                   check-modal-dialog-consumes-the-next-key
                   check-save-commands-refresh-project
+                  check-save-offers-to-create-parent-folders
                   check-clipboard-failures-preserve-selection
                   check-session-end-protects-background-edits
                   check-beam-project-offers-to-save-project-files

@@ -85,13 +85,31 @@
   (define definition-keywords
     [;; Coalton
      "define" "define-type" "define-struct" "define-class"
-     "define-instance" "match" "let" "fn" "if" "cond"
-     "when" "unless" "do" "progn" "values" "the" "lisp"
-     "coalton-toplevel" "declare" "repr" "inline"
+     "define-instance" "define-type-alias" "define-exception"
+     "define-resumption" "define-expression-macro" "define-toplevel-macro" "match"
+     "let" "let*" "rec" "dynamic-bind" "for" "for*"
+     "fn" "if" "cond" "when" "unless" "catch" "handle"
+     "resumable" "protect" "do" "progn"
+     "values" "the" "lisp" "lisp-toplevel" "coalton"
+     "coalton-toplevel" "coalton-codegen" "unsafe"
+     "declare" "repr" "inline" "forall" "∀"
      ;; Common Lisp
      "defun" "defmacro" "defvar" "defparameter" "defconstant"
      "defclass" "defmethod" "defgeneric" "defstruct" "deftype"
-     "defpackage" "defsetf" "in-package" "declaim" "lambda"])
+     "define-compiler-macro" "define-method-combination"
+     "define-setf-expander" "define-modify-macro" "define-symbol-macro"
+     "defpackage" "defsetf" "in-package" "declaim" "lambda"
+     "cond" "case" "ccase" "ecase" "typecase" "ctypecase" "etypecase"
+     "loop" "do" "do*" "dolist" "dotimes" "prog" "prog*" "prog1" "prog2"
+     "progv" "tagbody" "block" "locally" "catch" "throw" "return-from" "go"
+     "unwind-protect" "multiple-value-bind" "multiple-value-call"
+     "multiple-value-prog1" "handler-bind" "handler-case"
+     "restart-bind" "restart-case" "flet" "labels" "macrolet"
+     "symbol-macrolet" "eval-when" "with-open-file" "with-open-stream"
+     "with-input-from-string" "with-output-to-string" "with-slots"
+     "with-accessors" "require" "provide"
+     "&optional" "&rest" "&body" "&key" "&allow-other-keys"
+     "&aux" "&whole" "&environment"])
 
   (declare coalton-keyword? (String -> Boolean))
   (define (coalton-keyword? sym)
@@ -160,7 +178,8 @@
   (define (classify-symbol text text-lower first-ch state)
     "Classify a symbol string into a TokenKind."
     (cond
-      ((== text "->")
+      ((or (== text "->") (== text "→") (== text "=>")
+           (== text "⇒") (== text "<-"))
        tok:TokArrow)
       ((and (<= (.lex-mode state) 1)
             (coalton-keyword? text-lower))

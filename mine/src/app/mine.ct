@@ -321,6 +321,7 @@
     (let cur-gb = (match (mgr:bufmgr-current (.ms-bufmgr st))
                     ((Some buf) (buf:buffer-gap buf))
                     ((None) (gap:gap-new))))
+    (let current-focus = (focus:focus-current (.ms-focus st)))
     (match (cursor:cursor-line-col (.ms-cursor st) cur-gb)
       ((Tuple cur-line cur-col)
        (let fname =
@@ -331,7 +332,6 @@
          (match (mgr:bufmgr-current (.ms-bufmgr st))
            ((Some buf) (buf:buffer-dirty? buf))
            ((None) False)))
-       (let current-focus = (focus:focus-current (.ms-focus st)))
        (let mode-str =
          (match current-focus
            ((focus:FocusRepl)
@@ -401,7 +401,12 @@
                                  (cell:read (.ms-repl-package st))
                                  (cell:read (.ms-project-system st))
                                  sym-info)))
-    (status:statusbar-render (.ms-status st) scr status-rect)
+    (let shortcut-hint =
+      (if (and (== current-focus focus:FocusTree)
+               (tree:tree-pane-in-open-section? (.ms-tree st)))
+          "c Close / s Save / r Reload / o Open / Enter Switch"
+          ""))
+    (status:statusbar-render (.ms-status st) scr status-rect :shortcut-hint shortcut-hint)
     ;; Position the hardware cursor (only visible in editor/REPL)
     (match (focus:focus-current (.ms-focus st))
       ((focus:FocusEditor)
@@ -3289,8 +3294,22 @@ Return False if no scrollbar is grabbed."
   (define (%save-document! st term buf)
     "Save BUF, refreshing the project tree when it is the project .asd.
 Return False on cancellation or after reporting a failed save."
-    (let result =
+    (let initial-result =
       (match (mgr:bufmgr-save! (.ms-bufmgr st) (buf:buffer-id buf))
+        ((Err (buf:SaveMissingDirectory))
+         (let label = (coalton/optional:from-some-or (buf:buffer-name buf) (buf:buffer-path buf)))
+         (let path-label = (if (<= (+ (str:length label) 8) (term:terminal-cols term))
+                               label (buf:buffer-name buf)))
+         (render-app st term)
+         (unless (dialogs:confirm-dialog term "Parent folders do not exist."
+                                         "Create Folders and Save" "Cancel" [path-label]
+                                         (fn (t) (render-app st t)))
+           (status:statusbar-set-message! (.ms-status st) "Save cancelled")
+           (return False))
+         (buf:buffer-save-if-unchanged! buf (buf:buffer-disk-text buf) :create-parents True))
+        (result result)))
+    (let result =
+      (match initial-result
         ((Err (buf:SaveConflict current))
          (let message =
            (match (Tuple (buf:buffer-disk-text buf) current)
@@ -3327,6 +3346,9 @@ Return False on cancellation or after reporting a failed save."
        True)
       ((Err (buf:SaveConflict _))
        (user-error! st (<> "File changed again during save: " (buf:buffer-name buf)))
+       False)
+      ((Err (buf:SaveMissingDirectory))
+       (user-error! st (<> "Parent folders disappeared during save: " (buf:buffer-name buf)))
        False)
       ((Err (buf:SaveFailure msg))
        (user-error! st (<> (buf:buffer-name buf) (<> ": " msg)))
@@ -4484,9 +4506,11 @@ TreeFile other than an .asd file, which the tree lists before the sources."
 (cl:defun %indent-rule-from-spec (spec)
   "Convert a runtime indent-rule wire spec into Coalton data."
   (cl:handler-case
-      (cl:destructuring-bind (raw-head body-start lambda-index if-p local-bindings-p defmethod-p)
+      (cl:destructuring-bind (raw-head body-start lambda-index if-p local-bindings-p defmethod-p
+                             cl:&optional binding-index clause-index loop-p tagbody-p)
           spec
-        (cl:let ((has-rule (cl:or body-start lambda-index if-p local-bindings-p defmethod-p)))
+        (cl:let ((has-rule (cl:or body-start lambda-index if-p local-bindings-p
+                                 defmethod-p binding-index clause-index loop-p tagbody-p)))
           (mine/syntax/indent:IndentRuleEntry
            (cl:if (cl:stringp raw-head) raw-head "")
            (cl:if has-rule
@@ -4495,7 +4519,11 @@ TreeFile other than an .asd file, which the tree lists before the sources."
                    (%optional-ufix lambda-index)
                    (%boolean-value if-p)
                    (%boolean-value local-bindings-p)
-                   (%boolean-value defmethod-p))
+                   (%boolean-value defmethod-p)
+                   (%optional-ufix binding-index)
+                   (%optional-ufix clause-index)
+                   (%boolean-value loop-p)
+                   (%boolean-value tagbody-p))
                   mine/syntax/indent:RuleGeneric))))
     (cl:error ()
       (mine/syntax/indent:IndentRuleEntry "" mine/syntax/indent:RuleGeneric))))

@@ -124,7 +124,7 @@
       (MenuItem "New/Open..."  "Ctrl+o" ActionOpenFile)
       (MenuItem "Save"     "Ctrl+s" ActionSave)
       (MenuItem "Save All" "" ActionSaveAll)
-      (MenuItem "Close"    "" ActionCloseFile)
+      (MenuItem "Close"    "Ctrl+w" ActionCloseFile)
       (MenuItem "Focus Tree"         "Ctrl+t" ActionOpenFiles))))
 
   (declare %edit-menu (Void -> MenuDef))

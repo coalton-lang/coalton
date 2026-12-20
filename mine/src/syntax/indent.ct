@@ -51,9 +51,11 @@
 BODY-START is the first form element that should use body indentation.
 LAMBDA-INDEX is the form element whose list should be lambda-list indented.
 The booleans mark IF-style distinguished args, local function binding forms,
-and DEFMETHOD's qualifier-sensitive lambda list."
+DEFMETHOD's qualifier-sensitive lambda list, loop forms, and TAGBODY forms.
+The optional indices identify binding and branch lists."
     RuleGeneric
-    (RuleKnown (Optional UFix) (Optional UFix) Boolean Boolean Boolean))
+    (RuleKnown (Optional UFix) (Optional UFix) Boolean Boolean Boolean
+               (Optional UFix) (Optional UFix) Boolean Boolean))
 
   (define-type IndentRuleEntry
     (IndentRuleEntry String IndentRule))
@@ -288,32 +290,104 @@ and DEFMETHOD's qualifier-sensitive lambda list."
   (declare rule-body-start (IndentRule -> Optional UFix))
   (define (rule-body-start rule)
     (match rule
-      ((RuleKnown body-start _ _ _ _) body-start)
+      ((RuleKnown body-start _ _ _ _ _ _ _ _) body-start)
       ((RuleGeneric) None)))
 
   (declare rule-lambda-index (IndentRule -> Optional UFix))
   (define (rule-lambda-index rule)
     (match rule
-      ((RuleKnown _ lambda-index _ _ _) lambda-index)
+      ((RuleKnown _ lambda-index _ _ _ _ _ _ _) lambda-index)
       ((RuleGeneric) None)))
 
   (declare rule-distinguished? (IndentRule -> Boolean))
   (define (rule-distinguished? rule)
     (match rule
-      ((RuleKnown _ _ distinguished? _ _) distinguished?)
+      ((RuleKnown _ _ distinguished? _ _ _ _ _ _) distinguished?)
       ((RuleGeneric) False)))
 
   (declare rule-local-bindings? (IndentRule -> Boolean))
   (define (rule-local-bindings? rule)
     (match rule
-      ((RuleKnown _ _ _ local-bindings? _) local-bindings?)
+      ((RuleKnown _ _ _ local-bindings? _ _ _ _ _) local-bindings?)
       ((RuleGeneric) False)))
 
   (declare rule-defmethod? (IndentRule -> Boolean))
   (define (rule-defmethod? rule)
     (match rule
-      ((RuleKnown _ _ _ _ defmethod?) defmethod?)
+      ((RuleKnown _ _ _ _ defmethod? _ _ _ _) defmethod?)
       ((RuleGeneric) False)))
+
+  (declare rule-binding-index (IndentRule -> Optional UFix))
+  (define (rule-binding-index rule)
+    (match rule
+      ((RuleKnown _ _ _ _ _ binding-index _ _ _) binding-index)
+      ((RuleGeneric) None)))
+
+  (declare rule-clause-index (IndentRule -> Optional UFix))
+  (define (rule-clause-index rule)
+    (match rule
+      ((RuleKnown _ _ _ _ _ _ clause-index _ _) clause-index)
+      ((RuleGeneric) None)))
+
+  (declare rule-loop? (IndentRule -> Boolean))
+  (define (rule-loop? rule)
+    (match rule
+      ((RuleKnown _ _ _ _ _ _ _ loop? _) loop?)
+      ((RuleGeneric) False)))
+
+  (declare rule-tagbody? (IndentRule -> Boolean))
+  (define (rule-tagbody? rule)
+    (match rule
+      ((RuleKnown _ _ _ _ _ _ _ _ tagbody?) tagbody?)
+      ((RuleGeneric) False)))
+
+  (declare loop-label? (IndentContext -> Boolean))
+  (define (loop-label? context)
+    (match (context-elements context)
+      ((Cons _ (Cons (TokAtom _ _ _ label) _))
+       (== (str:ref label 0) (Some #\:)))
+      (_ False)))
+
+  (declare rule-loop-body-start (IndentContext -> UFix))
+  (define (rule-loop-body-start context)
+    (if (loop-label? context) 3 2))
+
+  (declare variable-binding-list-context? (IndentContext * List IndentRuleEntry -> Boolean))
+  (define (variable-binding-list-context? context rules)
+    (match (context-parent context)
+      ((Some parent)
+       (let rule = (context-rule parent rules))
+       (match (rule-binding-index rule)
+         ((Some index)
+          (or (== (context-parent-index context) index)
+              (and (rule-loop? rule)
+                   (or (== (context-parent-index context) 1)
+                       (== (context-parent-index context) 2)))))
+         ((None) False)))
+      ((None) False)))
+
+  (declare branch-list-context? (IndentContext * List IndentRuleEntry -> Boolean))
+  (define (branch-list-context? context rules)
+    (let next-index = (list:length (context-raw-elements context)))
+    (match (rule-clause-index (context-rule context rules))
+      ((Some start) (>= next-index start))
+      ((None) False)))
+
+  (declare branch-body-context? (IndentContext * List IndentRuleEntry -> Boolean))
+  (define (branch-body-context? context rules)
+    (match (context-parent context)
+      ((Some parent)
+       (match (rule-clause-index (context-rule parent rules))
+         ((Some start) (>= (context-parent-index context) start))
+         ((None) False)))
+      ((None) False)))
+
+  (declare tagbody-indent (IndentContext * Optional IndentToken -> UFix))
+  (define (tagbody-indent context first-token)
+    (match first-token
+      ((Some (TokAtom _ _ _ _)) (+ (context-open-col context) 1))
+      ((Some (TokLiteral _ _ _)) (+ (context-open-col context) 1))
+      (_ (+ (context-open-col context) 2))))
 
   (declare context-heads-loop (Optional IndentContext * List String -> List String))
   (define (context-heads-loop context acc)
@@ -433,14 +507,17 @@ and DEFMETHOD's qualifier-sensitive lambda list."
 
   (declare body-start-index (IndentContext * List IndentRuleEntry -> Optional UFix))
   (define (body-start-index context rules)
-    (if (local-function-binding-context? context rules)
-        (Some 2)
-        (rule-body-start (context-rule context rules))))
+    (let rule = (context-rule context rules))
+    (cond
+      ((local-function-binding-context? context rules) (Some 2))
+      ((rule-loop? rule) (Some (rule-loop-body-start context)))
+      (True (rule-body-start rule))))
 
-  (declare distinguished-arg? (IndentRule * UFix * Optional UFix -> Boolean))
-  (define (distinguished-arg? rule index body-start)
+  (declare distinguished-arg? (IndentContext * IndentRule * UFix * Optional UFix -> Boolean))
+  (define (distinguished-arg? context rule index body-start)
     (cond
       ((rule-distinguished? rule) (> index 0))
+      ((and (rule-loop? rule) (loop-label? context) (== index 1)) False)
       (True
        (match body-start
          ((Some start) (and (> index 0) (< index start)))
@@ -506,11 +583,11 @@ and DEFMETHOD's qualifier-sensitive lambda list."
       ((Some start)
        (if (>= next-index start)
            (+ (context-open-col context) 2)
-           (if (distinguished-arg? rule next-index body-start)
+           (if (distinguished-arg? context rule next-index body-start)
                (+ (context-open-col context) 4)
                (generic-call-indent context))))
       ((None)
-       (if (distinguished-arg? rule next-index body-start)
+       (if (distinguished-arg? context rule next-index body-start)
            (+ (context-open-col context) 4)
            (generic-call-indent context)))))
 
@@ -525,10 +602,20 @@ and DEFMETHOD's qualifier-sensitive lambda list."
             ((Some token) (token-close? token))
             ((None) False))
           (context-open-col context-value))
-         ((context-literal? context-value)
+         ((or (context-literal? context-value)
+              (variable-binding-list-context? context-value rules))
           (first-element-indent context-value (context-elements context-value)))
+         ((branch-body-context? context-value rules)
+          (+ (context-open-col context-value) 2))
          ((lambda-context? context-value rules)
           (lambda-indent context-value first-token))
+         ((branch-list-context? context-value rules)
+          (+ (context-open-col context-value) 2))
+         ((and (rule-tagbody? (context-rule context-value rules))
+               (match (body-start-index context-value rules)
+                 ((Some start) (>= (list:length (context-raw-elements context-value)) start))
+                 ((None) False)))
+          (tagbody-indent context-value first-token))
          ((keyword-call-line? first-token)
           (match (first-keyword-col call-keyword? (context-elements context-value))
             ((Some col) col)

@@ -621,33 +621,52 @@ Package-local nicknames are resolved only within the supplied source package."
          (member (symbol-name sym) symbol-names :test #'string=))))
 
 (defun %known-indent-rule-for-symbol (sym)
-  "Return (BODY-START LAMBDA-INDEX IF-P LOCAL-BINDINGS-P DEFMETHOD-P)
-for symbols with built-in indentation semantics, or NIL."
+  "Return indentation metadata for standard Lisp and Coalton forms."
   (flet ((rule (body-start lambda-index
-                &key if local-bindings defmethod)
+                &key if local-bindings defmethod bindings clauses loop tagbody)
            (list body-start lambda-index
-                 (and if t) (and local-bindings t) (and defmethod t))))
+                 (and if t) (and local-bindings t) (and defmethod t)
+                 bindings clauses (and loop t) (and tagbody t))))
     (cond
-      ((%symbol-named-p sym "COMMON-LISP" "IF")
+      ((or (%symbol-named-p sym "COMMON-LISP" "IF")
+           (%symbol-named-p sym "COALTON" "IF"))
        (rule nil nil :if t))
-      ((%symbol-name-member-p sym "COMMON-LISP"
-                              '("PROGN" "LOCALLY" "TAGBODY" "LOOP" "COND"))
+      ((%symbol-named-p sym "COMMON-LISP" "COND")
+       (rule 1 nil :clauses 1))
+      ((%symbol-named-p sym "COMMON-LISP" "TAGBODY")
+       (rule 1 nil :tagbody t))
+      ((%symbol-name-member-p sym "COMMON-LISP" '("PROGN" "LOCALLY" "LOOP"))
        (rule 1 nil))
       ((%symbol-name-member-p sym "COMMON-LISP"
                               '("LAMBDA"))
        (rule 2 1))
       ((%symbol-name-member-p sym "COMMON-LISP"
-                              '("LET" "LET*" "WHEN" "UNLESS"
-                                "EVAL-WHEN" "WITH-OPEN-FILE" "HANDLER-BIND"
-                                "RESTART-BIND" "SYMBOL-MACROLET" "BLOCK"
-                                "CATCH" "UNWIND-PROTECT" "HANDLER-CASE"
-                                "RESTART-CASE" "DOLIST" "DOTIMES"
+                              '("LET" "LET*"))
+       (rule 2 nil :bindings 1))
+      ((%symbol-name-member-p sym "COMMON-LISP"
+                              '("WHEN" "UNLESS"
+                                "EVAL-WHEN" "BLOCK" "CATCH" "UNWIND-PROTECT"
                                 "DEFSTRUCT" "DEFVAR" "DEFPARAMETER"
                                 "DEFCONSTANT"))
        (rule 2 nil))
       ((%symbol-name-member-p sym "COMMON-LISP"
-                              '("FLET" "LABELS" "MACROLET"))
-       (rule 2 nil :local-bindings t))
+                              '("WITH-OPEN-FILE" "WITH-OPEN-STREAM"
+                                "WITH-INPUT-FROM-STRING" "WITH-OUTPUT-TO-STRING"))
+       (rule 2 nil :bindings 1))
+      ((%symbol-name-member-p sym "COMMON-LISP" '("HANDLER-BIND" "RESTART-BIND"))
+       (rule 2 nil :bindings 1))
+      ((%symbol-name-member-p sym "COMMON-LISP" '("DOLIST" "DOTIMES"))
+       (rule 2 nil :bindings 1))
+      ((%symbol-name-member-p sym "COMMON-LISP" '("DO" "DO*"))
+       (rule 3 nil :bindings 1 :tagbody t))
+      ((%symbol-name-member-p sym "COMMON-LISP"
+                              '("HANDLER-CASE" "RESTART-CASE"
+                                "CASE" "CCASE" "ECASE" "TYPECASE" "CTYPECASE"
+                                "ETYPECASE"))
+       (rule 2 nil :clauses 2))
+      ((%symbol-name-member-p sym "COMMON-LISP"
+                              '("FLET" "LABELS" "MACROLET" "SYMBOL-MACROLET"))
+       (rule 2 nil :local-bindings t :bindings 1))
       ((%symbol-name-member-p sym "COMMON-LISP"
                               '("DEFUN" "DEFMACRO" "DEFINE-COMPILER-MACRO"
                                 "DEFTYPE"))
@@ -658,16 +677,71 @@ for symbols with built-in indentation semantics, or NIL."
       ((%symbol-named-p sym "COMMON-LISP" "DEFMETHOD")
        (rule 3 nil :defmethod t))
       ((%symbol-name-member-p sym "COMMON-LISP"
-                              '("DEFGENERIC" "WITH-SLOTS" "WITH-ACCESSORS"
-                                "DEFINE-CONDITION" "DEFCLASS"))
+                              '("WITH-SLOTS" "WITH-ACCESSORS"))
+       (rule 3 nil :bindings 1))
+      ((%symbol-name-member-p sym "COMMON-LISP"
+                              '("DEFGENERIC" "DEFINE-CONDITION" "DEFCLASS"))
        (rule 3 nil))
-      ((%symbol-name-member-p sym "COALTON"
-                              '("COALTON-TOPLEVEL" "DEFINE" "DEFINE-TYPE"
-                                "DEFINE-STRUCT" "DEFINE-CLASS"
-                                "DEFINE-INSTANCE" "REPR" "MATCH"))
+      ((%symbol-named-p sym "COMMON-LISP" "DEFPACKAGE")
        (rule 1 nil))
+      ((%symbol-name-member-p sym "COMMON-LISP" '("PROG" "PROG*"))
+       (rule 3 nil :bindings 1 :tagbody t))
+      ((%symbol-name-member-p sym "COMMON-LISP" '("PROG1"))
+       (rule 1 nil))
+      ((%symbol-name-member-p sym "COMMON-LISP" '("PROG2"))
+       (rule 2 nil))
+      ((%symbol-name-member-p sym "COMMON-LISP" '("PROGV"))
+       (rule 3 nil :bindings 1))
+      ((%symbol-name-member-p sym "COMMON-LISP"
+                              '("MULTIPLE-VALUE-PROG1"))
+       (rule 1 nil))
+      ((%symbol-name-member-p sym "COMMON-LISP"
+                              '("MULTIPLE-VALUE-CALL"))
+       (rule 2 nil))
+      ((%symbol-name-member-p sym "COMMON-LISP" '("DEFSETF" "DEFINE-SETF-EXPANDER"
+                                                  "DEFINE-MODIFY-MACRO"))
+       (rule 3 2))
+      ((%symbol-name-member-p sym "COMMON-LISP" '("DEFINE-SYMBOL-MACRO"))
+       (rule 2 nil))
+      ((%symbol-name-member-p sym "COALTON"
+                              '("LET" "LET*"))
+       (rule 2 nil :bindings 1))
+      ((%symbol-named-p sym "COALTON" "REC")
+       (rule 3 nil :bindings 2))
+      ((%symbol-named-p sym "COALTON" "DYNAMIC-BIND")
+       (rule 2 nil :bindings 1))
+      ((%symbol-name-member-p sym "COALTON" '("FOR" "FOR*"))
+       (rule nil nil :bindings 1 :loop t))
+      ((%symbol-named-p sym "COALTON" "COND")
+       (rule 1 nil :clauses 1))
+      ((%symbol-name-member-p sym "COALTON"
+                              '("MATCH" "CATCH" "HANDLE" "RESUMABLE"))
+       (rule 2 nil :clauses 2))
+      ((%symbol-name-member-p sym "COALTON" '("WHEN" "UNLESS" "PROTECT"))
+       (rule 2 nil))
+      ((%symbol-name-member-p sym "COALTON" '("PROGN" "DO"))
+       (rule 1 nil))
+      ((%symbol-named-p sym "COALTON" "FORALL")
+       (rule 1 nil :bindings 1))
       ((%symbol-named-p sym "COALTON" "FN")
        (rule 2 1))
+      ((%symbol-name-member-p sym "COALTON"
+                              '("COALTON" "COALTON-TOPLEVEL" "DEFINE" "DEFINE-TYPE"
+                                "DEFINE-STRUCT" "DEFINE-CLASS"
+                                "DEFINE-INSTANCE" "REPR" "COALTON-CODEGEN"))
+       (rule 1 nil))
+      ((%symbol-name-member-p sym "COALTON"
+                              '("DEFINE-TYPE-ALIAS" "DEFINE-EXCEPTION"
+                                "LISP-TOPLEVEL"))
+       (rule 2 nil))
+      ((%symbol-named-p sym "COALTON" "DEFINE-TOPLEVEL-MACRO")
+       (rule 3 2))
+      ((%symbol-named-p sym "COALTON" "LISP")
+       (rule 3 nil))
+      ((%symbol-named-p sym "COALTON" "DEFINE-EXPRESSION-MACRO")
+       (rule 3 2))
+      ((%symbol-named-p sym "COALTON++" "UNSAFE")
+       (rule 1 nil))
       (t nil))))
 
 (defun %lambda-list-body-start (lambda-list)
@@ -698,7 +772,7 @@ indentation only when the runtime can expose a macro lambda list containing
   (or (%known-indent-rule-for-symbol sym)
       (let ((property (get sym 'common-lisp-indent-function)))
         (when (and (integerp property) (>= property 0))
-          (list (1+ property) nil nil nil nil)))
+            (list (1+ property) nil nil nil nil nil nil nil nil)))
       (when (macro-function sym)
         (multiple-value-bind (lambda-list known)
             (ignore-errors
@@ -707,19 +781,22 @@ indentation only when the runtime can expose a macro lambda list containing
                                  (listp lambda-list)
                                  (%lambda-list-body-start lambda-list))))
             (when body-start
-              (list body-start nil nil nil nil)))))))
+              (list body-start nil nil nil nil nil nil nil nil)))))))
 
 (defun %indent-rule-spec-for-head (head package-name)
   "Return a protocol-friendly indentation rule spec for HEAD."
   (let* ((sym (%read-symbol-token-in-package head package-name))
          (rule (and sym (%image-indent-rule-for-symbol sym))))
     (if rule
-        (destructuring-bind (body-start lambda-index if-p local-bindings-p defmethod-p)
+        (destructuring-bind (body-start lambda-index if-p local-bindings-p defmethod-p
+                             &optional binding-index clause-index loop-p tagbody-p)
             rule
-          (list head body-start lambda-index
-                (and if-p t)
-                (and local-bindings-p t)
-                (and defmethod-p t)))
+          (append (list head body-start lambda-index
+                        (and if-p t)
+                        (and local-bindings-p t)
+                        (and defmethod-p t))
+                  (when (or binding-index clause-index loop-p tagbody-p)
+                    (list binding-index clause-index (and loop-p t) (and tagbody-p t)))))
         (list head nil nil nil nil nil))))
 
 (defun %indent-rule-specs-for-heads (heads package-name &optional fallback-package-name)

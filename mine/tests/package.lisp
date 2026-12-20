@@ -75,6 +75,10 @@
                   check-indent-plain-text-mode-never-indents
                   check-indent-runtime-rules-resolve-shadowed-cl-symbols
                   check-indent-runtime-rules-use-cl-user-for-lisp-default
+                  check-indent-let-binding-list
+                  check-indent-common-lisp-branch-and-loop-forms
+                  check-indent-coalton-binding-and-labeled-loops
+                  check-indent-runtime-rules-cover-standard-forms
                   check-indent-runtime-rules-fall-back-until-package-exists
                   check-indent-newline-before-project-package-exists
                   check-indent-newline-before-close-paren-uses-blank-context
