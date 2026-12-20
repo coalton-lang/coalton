@@ -69,7 +69,7 @@ Everything is clickable with your mouse, or accessible with keyboard shortcuts.
 The biggest difference between `mine` and conventional IDEs is an idea we call "beaming". Your program, whether your whole project or just an individual function, can be beamed to the REPL. That means making that component available to the REPL for immediate testing and use. This gives an entirely new *interactive* and *incremental* development workflow that looks something like:
 
 1. Open files of interest. Or make a new one. Write some code.
-2. Open a REPL with F3:Editor > Show REPL, or Ctrl+r. Flip between the REPL and editor with Ctrl+r and Ctrl+e.
+2. Open a REPL with F4:REPL > Show/Maximize, or Ctrl+r. Flip between the REPL and editor with Ctrl+r and Ctrl+e.
 3. Beam the code you want:
     - Your project with F5:Project > Beam Project, or `(asdf:load-system "your-project")`
     - A whole file with F3:Editor > Beam File, or Alt+k in the editor.
@@ -80,6 +80,14 @@ The biggest difference between `mine` and conventional IDEs is an idea we call "
 Use Ctrl+s in the editor to save the current file, or F2:File > Save All to save all modified files. If parent folders are missing, choose **Create Folders and Save** to create them and save the file. If another program changed, created, or deleted a file, `mine` asks before overwriting or recreating it. Cancel keeps your edits in memory. To use the disk version instead, press `r` in Open Files.
 
 Beam Project and Build Executable offer to save modified files in the project directory. For a build, that's the directory of the `.asd` file you confirm in the form. **Save All**, **Save and Beam**, and **Save and Build** stop at the first cancellation or error; files already saved stay saved. The build dialog shows the latest output; the build log contains the full output.
+
+### Coalton compiler modes
+
+The REPL starts in **Development** so you can redefine code as you work. **Release** enables optimizations that assume definitions won't change. Previously compiled callers may not see a new definition. The REPL status line shows the compiler mode used by the REPL, Beam, Quick Result, and editor services. `,lisp` and `,coalton` change the input language, not the compiler mode.
+
+**F4:REPL > Restart**, `,restart`, and `,rs` keep the current mode. Use **Restart in Release...** or **Restart in Development...** on the same menu, or type `,restart release` or `,restart development`, to choose a mode. Switching a live REPL asks for confirmation. Restarting discards the REPL's definitions and running work, keeps open buffers and unsaved edits, then registers `:project-roots` and runs `:repl-init` again.
+
+**F5:Project > Build Executable** starts at **Release** each time. To change **Coalton mode** for this build, click the selector or use ←, →, or Space. Either choice builds from saved project files in a fresh process without restarting the REPL or using its definitions.
 
 ### Projects
 

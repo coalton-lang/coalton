@@ -180,7 +180,7 @@
         ((Nil) (values))
         ((Cons opt rest)
          (let active = (== index selected))
-         (screen:screen-set-string scr (+ row index) center-col (if active " > " "   ") style-bold)
+         (screen:screen-set-string scr (+ row index) center-col (if active " → " "   ") style-bold)
          (screen:screen-set-string scr (+ row index) (+ center-col 3) opt
                                    (if active style-selected style-normal))
          (draw rest (+ index 1))))))

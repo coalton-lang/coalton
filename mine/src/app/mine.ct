@@ -769,7 +769,11 @@
     (let lang = (cell:read (.ms-repl-lang st)))
     (screen:screen-set-string scr y col1 "Lang: " label-style)
     (screen:screen-set-string scr y (+ col1 6) lang val-style)
-    (let col2 = (+ col1 (+ 6 (+ (cellw:string-cell-width lang) 2))))
+    (let mode-col = (+ col1 (+ 6 (+ (cellw:string-cell-width lang) 2))))
+    (let mode = (lifecycle:compiler-mode-name (lifecycle:runtime-mode (.ms-runtime st))))
+    (screen:screen-set-string scr y mode-col "Mode: " label-style)
+    (screen:screen-set-string scr y (+ mode-col 6) mode val-style)
+    (let col2 = (+ mode-col (+ 6 (+ (cellw:string-cell-width mode) 2))))
     ;; Status
     (let busy = (some? (cell:read (.ms-active-request st))))
     (let io-req = (some? (cell:read (.ms-io-request-data st))))
@@ -872,8 +876,8 @@ First line gets PREFIX, continuation lines get spaces of the same width."
     (cell:write! (.ms-eval-start-time st) (lisp (-> UFix) () (cl:get-internal-real-time)))
     id)
 
-  (declare repl-eval! (MineState -> Void))
-  (define (repl-eval! st)
+  (declare repl-eval! (MineState * term:Terminal -> Void))
+  (define (repl-eval! st term)
     "Take the current REPL input. If it starts with comma, dispatch as a command.
 Otherwise, send it to the runtime for evaluation (non-blocking)."
     (let input-text = (repl:repl-pane-get-input (.ms-repl st)))
@@ -891,7 +895,7 @@ Otherwise, send it to the runtime for evaluation (non-blocking)."
     (cond
       (command-input?
        (%append-input-to-output! st "> " input-text)
-       (repl-command! st (str:substring input-text 1 (str:length input-text))))
+       (repl-command! st term (str:substring input-text 1 (str:length input-text))))
       (True
        ;; Display input in output area
        (let prompt-str = (<> (cell:read (.ms-repl-package st)) "> "))
@@ -1437,6 +1441,8 @@ Return False on cancellation or a failed save."
       (mine/app/diagnostics:forget-all-diagnostic-requests)
       (session:disconnect st))
     (%finish-foreground! st)
+    (complete:completion-dismiss! (.ms-completion st))
+    (cell:write! (.ms-repl-timing st) "")
     (cell:write! (.ms-beam-request-id st) None)
     (cell:write! (.ms-quick-result-request-id st) None)
     (cell:write! (.ms-initialization-request st) None)
@@ -1456,6 +1462,9 @@ Return False on cancellation or a failed save."
     (match (lifecycle:runtime-connection (.ms-runtime st))
       ((Some conn)
        (repl:repl-pane-append-system! (.ms-repl st) ";; Runtime connected.")
+       (when (== (lifecycle:runtime-mode (.ms-runtime st)) lifecycle:Release)
+         (repl:repl-pane-append-system! (.ms-repl st)
+                                        ";; Release: previously compiled callers may not see redefinitions."))
        (%send-repl-init! st conn)
        (Some conn))
       ((None) None)))
@@ -1472,25 +1481,51 @@ Return False on cancellation or a failed save."
          (repl:repl-pane-append-system! (.ms-repl st) ";; ERROR: Failed to connect to runtime."))
        connection)))
 
-  (declare restart-runtime! (MineState -> Boolean))
-  (define (restart-runtime! st)
-    "Restart the runtime and replay the configured :repl-init, reporting progress
-in the REPL as a first start does."
+  (declare restart-runtime! (MineState * term:Terminal * lifecycle:CompilerMode -> Void))
+  (define (restart-runtime! st term mode)
+    "Replace only the runtime. Confirm a mode change before discarding live state."
+    (let runtime = (.ms-runtime st))
+    (when (/= mode (lifecycle:runtime-mode runtime))
+      (when (or (some? (lifecycle:runtime-connection runtime))
+                (lifecycle:runtime-process-alive? runtime))
+        (render-app st term)
+        (unless (dialogs:confirm-dialog
+                 term (<> "Restart in " (<> (lifecycle:compiler-mode-name mode) "?"))
+                 "Restart" "Cancel"
+                 ["REPL definitions and running work will be lost."
+                  "Open files and unsaved edits will be kept."]
+                 (fn (t) (render-app st t)))
+          (return (values))))
+      (ensure-repl-visible! st))
     (repl:repl-pane-append-system! (.ms-repl st) ";; Restarting runtime...")
     (%stop-runtime! st)
-    (some? (%start-runtime! st)))
+    (lifecycle:runtime-set-mode! runtime mode)
+    (match (%start-runtime! st)
+      ((Some _) (status:statusbar-set-message! (.ms-status st) "Runtime restarted"))
+      ((None) (user-error! st "Failed to restart runtime"))))
 
 ;;; REPL comma commands
 
-  (declare repl-command! (MineState * String -> Void))
-  (define (repl-command! st cmd)
+  (declare repl-command! (MineState * term:Terminal * String -> Void))
+  (define (repl-command! st term cmd)
     "Dispatch a comma command."
     (let trimmed = (lisp (-> String) (cmd)
                      (cl:string-trim '(#\Space #\Tab) cmd)))
+    (let words = (lisp (-> (List String)) (trimmed)
+                   (cl:remove "" (uiop:split-string trimmed :separator '(#\Space #\Tab))
+                              :test #'cl:string=)))
+    (match words
+      ((Cons name args)
+       (when (list:member name ["restart" "rs"])
+         (return
+           (match args
+             ((Nil) (restart-runtime! st term (lifecycle:runtime-mode (.ms-runtime st))))
+             ((Cons "development" (Nil)) (restart-runtime! st term lifecycle:Development))
+             ((Cons "release" (Nil)) (restart-runtime! st term lifecycle:Release))
+             (_ (repl:repl-pane-append-system! (.ms-repl st)
+                                               ";; Usage: ,restart [development|release]"))))))
+      ((Nil) (values)))
     (cond
-      ((or (== trimmed "restart") (== trimmed "rs"))
-       (unless (restart-runtime! st)
-         (repl:repl-pane-append-system! (.ms-repl st) ";; ERROR: Failed to restart runtime.")))
       ((or (== trimmed "clear") (== trimmed "cl"))
        (repl:repl-pane-clear-output! (.ms-repl st))
        (repl:repl-pane-append-system! (.ms-repl st) ";; Output cleared."))
@@ -1507,10 +1542,12 @@ in the REPL as a first start does."
        (repl:repl-pane-append-system! (.ms-repl st) ";; Language mode: Lisp"))
       ((list:member trimmed ["help" "h" "?"])
        (repl:repl-pane-append-system! (.ms-repl st) ";; REPL commands:")
-       (repl:repl-pane-append-system! (.ms-repl st) ";;   ,restart  — restart the runtime")
+       (repl:repl-pane-append-system! (.ms-repl st) ";;   ,restart or ,rs — restart in the current compiler mode")
+       (repl:repl-pane-append-system! (.ms-repl st) ";;   ,restart development — restart for interactive redefinition")
+       (repl:repl-pane-append-system! (.ms-repl st) ";;   ,restart release — restart with release optimizations")
        (repl:repl-pane-append-system! (.ms-repl st) ";;   ,clear    — clear REPL output")
-       (repl:repl-pane-append-system! (.ms-repl st) ";;   ,coalton  — switch to Coalton mode")
-       (repl:repl-pane-append-system! (.ms-repl st) ";;   ,lisp     — switch to Lisp mode")
+       (repl:repl-pane-append-system! (.ms-repl st) ";;   ,coalton  — read Coalton input")
+       (repl:repl-pane-append-system! (.ms-repl st) ";;   ,lisp     — read Common Lisp input")
        (repl:repl-pane-append-system! (.ms-repl st) ";;   ,help     — show this help"))
       (True
        (repl:repl-pane-append-output! (.ms-repl st)
@@ -1882,7 +1919,7 @@ Uses the preceding (in-package ...) form to determine the compilation package."
     (render-app st term)
     (match (build:prompt term project system)
       ((None) (status:statusbar-set-message! (.ms-status st) "Build cancelled"))
-      ((Some (Tuple (Tuple asd output) (Tuple logf entry)))
+      ((Some (dialogs:BuildForm asd output logf entry mode))
        (when (== entry "")
          (return (user-error! st "Build cancelled: entry point is required")))
        (unless (%is-asd-file asd)
@@ -1891,7 +1928,7 @@ Uses the preceding (in-package ...) form to determine the compilation package."
          ((Err msg) (user-error! st msg))
          ((Ok path)
           (when (%save-project-files! st term path "Save and Build")
-            (match (build:run! term path output logf entry lifecycle:Release
+            (match (build:run! term path output logf entry mode
                                (.config-project-roots (.ms-config st)))
               ((Err msg) (user-error! st msg))
               ((Ok file) (status:statusbar-set-message! (.ms-status st)
@@ -2679,8 +2716,8 @@ or when the package it names does not exist yet."
        (repl:repl-pane-handle-key! (.ms-repl st) key mod)
        (values))))
 
-  (declare handle-repl-key (MineState * input:Key * input:Modifier -> Void))
-  (define (handle-repl-key st key mod)
+  (declare handle-repl-key (MineState * term:Terminal * input:Key * input:Modifier -> Void))
+  (define (handle-repl-key st term key mod)
     "Handle a key event when the REPL pane is focused."
     (let rp = (.ms-repl st))
     (cond
@@ -2708,7 +2745,7 @@ or when the package it names does not exist yet."
        (match key
          ((input:KeyEnter)
           (if (repl:repl-pane-input-complete? rp)
-              (repl-eval! st)
+              (repl-eval! st term)
               (repl:repl-pane-insert-newline! rp)))
          ;; Ctrl+c -> copy the REPL input or output selection
          ((input:KeyCtrl #\c)
@@ -3012,7 +3049,7 @@ or when the package it names does not exist yet."
          ((input:KeyCtrl #\\) (start-symbol-input! st))
          (_
           (match (focus:focus-current (.ms-focus st))
-            ((focus:FocusRepl)   (handle-repl-key st key mod))
+            ((focus:FocusRepl)   (handle-repl-key st term key mod))
             ((focus:FocusTree)   (handle-tree-key st term key mod))
             (_                   (handle-editor-key st key mod))))))))
 
@@ -3929,11 +3966,9 @@ Enter or Space inserts the matching Unicode character at the cursor."
           (user-error! st "No runtime to interrupt"))))
       ((menubar:ActionClearRepl) (repl:repl-pane-clear-output! (.ms-repl st)))
       ((menubar:ActionRestartRepl)
-       (cond
-         ((restart-runtime! st)
-          (status:statusbar-set-message! (.ms-status st) "Runtime restarted"))
-         (True
-          (user-error! st "Failed to restart runtime"))))
+       (restart-runtime! st term (lifecycle:runtime-mode (.ms-runtime st))))
+      ((menubar:ActionSwitchReplMode)
+       (restart-runtime! st term (lifecycle:other-compiler-mode (lifecycle:runtime-mode (.ms-runtime st)))))
       ((menubar:ActionClearCache)
        (render-app st term)
        (when (dialogs:confirm-dialog term "Empty the tape cache?" "Empty" "Cancel"

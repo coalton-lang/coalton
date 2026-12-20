@@ -87,7 +87,7 @@
                         (style (cond (selected-p selected-style)
                                      ((eq kind ':restart) restart-style)
                                      (t frame-style)))
-                        (prefix (if selected-p "> " "  "))
+                        (prefix (if selected-p "→ " "  "))
                         (end (min (length text) (max 0 (- body-w 2)))))
                    (when selected-p
                      (widget:fill-rect scr (wt:Rect x row (max 1 (1- w)) 1) #\Space selected-style))

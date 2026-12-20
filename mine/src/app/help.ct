@@ -141,6 +141,9 @@ automatically based on each item's height."
      (Binding "Alt+[ / Alt+]"       "Previous / Next diagnostic (project)")
      (Binding "Alt+{ / Alt+}"       "Previous / Next diagnostic (everywhere)")
      Blank
+     (Section "Build Executable")
+     (Paragraph "F5:Project > Build Executable builds from saved files in a fresh process. Coalton mode starts at Release for each build. Use ←, →, Space or a click to change it without affecting the REPL.")
+     Blank
      (Section "Editor - Structural Editing")
      (Tip "Try the built-in lessons! Go to Editor > Structural Lessons.")
      (Binding "Ctrl+p"                 "Toggle structural editing")
@@ -169,10 +172,13 @@ automatically based on each item's height."
      (Binding "Shift+Enter / Alt+Enter" "Insert newline")
      (Binding "↑ / ↓"     "History")
      (Binding "Ctrl+c"    "Copy text selected with the mouse")
-     (Binding ",restart"  "Restart runtime (clean slate)")
+     (Binding ",restart or ,rs"       "Restart in the current compiler mode")
+     (Binding ",restart development"  "Allow interactive redefinition (default)")
+     (Binding ",restart release"      "Enable release optimizations")
+     (Tip "F4:REPL also lets you restart in the other mode. A restart discards REPL state but keeps your files and edits. In Release, compiled callers may not see redefinitions.")
      (Binding ",clear"    "Clear REPL output")
-     (Binding ",coalton"  "Switch to Coalton mode")
-     (Binding ",lisp"     "Switch to Lisp mode")
+     (Binding ",coalton"  "Read Coalton input")
+     (Binding ",lisp"     "Read Common Lisp input")
      (Binding ",help"     "List comma commands")
      Blank
      (Section "Debugger")
