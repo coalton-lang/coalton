@@ -2269,11 +2269,25 @@ ADD-INSTANCE accumulates names with PUSHNEW. Bind to NIL for each batch of
 updates; use the final list to validate recorded choices in the resulting
 environment before installing it. See *DEFER-INSTANCE-VALIDATION*.")
 
+(defun same-simple-predicate-p (left right)
+  "Recognize identical trees of constructors, variables and applications without freshening."
+  (declare (type ty-predicate left right)
+           (values boolean &optional))
+  (labels ((simple-type-p (type)
+             (or (tycon-p type)
+                 (tyvar-p type)
+                 (and (tapp-p type)
+                      (simple-type-p (tapp-from type))
+                      (simple-type-p (tapp-to type))))))
+    (and (every #'simple-type-p (ty-predicate-types left))
+         (type-predicate= left right))))
+
 (defun predicate-subsumes-p (general specific)
   (and (not (predicate-match-impossible-p general specific))
-       (handler-case
-           (progn (predicate-match (fresh-pred general) (fresh-pred specific)) t)
-         (predicate-unification-error () nil))))
+       (or (same-simple-predicate-p general specific)
+           (handler-case
+               (progn (predicate-match (fresh-pred general) (fresh-pred specific)) t)
+             (predicate-unification-error () nil)))))
 
 (defun same-instance-head-p (left right)
   (and (predicate-subsumes-p left right)
@@ -2282,7 +2296,8 @@ environment before installing it. See *DEFER-INSTANCE-VALIDATION*.")
 (defun instance-more-specific-p (left right)
   (let ((left (ty-class-instance-predicate left))
         (right (ty-class-instance-predicate right)))
-    (and (predicate-subsumes-p right left)
+    (and (not (eq left right))
+         (predicate-subsumes-p right left)
          (not (predicate-subsumes-p left right)))))
 
 (defun lookup-class-instance-by-head (env pred &key no-error)
@@ -2412,7 +2427,10 @@ predicate containing inference variables through such an instance."
                              :positional-input-types (mapcan (lambda (p) (copy-list (ty-predicate-types p))) preds)
                              :output-types nil)))
                     (quantify (type-variables ty) (qualify nil ty)))))
-           (ty-scheme= (signature left-preds) (signature right-preds))))))
+           ;; Identical variables give a consistent renaming across the
+           ;; whole signature. Otherwise compare all parameters together.
+           (or (every #'same-simple-predicate-p left-preds right-preds)
+               (ty-scheme= (signature left-preds) (signature right-preds)))))))
 
 (defun validate-instance-selection (env selection)
   (destructuring-bind (pred previous origin) selection
@@ -2478,21 +2496,20 @@ predicate containing inference variables through such an instance."
         (instances (environment-instance-environment env)))
     ;; Check every neighbor, even when replacing an existing definition: removing
     ;; an overlap marker must not silently leave an unmarked overlapping pair.
-    (loop :for inst :in (lookup-class-instances env class :no-error t)
+    (loop :with pred := (ty-class-instance-predicate value)
+          :for inst :in (lookup-class-instances env class :no-error t)
+          :for other := (ty-class-instance-predicate inst)
           :for index :from 0
-          :do (cond
-                ((same-instance-head-p (ty-class-instance-predicate value)
-                                       (ty-class-instance-predicate inst))
-                 (setf replacement index))
-                ((handler-case
-                     (progn (predicate-mgu (fresh-pred (ty-class-instance-predicate value))
-                                           (fresh-pred (ty-class-instance-predicate inst))) t)
-                   (predicate-unification-error () nil))
-                 (unless (and (ty-class-instance-overlap-p value)
-                              (ty-class-instance-overlap-p inst))
-                   (error 'overlapping-instance-error
-                          :inst1 (ty-class-instance-predicate value)
-                          :inst2 (ty-class-instance-predicate inst))))))
+          :unless (disjoint-instance-heads-p pred other)
+            :do (cond
+                  ((same-instance-head-p pred other)
+                   (setf replacement index))
+                  ((handler-case
+                       (progn (predicate-mgu (fresh-pred pred) (fresh-pred other)) t)
+                     (predicate-unification-error () nil))
+                   (unless (and (ty-class-instance-overlap-p value)
+                                (ty-class-instance-overlap-p inst))
+                     (error 'overlapping-instance-error :inst1 pred :inst2 other)))))
     (let ((new-env
             (update-environment
              env :instance-environment
@@ -3100,6 +3117,25 @@ C :a :y."
       (eq key +instance-result-head-key+)
       (eq key +instance-unknown-head-key+)))
 
+(defun concrete-instance-head-key-p (key)
+  (declare (type symbol key)
+           (values boolean &optional))
+  (and (not (eq key +instance-variable-head-key+))
+       (not (broad-instance-head-key-p key))))
+
+(defun disjoint-instance-heads-p (left right)
+  "Different concrete constructors in any argument rule out unification.
+Unlike one-way matching, variables on either side can be bound."
+  (declare (type ty-predicate left right)
+           (values boolean &optional))
+  (loop :for a :in (ty-predicate-types left)
+        :for b :in (ty-predicate-types right)
+        :for key-a := (type-head-key a)
+        :for key-b := (type-head-key b)
+        :thereis (and (not (eq key-a key-b))
+                      (concrete-instance-head-key-p key-a)
+                      (concrete-instance-head-key-p key-b))))
+
 (defun build-instance-index (instances)
   (declare (type list instances)
            (values instance-index &optional))
@@ -3169,13 +3205,12 @@ that variable, so this falls back to the full instance list."
            (values list &optional))
   (let* ((buckets (instance-index-buckets index))
          (key (predicate-head-key pred)))
-    (if (or (eq key +instance-variable-head-key+)
-            (broad-instance-head-key-p key))
-        (instance-index-instances index)
+    (if (concrete-instance-head-key-p key)
         (mapcar #'cdr
                 (merge-indexed-instance-lists
                  (gethash key buckets)
-                 (gethash +instance-variable-head-key+ buckets))))))
+                 (gethash +instance-variable-head-key+ buckets)))
+        (instance-index-instances index))))
 
 (defun linearize-type (type)
   "Replace each type variable occurrence in TYPE with a distinct fresh variable."
