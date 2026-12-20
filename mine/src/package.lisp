@@ -33,6 +33,7 @@
 
 (defpackage #:mine/protocol/server
   (:use #:cl)
+  (:import-from #:mine/protocol/forms #:encode-protocol-sexp)
   (:export
    #:start-server
    #:stop-server

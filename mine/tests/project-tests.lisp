@@ -144,8 +144,7 @@
         (roots (list (%mine-project-test-root) (%mine-project-test-root))))
     (unwind-protect
          (progn
-           ;; The editor image registers its own systems, such as mine and
-           ;; coalton, as immutable at the paths they were built from.
+           ;; The reader image registers its own systems as immutable.
            (asdf:register-immutable-system name)
            (dolist (root roots)
              (let ((asd (merge-pathnames (format nil "~A.asd" name) root)))
@@ -255,7 +254,7 @@
                                "The project tree of an .asd file with a ~A listed ~S"
                                description path))
                      (%check (equal '("mine-asd-reader-test")
-                                    (mine/project/asdf-parser::%find-all-system-names asd))
+                                    (mine/runtime/project::%find-all-system-names asd))
                              "The systems of an .asd file with a ~A were not read"
                              description)))
       (remhash "mine-asd-reader-test" asdf::*registered-systems*)

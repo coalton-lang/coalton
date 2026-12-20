@@ -83,7 +83,11 @@ Beam Project and Build Executable offer to save modified files in the project di
 
 ### Projects
 
-A "project" is just a group of related files as defined by a `.asd` file. `mine` knows about projects, and can show project trees.
+A project is a group of related files defined by an `.asd` file. To show the project tree, `mine` asks a separate process to load the system definitions with ASDF. This doesn't start the REPL, run `:repl-init`, or change an existing REPL. The process reuses definition dependencies on refresh and exits when you close the project or quit.
+
+The project reader knows how to locate `:ct-file` (`.ct`) and `:coalton-file` (`.coal`) components without compiling them. It runs Common Lisp without Coalton or the `:coalton-release` feature. Keep system definitions independent of the Coalton compiler; use `:depends-on ("coalton")` for the project's code and `:defsystem-depends-on ("coalton-asdf")` for its file types.
+
+**Open only projects you trust.** An `.asd` file is Lisp code. ASDF can execute it and load `:defsystem-depends-on` dependencies even before you beam or build the project. The separate process isn't a sandbox.
 
 Create a new project with F5:Project > New Project. The template uses the project name for both the ASDF system and the Lisp package. Start with a letter and use only letters, digits, `-`, `_`, `+`, and `.`. The name cannot end in a period.
 
@@ -133,9 +137,9 @@ COALTON_ENV=release miser tests/image-smoke.lisp ./mine  # exercise its embedded
 make mine-app  # build the desktop application (requires Node.js and Rust)
 ```
 
-The build saves a headless `mine/runtime` world for each compiler mode, then embeds both in the Release editor. Each world is built in a fresh Miser process, with separate tape caches for Development and Release. Only `mine` (or the desktop `mine-core` sidecar) needs to be installed.
+The Release editor embeds three compressed worlds: a headless `mine/runtime` for each compiler mode and a smaller `mine-worker/project-reader`. Each is built in a fresh Miser process and has its own tape cache. The editor is stripped of both compilers. The REPL and build worlds retain both; the project reader retains only the Lisp compiler and loads the file classes from `coalton-asdf/classes`. Only `mine` (or the desktop `mine-core` sidecar) needs to be installed.
 
-REPLs and builds run without the editor or its protocol client. A fresh worker decompresses the selected world in parallel with `miser-deflate` and runs it from an open temporary file. This needs temporary space for one uncompressed world per worker, but no persistent copy. The OS reclaims the file when the worker exits.
+REPLs, project readers, and builds run without the editor or its protocol client. A fresh worker decompresses the selected world in parallel with `miser-deflate` and runs it from an open temporary file. This needs temporary space for one uncompressed world per worker, but no persistent copy. The OS reclaims the file when the worker exits.
 
 ## License
 

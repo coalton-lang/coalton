@@ -19,6 +19,12 @@
   :author "Coalton contributors (https://github.com/coalton-lang/coalton)"
   :license "MIT"
   :version (:read-file-form "VERSION.txt")
-  :depends-on ("coalton-compiler"
+  :depends-on ("coalton-asdf/classes"
+               "coalton-compiler"
                "named-readtables")
   :components ((:file "coalton-asdf")))
+
+(asdf:defsystem "coalton-asdf/classes"
+  :description "ASDF component classes for inspecting Coalton systems without a compiler."
+  :version (:read-file-form "VERSION.txt")
+  :components ((:file "coalton-asdf-classes")))

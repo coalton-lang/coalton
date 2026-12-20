@@ -154,8 +154,7 @@
                             (string (code-char #x3bb)))
         (flet ((save () (mine/buffer/manager:bufmgr-save! manager (buf:buffer-id buffer))))
           (%check (%editor-result-error-p
-                   (%call-with-replaced-runtime-function
-                    'source:source-external-format (lambda () ':ascii) #'save))
+                   (let ((mine/utils/file-system:*source-external-format* ':ascii)) (save)))
                   "An unencodable edit was reported as saved")
           (%check (and (buf:buffer-dirty? buffer)
                        (string= "original" (uiop:read-file-string path))

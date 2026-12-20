@@ -45,12 +45,12 @@ Only names that already contain a directory component are canonicalized."
 
 ;;; Spawning
 
-(defun spawn-subprocess (program args &key merge-stderr)
+(defun spawn-subprocess (program args &key merge-stderr input)
   "Spawn PROGRAM with ARGS as a child process.
 
 PROGRAM is a pathname string; ARGS is a list of argument strings.
 The child runs asynchronously (:wait nil).
-  - stdin  is /dev/null (:input nil)
+  - stdin  is /dev/null unless INPUT specifies a pipe
   - stdout is a readable stream (:output :stream)
   - stderr is a separate readable stream unless MERGE-STDERR is true
 
@@ -59,13 +59,13 @@ Returns the miser-sys:process object."
            (type list args))
   (miser-sys:run-program (cons program args)
                          :wait nil
-                         :input nil
+                         :input input
                          :output ':stream
                          :error (if merge-stderr ':output ':stream)
                          :search t))
 
 (defun spawn-worker (development-p args &rest options)
-  "Select a headless world for both runtime servers and project builds."
+  "Select a compiler world for a runtime server or build."
   (apply #'spawn-subprocess (reexec-program)
          (cons (if development-p "--development" "--release") args)
          options))

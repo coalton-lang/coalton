@@ -1,16 +1,6 @@
-;;; Coalton ASDF extensions
-;;;
-;;; This class is defined in the ASDF package, so that the keyword :coalton-file works.
-;;;
-;;; see: https://github.com/fare/asdf/blob/master/doc/best_practices.md#using-asdf-extensions
+;;; Compiler operations for the component classes in coalton-asdf-classes.lisp.
 
 (in-package :asdf)
-
-;; .ct is a special extension for Coalton files that are written as
-;; .lisp files.
-
-(defclass ct-file (cl-source-file)
-  ((type :initform "ct")))
 
 ;; Compiling or loading a .ct file reads it once through the source
 ;; text cache, rather than once per Coalton form and extracted name.
@@ -29,14 +19,6 @@
     (coalton-impl/source:with-source-text-cache
       (call-next-method))))
 
-
-;; .coal is a special extension for Coalton files written in native
-;; Coalton syntax.
-;;
-;; XXX: Should we just make this "coalton" instead of "coalton-file"?
-
-(defclass coalton-file (cl-source-file)
-  ((type :initform "coal")))
 
 (defmethod perform ((o compile-op) (c coalton-file))
   (let ((coal-file (first (input-files o c)))

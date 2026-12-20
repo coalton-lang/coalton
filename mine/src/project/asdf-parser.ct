@@ -3,250 +3,97 @@
   (:local-nicknames
    (#:model #:mine/project/asdf-model)
    (#:tree #:mine/pane/tree)
-   (#:str #:coalton/string)
-   (#:cell #:coalton/cell))
+   (#:proc #:mine/bindings/process)
+   (#:forms #:mine/protocol/forms))
   (:export
+   #:call-with-project-reader
+   #:close-project-reader
    #:parse-asd-file
    #:parse-asd-to-tree))
 
 (in-package #:mine/project/asdf-parser)
 
+(cl:defvar *project-reader* cl:nil)
+(cl:defvar *project-worker* cl:nil)
+
+(cl:defun close-project-reader ()
+  (cl:when *project-worker*
+    (cl:let ((worker *project-worker*))
+      (cl:setf *project-worker* cl:nil)
+      (cl:unwind-protect (proc:reap-worker worker)
+        (miser-sys:process-close worker)))))
+
+(cl:defun %request-project (roots view path)
+  (cl:unless (cl:and *project-worker* (proc:process-alive-p *project-worker*))
+    (close-project-reader)
+    (cl:setf *project-worker*
+             (proc:spawn-subprocess (proc:reexec-program) (cl:cons "--project-reader" roots)
+                                    :input ':stream)))
+  (cl:let ((reply cl:nil))
+    ;; A broken exchange must not leave a late reply for the next request.
+    (cl:unwind-protect
+         (cl:progn
+           (forms:write-protocol-form (miser-sys:process-input *project-worker*) (cl:list view path))
+           (cl:setf reply (forms:read-protocol-form (miser-sys:process-output *project-worker*))))
+      (cl:unless reply (close-project-reader)))
+    (cl:unless reply (cl:error "Project reader exited without a reply"))
+    (cl:destructuring-bind (status data) reply
+      (cl:ecase status
+        (:ok data)
+        (:error (cl:error "~A" data))))))
+
+(cl:defun call-with-project-reader (roots function)
+  "Start a private Lisp worker on first use. Reuse ASDF dependencies on
+refresh, independently of the REPL's lifetime, mode and initialization."
+  (cl:let ((*project-worker* cl:nil)
+           (*project-reader* (cl:lambda (view path) (%request-project roots view path))))
+    (cl:unwind-protect (cl:funcall function)
+      (close-project-reader))))
+
+(cl:defun %component-to-tree (component cl:&optional leading)
+  (cl:destructuring-bind (kind name data) component
+    (cl:ecase kind
+      (:module
+       (tree:TreeDir name (cl:append leading (cl:mapcar #'%component-to-tree data)) True))
+      ((:file :ct-file)
+       (tree:TreeFile (cl:file-namestring data) data)))))
+
+(cl:defun %project-tree (path)
+  (cl:destructuring-bind (file systems) (cl:funcall *project-reader* ':tree path)
+    (cl:let ((asd (tree:TreeFile (cl:file-namestring file) file)))
+      (cl:if (cl:rest systems)
+             (tree:TreeDir (cl:pathname-name file)
+                           (cl:cons asd (cl:mapcar #'%component-to-tree systems)) True)
+             (%component-to-tree (cl:first systems) (cl:list asd))))))
+
+(cl:defun %component-to-model (component)
+  (cl:destructuring-bind (kind name data) component
+    (cl:ecase kind
+      (:module (model:Component name model:CTModule (cl:mapcar #'%component-to-model data)))
+      (:ct-file (model:Component name model:CTCtFile cl:nil))
+      (:file (model:Component name model:CTFile cl:nil)))))
+
+(cl:defun %project-system (path)
+  (cl:destructuring-bind (name deps components description directory)
+      (cl:funcall *project-reader* ':system path)
+    (model:SystemDef name deps (cl:mapcar #'%component-to-model components) description directory)))
+
+(cl:defun %parse-project (function path)
+  (cl:handler-case (Some (cl:funcall function path))
+    (cl:error (condition)
+      (cl:format cl:*error-output* "~&;; Cannot read project ~A: ~A~%" path condition)
+      (cl:force-output cl:*error-output*)
+      None)))
+
 (coalton-toplevel
-
-  ;;; parse-asd-to-tree -- Load system via ASDF and build a TreeNode
-
   (declare parse-asd-to-tree (String -> Optional tree:TreeNode))
   (define (parse-asd-to-tree path)
-    "Given a path to an .asd file, load the system and return a TreeNode."
+    "List the .asd file first, followed by the systems and their components."
     (lisp (-> (Optional tree:TreeNode)) (path)
-      (cl:let ((result (%asd-path-to-tree path)))
-        (cl:if result (Some result) None))))
+      (%parse-project #'%project-tree path)))
 
   (declare parse-asd-file (String -> Optional model:SystemDef))
   (define (parse-asd-file path)
-    "Parse an .asd file and return a SystemDef, or None on error."
+    "Return the project's primary system, or None on error."
     (lisp (-> (Optional model:SystemDef)) (path)
-      (cl:let ((result (%parse-asd-file-impl path)))
-        (cl:if result (Some result) None)))))
-
-;;; CL-side: walk ASDF's own object model to build TreeNodes
-
-(cl:defun %call-with-project-systems (truepath function)
-  "Load the .asd file TRUEPATH and call FUNCTION with the names of the systems
-it defines, while ASDF's registry holds those systems as defined there.
-
-ASDF:LOAD-ASD keeps a system already registered under the same name, so the
-project would show that system's files instead: the editor image registers
-its own systems, such as mine and coalton, as immutable at the paths they were
-built from, and keeps the systems that projects opened before loaded. Load
-into a copy of the registry without the project's systems and their secondary
-systems. Afterwards, add the other systems loaded on the way, such as those of
-:DEFSYSTEM-DEPENDS-ON, to ASDF's registry: their code stays loaded, and ASDF
-would otherwise load them again for every parse."
-  (cl:let ((names (%find-all-system-names truepath))
-           (registered asdf::*registered-systems*))
-    (cl:flet ((project-system-p (name)
-                (cl:some (cl:lambda (primary)
-                           (cl:or (cl:string= name primary)
-                                  (cl:and (cl:> (cl:length name) (cl:length primary))
-                                          (cl:string= primary name :end2 (cl:length primary))
-                                          (cl:char= #\/ (cl:char name (cl:length primary))))))
-                         names)))
-      (cl:flet ((copy-without-project-systems (table)
-                  (cl:when table
-                    (cl:let ((copy (cl:make-hash-table :test 'cl:equal)))
-                      (cl:maphash (cl:lambda (name value)
-                                    (cl:unless (project-system-p name)
-                                      (cl:setf (cl:gethash name copy) value)))
-                                  table)
-                      copy))))
-        (cl:let ((asdf::*registered-systems*
-                   (copy-without-project-systems registered))
-                 (asdf::*preloaded-systems*
-                   (copy-without-project-systems asdf::*preloaded-systems*))
-                 (asdf::*immutable-systems*
-                   (copy-without-project-systems asdf::*immutable-systems*)))
-          (cl:unwind-protect
-               (cl:progn
-                 (asdf:load-asd truepath)
-                 ;; The file may be readable only with packages that loading
-                 ;; it defined, such as those of :DEFSYSTEM-DEPENDS-ON.
-                 (cl:setf names (cl:or (%find-all-system-names truepath) names))
-                 (cl:funcall function names))
-            (cl:maphash (cl:lambda (name system)
-                          (cl:unless (cl:or (project-system-p name)
-                                            (cl:eq system (cl:gethash name registered)))
-                            (cl:setf (cl:gethash name registered) system)))
-                        asdf::*registered-systems*)))))))
-
-(cl:defun %asd-path-to-tree (asd-path)
-  "Given a path to a .asd file, find all systems and build a tree.
-The tree lists the .asd file itself first, so that it can be opened from there."
-  (cl:handler-case
-      (cl:let ((truepath (cl:truename (cl:pathname asd-path))))
-        (%call-with-project-systems
-         truepath
-         (cl:lambda (sys-names)
-           (cl:when sys-names
-             (cl:let ((systems (cl:remove cl:nil (cl:mapcar #'asdf:registered-system sys-names)))
-                      (asd-file (mine/pane/tree:TreeFile (cl:file-namestring truepath)
-                                                         (cl:namestring truepath))))
-               (cl:if (cl:= (cl:length systems) 1)
-                      ;; Single system: use it directly
-                      (%system-to-tree (cl:first systems) (cl:list asd-file))
-                      ;; Multiple systems: wrap them in a node named for the project
-                      (mine/pane/tree:TreeDir
-                       (cl:or (cl:pathname-name truepath) (cl:file-namestring truepath))
-                       (cl:cons asd-file (cl:mapcar #'%system-to-tree systems))
-                       coalton:True)))))))
-    (cl:error (c)
-      (cl:format cl:*error-output* "~&;; asdf-parser error: ~A~%" c)
-      (cl:force-output cl:*error-output*)
-      cl:nil)))
-
-(cl:defun %find-all-system-names (path)
-  "Read the .asd file and return a list of all defsystem names.
-Read it as ASDF:LOAD-ASD loads it: in ASDF-USER, following IN-PACKAGE forms
-whose packages exist, with *LOAD-PATHNAME* and *LOAD-TRUENAME* naming the
-file. Read-time evaluation in .asd files, such as #.(asdf-version) or
-#.(read-file-string (subpathname *load-pathname* \"README.md\")), relies on
-that."
-  (cl:handler-case
-      (cl:let ((truename (cl:truename path))
-               (readtable cl:*readtable*))
-        (cl:with-open-file (s truename
-                              :direction ':input
-                              :external-format (uiop:encoding-external-format
-                                                (uiop:detect-encoding truename)))
-          (cl:with-standard-io-syntax
-            (cl:let ((cl:*readtable* readtable)
-                     (cl:*package* (cl:find-package "ASDF-USER"))
-                     (cl:*load-pathname* truename)
-                     (cl:*load-truename* truename)
-                     (cl:*default-pathname-defaults*
-                       (uiop:pathname-directory-pathname truename))
-                     (eof (cl:gensym))
-                     (names cl:nil))
-              (cl:loop
-                (cl:let ((form (cl:read s cl:nil eof)))
-                  (cl:when (cl:eq form eof)
-                    (cl:return (cl:nreverse names)))
-                  (cl:when (cl:and (cl:consp form)
-                                   (cl:symbolp (cl:car form)))
-                    (cl:cond
-                      ((cl:string-equal (cl:symbol-name (cl:car form)) "IN-PACKAGE")
-                       ;; Before the file is loaded, a package it defines is missing.
-                       (cl:let ((package (cl:ignore-errors
-                                          (cl:find-package (cl:second form)))))
-                         (cl:when package
-                           (cl:setf cl:*package* package))))
-                      ((cl:string-equal (cl:symbol-name (cl:car form)) "DEFSYSTEM")
-                       (cl:let ((raw-name (cl:cadr form)))
-                         (cl:push (cl:etypecase raw-name
-                                    (cl:string raw-name)
-                                    (cl:symbol (cl:string-downcase
-                                                (cl:symbol-name raw-name))))
-                                  names)))))))))))
-    (cl:error () cl:nil)))
-
-(cl:defun %system-to-tree (sys cl:&optional leading-nodes)
-  "Convert an ASDF system object into a TreeDir node, with LEADING-NODES
-before its components."
-  (cl:let* ((name (asdf:component-name sys))
-            (children (%children-to-tree-nodes sys)))
-    (mine/pane/tree:TreeDir name (cl:append leading-nodes children) coalton:True)))
-
-(cl:defun %children-to-tree-nodes (parent)
-  "Convert the children of an ASDF component into a list of TreeNodes."
-  (cl:let ((children (cl:handler-case
-                         (asdf:component-children parent)
-                       (cl:error () cl:nil))))
-    (cl:mapcar #'%component-to-tree-node children)))
-
-(cl:defun %component-to-tree-node (comp)
-  "Convert a single ASDF component into a TreeNode."
-  (cl:let ((name (asdf:component-name comp)))
-    (cl:typecase comp
-      ;; Module (has children) -> TreeDir
-      (asdf:module
-       (cl:let ((children (%children-to-tree-nodes comp)))
-         (mine/pane/tree:TreeDir name children coalton:True)))
-      ;; Source file -> TreeFile
-      (cl:t
-       (cl:let* ((pathname (asdf:component-pathname comp))
-                 (fpath (cl:if pathname
-                               (cl:namestring pathname)
-                               name))
-                 ;; Display name includes extension
-                 (display-name (cl:if pathname
-                                      (cl:file-namestring pathname)
-                                      name)))
-         (mine/pane/tree:TreeFile display-name fpath))))))
-
-;;; CL-side: parse .asd into SystemDef
-
-(cl:defun %parse-asd-file-impl (asd-path)
-  "Parse an .asd file and return a SystemDef, or NIL on error."
-  (cl:handler-case
-      (cl:let ((truepath (cl:truename (cl:pathname asd-path))))
-        (%call-with-project-systems
-         truepath
-         (cl:lambda (sys-names)
-           (cl:when sys-names
-             ;; Use the first (primary) system
-             (cl:let ((sys (asdf:registered-system (cl:first sys-names)))
-                      (asd-dir (cl:directory-namestring truepath)))
-               (cl:when sys
-                 (%system-to-sysdef sys asd-dir)))))))
-    (cl:error (c)
-      (cl:format cl:*error-output* "~&;; parse-asd-file error: ~A~%" c)
-      (cl:force-output cl:*error-output*)
-      cl:nil)))
-
-(cl:defun %system-to-sysdef (sys asd-dir)
-  "Convert an ASDF system object to a SystemDef.
-ASD-DIR is the directory containing the .asd file, used to relativize :pathname."
-  (cl:let* ((name (asdf:component-name sys))
-            (raw-deps (cl:handler-case (asdf:system-depends-on sys)
-                        (cl:error () cl:nil)))
-            (deps (cl:mapcar #'%normalize-dep raw-deps))
-            (comps (cl:mapcar #'%asdf-component-to-model
-                              (cl:handler-case (asdf:component-children sys)
-                                (cl:error () cl:nil))))
-            (desc (cl:or (cl:ignore-errors (asdf:system-description sys)) ""))
-            (pathname (cl:let ((p (cl:ignore-errors
-                                    (asdf:component-pathname sys))))
-                        (cl:if p
-                               (cl:enough-namestring p asd-dir)
-                               "src/"))))
-    (mine/project/asdf-model::SystemDef
-     name deps comps (cl:or desc "") pathname)))
-
-(cl:defun %normalize-dep (d)
-  "Normalize a dependency spec to a string."
-  (cl:etypecase d
-    (cl:string d)
-    (cl:symbol (cl:string-downcase (cl:symbol-name d)))
-    (cl:cons (cl:let ((inner (cl:second d)))
-               (cl:etypecase inner
-                 (cl:string inner)
-                 (cl:symbol (cl:string-downcase (cl:symbol-name inner))))))))
-
-(cl:defun %asdf-component-to-model (comp)
-  "Convert an ASDF component to a model:Component."
-  (cl:let* ((name (asdf:component-name comp))
-            (ct (cl:typecase comp
-                  (asdf:module 'mine/project/asdf-model::COMPONENTTYPE/CTMODULE)
-                  (cl:t
-                   (cl:let ((cls-name (cl:class-name (cl:class-of comp))))
-                     (cl:if (cl:search "CT-FILE" (cl:symbol-name cls-name)
-                                       :test #'cl:char-equal)
-                            'mine/project/asdf-model::COMPONENTTYPE/CTCTFILE
-                            'mine/project/asdf-model::COMPONENTTYPE/CTFILE)))))
-            (children (cl:if (cl:typep comp 'asdf:module)
-                             (cl:mapcar #'%asdf-component-to-model
-                                        (cl:handler-case
-                                            (asdf:component-children comp)
-                                          (cl:error () cl:nil)))
-                             cl:nil)))
-    (mine/project/asdf-model::Component name ct children)))
+      (%parse-project #'%project-system path))))

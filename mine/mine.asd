@@ -3,13 +3,12 @@
 ;;; Runtime server (no terminal dependency)
 (asdf:defsystem "mine/runtime"
   :description "Runtime server for the mine IDE."
-  :depends-on ("coalton" "coalton/xmath" "miser-socket" "miser-thread" "miser-gray")
+  :depends-on ("mine-worker" "coalton" "coalton/xmath" "miser-socket" "miser-thread" "miser-gray")
   :defsystem-depends-on ("coalton-asdf")
   :pathname "src/"
   :serial t
   :components
-  ((:file "runtime/asdf-setup")
-   (:file "package")
+  ((:file "package")
 
    ;; CL bindings shared by the server and editor
    (:module "bindings"

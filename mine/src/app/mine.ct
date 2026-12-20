@@ -3889,6 +3889,7 @@ Enter or Space inserts the matching Unicode character at the cursor."
               (cl:namestring
                (cl:make-pathname :name cl:nil :type cl:nil :defaults asd))))
           (%close-project-documents! st project-dir)
+          (lisp (-> Void) () (parser:close-project-reader) (cl:values))
           (cell:write! (.ms-project-system st) None)
           (cell:write! (.ms-project-asd-path st) None)
           (tree:tree-pane-clear-root! (.ms-tree st))
@@ -4298,9 +4299,11 @@ TreeFile other than an .asd file, which the tree lists before the sources."
       (cl:values))
     ;; Create application state
     (let st = (mine-state-new config))
-    (lisp (-> Void) (args term st)
+    (let roots = (.config-project-roots config))
+    (lisp (-> Void) (args term st roots)
       (%call-with-runtime-session
-       st (cl:lambda () (%run-tui-session args term st)))
+       st (cl:lambda ()
+            (parser:call-with-project-reader roots (cl:lambda () (%run-tui-session args term st)))))
       (cl:values)))
 
   (declare %run-tui-session ((List String) * term:Terminal * MineState -> Void))

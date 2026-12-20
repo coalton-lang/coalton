@@ -2,7 +2,7 @@
 
 (asdf:defsystem "mine-tests"
   :description "Tests for mine."
-  :depends-on ("mine")
+  :depends-on ("mine" "mine-worker/project-reader")
   :perform (asdf:test-op (o s)
                          (declare (ignore o s))
                          (uiop:symbol-call :mine-tests :run-mine-tests-in-subprocess))
