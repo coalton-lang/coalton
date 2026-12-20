@@ -324,8 +324,9 @@
   (selection-load-action-form action))
 
 (defun make-type-variable-reservation (metadata)
-  ;; The allocator covers generated code as well as typechecker structures.
-  ;; Check just this batch for IDs imported from another image.
+  ;; The allocator covers IDs created during this compilation, even those
+  ;; stored only in generated code. Scan this batch of typechecker metadata
+  ;; for higher IDs imported from another image.
   `(tc:ensure-next-variable-id-at-least
     ,(max (1- tc:*next-variable-id*) (tc:max-type-variable-id metadata))))
 

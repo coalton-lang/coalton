@@ -185,6 +185,16 @@ constructor defaults. It generates `make-default-environment` and
 `update-environment` alongside the structure; named, logged environment setters
 and their checks remain separate.
 
+Each compiled unit records an upper bound on its type variable IDs. At load
+time it reserves those IDs before replaying environment updates or
+registering an expression's instance selections. Overlap checks during
+replay can themselves allocate fresh variables.
+
+Recompile units that predate these reservations and rebuild any Miser tapes
+containing them. Even with a newer compiler, older updaters rescan the entire
+accumulated type environment after replay. This scan can miss an ID stored
+only in generated code, allowing the allocator to reuse it.
+
 ## Code generation phase
 
 Code generation is responsible for both optimization and code generation. The steps for optimization are contained in:
