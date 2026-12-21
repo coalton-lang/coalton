@@ -20,6 +20,16 @@
   (is (== (Some True) (queue:pop! copy)))
   (is (queue:empty? q)))
 
+(define-test queue-iterator-contents ()
+  (let q = (the (queue:Queue Integer) [1 2 3]))
+  (let items = (iter:into-iter q))
+  (is (== (Some 3) (iter:size-hint items)))
+  (is (== (Some 1) (iter:next! items)))
+  (is (== (Some 1) (queue:pop! q)))
+  (queue:push! 4 q)
+  (is (== (the (List Integer) [2 3]) (iter:collect! items)))
+  (is (== (the (List Integer) [2 3 4]) (iter:collect! (iter:into-iter q)))))
+
 (define-test queue-show ()
   (is (== "#<Queue []>"
           (show-as-string (the (queue:Queue Integer) (queue:new)))))
