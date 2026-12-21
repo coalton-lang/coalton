@@ -242,12 +242,11 @@
   (declare find ((:a -> Boolean) * List :a -> Optional :a))
   (define (find f xs)
     "Returns the first element in a list matching the predicate function F."
-    (fold (fn (a b)
-            (match a
-              ((Some _) a)
-              (_
-               (if (f b) (Some b) None))))
-          None xs))
+    (rec search ((rest xs))
+      (match rest
+        ((Nil) None)
+        ((Cons x more)
+         (if (f x) (Some x) (search more))))))
 
   (declare filter ((:a -> Boolean) * List :a -> List :a))
   (define (filter f xs)
@@ -338,8 +337,9 @@
   (inline)
   (declare append (List :a * List :a -> List :a))
   (define (append xs ys)
-    "Appends two lists together and returns a new list."
-    (%reverse! (append-rev ys (append-rev xs Nil))))
+    "Append `ys` to `xs`, copying the spine of `xs` and sharing `ys`."
+    (lisp (:clonable t :flushable t) (-> (List :a)) (xs ys)
+      (cl:append xs ys)))
 
   (specialize mconcat concat (List (List :a) -> List :a))
   (inline)
