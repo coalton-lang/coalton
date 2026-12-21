@@ -297,6 +297,19 @@ Share the untouched suffix and preserve the entire chain on a no-op."
            (_ (newtree)))))
       (True (newtree))))
 
+  (inline)
+  (declare replace-child (HmNode :k :v * UFix * HmNode :k :v * HmNode :k :v
+                           -> HmNode :k :v))
+  (define (replace-child tree index old new)
+    (when (unchanged? old new)
+      (return tree))
+    (match tree
+      ((Tree mask array n)
+       (match new
+         ((Chain (Nil) _) (tree-delete mask array n index))
+         (_ (tree-insert mask array n index new))))
+      (_ (unreachable))))
+
   (define (new-tree-1 depth entry)
     "Create a new tree with ENTRY as a sole branch.  The caller will add a
 new entry to the returned node."
@@ -327,6 +340,13 @@ a new entry."
   (define empty
     "An empty HashMap"
     (HashMap empty-node))
+
+  (inline)
+  (declare with-root (HashMap :k :v * HmNode :k :v -> HashMap :k :v))
+  (define (with-root hm node)
+    (match node
+      ((Chain (Nil) _) empty)
+      (_ (if (unchanged? (root hm) node) hm (HashMap node)))))
 
   ;; API
   (declare empty? (HashMap :k :v -> Boolean))
@@ -433,10 +453,9 @@ a new entry."
       ((Tree mask arr n)
        (let ind = (trie-index hb depth))
        (if (tree-has-entry? mask ind)
-           (let ((newelt (%insertion mode (1+ depth) hb
-                                     (arr:aref arr (index->pos mask ind))
-                                     key val)))
-             (tree-insert mask arr n ind newelt))
+           (let ((child (arr:aref arr (index->pos mask ind)))
+                 (updated (%insertion mode (1+ depth) hb child key val)))
+             (replace-child node ind child updated))
            (match mode
              ((ReplaceOp) node) ; noop
              (_ (let ((newelt (Leaf (HmEntry key val))))
@@ -457,16 +476,12 @@ a new entry."
        (cond ((== key (entry-key entry1)) (Leaf entry2))
              ((== key (entry-key entry2)) (Leaf entry1))
              (True node)))
-      ((Tree mask arr n)
+      ((Tree mask arr _)
        (let ind = (trie-index hb depth))
        (if (tree-has-entry? mask ind)
-           (let ((sub (arr:aref arr (index->pos mask ind))))
-             (match (%removal (+ depth 1) hb sub key)
-               ((Chain (Nil) _) (tree-delete mask arr n ind))
-               (newsub
-                (if (unchanged? sub newsub)
-                    node
-                    (tree-insert mask arr n ind newsub)))))
+           (let ((child (arr:aref arr (index->pos mask ind)))
+                 (updated (%removal (1+ depth) hb child key)))
+             (replace-child node ind child updated))
            node))))
 
   ;; API
@@ -482,7 +497,7 @@ contains an entry with KEY, the new hashmap replaces it for the new entry."
                         -> HashMap :k :v))
   (define (adjoin hm key val)
     "Add `key` with value `val` to `hm` only if `key` is not already present."
-    (HashMap (%insertion AdjoinOp 0 (hbits key) (root hm) key val)))
+    (with-root hm (%insertion AdjoinOp 0 (hbits key) (root hm) key val)))
 
   ;; API
   (declare replace (Hash :k => HashMap :k :v * :k * :v
@@ -491,7 +506,7 @@ contains an entry with KEY, the new hashmap replaces it for the new entry."
     "Returns a hashmap where the value associated with `key` is replaced
 with `val`.  If `hm` does not contain an entry with `key`, `hm` is
  returned as is."
-    (HashMap (%insertion ReplaceOp 0 (hbits key) (root hm) key val)))
+    (with-root hm (%insertion ReplaceOp 0 (hbits key) (root hm) key val)))
 
   ;; API
   (declare remove (Hash :k => HashMap :k :v * :k
@@ -501,12 +516,7 @@ with `val`.  If `hm` does not contain an entry with `key`, `hm` is
 removed.  If HM does not contain an entry with KEY, HM is returned as is."
     (if (empty? hm)
         hm
-        (match (%removal 0 (hbits key) (root hm) key)
-          ((Chain (Nil) _) empty)
-          (newroot
-           (if (unchanged? (root hm) newroot)
-               hm
-               (HashMap newroot))))))
+        (with-root hm (%removal 0 (hbits key) (root hm) key))))
 
   ;; API
   ;;  Generic updater
@@ -576,29 +586,21 @@ replaces it. Return the updated map and the auxiliary result as two values."
                              (values (%insertion InsertOp depth hb node key newval)
                                      aux)))))))
                 ((Tree mask arr n)
-                 (let ind = (trie-index hb (as UFix depth)))
-                 (if (tree-has-entry? mask ind)
-                     (progn
-                       (let (values rnode aux) =
-                         (walk (as UFix (1+ depth))
-                               (arr:aref arr (index->pos mask ind))))
-                       (match rnode
-                         ((Chain (Nil) _) ; branch is deleted
-                          (values (tree-delete mask arr n ind) aux))
-                         (_ ; branch is updated
-                          (values (tree-insert mask arr n ind rnode) aux))))
-                     (progn
-                       (let (values replacement aux) = (f None))
-                       (match replacement
-                         ((None) ; no-op
-                          (values node aux))
-                         ((Some newval) ; insert
-                          (values (tree-insert mask arr n ind
-                                               (Leaf (HmEntry key newval)))
-                                  aux)))))))))
-          )
+                 (let ind = (trie-index hb depth))
+                 (cond
+                   ((tree-has-entry? mask ind)
+                    (let child = (arr:aref arr (index->pos mask ind)))
+                    (let (values updated aux) = (walk (1+ depth) child))
+                    (values (replace-child node ind child updated) aux))
+                   (True
+                    (let (values replacement aux) = (f None))
+                    (match replacement
+                      ((None) (values node aux))
+                      ((Some newval)
+                       (values (tree-insert mask arr n ind (Leaf (HmEntry key newval)))
+                               aux))))))))))
       (let (values newnode aux) = (walk (the UFix 0) (root hm)))
-      (values (HashMap newnode) aux)))
+      (values (with-root hm newnode) aux)))
 
   (inline)
   (declare modify-get (Hash :k => HashMap :k :v * :k * (:v -> :v) -> (HashMap :k :v) * (Optional :v)))
