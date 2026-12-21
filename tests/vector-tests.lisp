@@ -74,6 +74,25 @@
   (is (== 1 (vector:length v)))
   (is (== 101 (vector:capacity v))))
 
+(define-test test-vector-extend-from-itself ()
+  (let v = (the (Vector Integer) [1 2 3]))
+  ;; Bound the source even if the iterator starts following its own output.
+  (vector:extend! v (iter:take! 9 (iter:into-iter v)))
+  (is (== [1 2 3 1 2 3] v))
+  (let items = (iter:into-iter v))
+  (vector:clear! v)
+  (is (== None (iter:next! items)))
+  (vector:push! 7 v)
+  (is (== None (iter:next! items))))
+
+(define-test test-vector-extend-small-batches ()
+  (let v = (vector:with-initial-element 32 0))
+  (vector:extend! v (iter:once 1))
+  (let capacity = (vector:capacity v))
+  (vector:extend! v (iter:once 2))
+  (is (== capacity (vector:capacity v)))
+  (is (== (Some 2) (vector:last v))))
+
 (define-test test-vector-eq-basic ()
   (is (== (vector:make 1 2 3) (vector:make 1 2 3)))
   (is (/= (vector:make 1 2 3) (vector:make 1 2 4)))
