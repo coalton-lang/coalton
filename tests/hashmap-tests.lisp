@@ -15,12 +15,19 @@
 
   (declare hashmap->list (hashmap:HashMap :k :v -> List (Tuple :k :v)))
   (define (hashmap->list m) (iter:collect! (iter:into-iter m)))
-  )
+
+  (declare hashmap-size-hints (hashmap:HashMap :k :v -> List (Optional UFix)))
+  (define (hashmap-size-hints m)
+    [(iter:size-hint (hashmap:keys m))
+     (iter:size-hint (hashmap:values-iter m))
+     (iter:size-hint (hashmap:entries m))
+     (iter:size-hint (iter:into-iter m))]))
 
 (define-test hashmap-basic-test ()
   (let a = (the (hashmap:HashMap String Integer) hashmap:empty))
   (is (hashmap:empty? a))
   (is (== (hashmap:count a) 0))
+  (is (== (list:repeat 4 (Some 0)) (hashmap-size-hints a)))
 
   (let a = (hashmap:insert a "alpha" 1))
   (is (not (hashmap:empty? a)))
@@ -68,6 +75,7 @@
   (is (== (Some 4) (hashmap:lookup a "delta")))
 
   (let z = (the (List (Tuple String Integer)) (hashmap->list a)))
+  (is (== (list:repeat 4 (Some (list:length z))) (hashmap-size-hints a)))
   (is (== (ufix->integer (list:length z))
           (hashmap:count a)))
   (is (iter:every! (fn ((Tuple k v))
