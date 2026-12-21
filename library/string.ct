@@ -209,9 +209,7 @@ does not have that suffix."
     (define mempty ""))
 
   (define-instance (iter:IntoIterator String Char)
-    (define (iter:into-iter str)
-      (map (fn (idx) (ref-unchecked str idx))
-           (iter:up-to (length str)))))
+    (define iter:into-iter chars))
 
   (define-instance (iter:FromIterator String Char)
     (define (iter:collect! iter)

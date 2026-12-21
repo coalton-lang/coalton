@@ -643,9 +643,8 @@ new value, if the key was found."
        (Tree mask newarr n))))
 
   ;; Iterator
-  (declare make-generator (HashMap :k :v * (:k * :v -> :a)
-                                   -> (Void -> Optional :a)))
-  (define (make-generator hm f)
+  (declare make-iterator (HashMap :k :v * (:k * :v -> :a) -> iter:Iterator :a))
+  (define (make-iterator hm f)
     (let current = (cell:new (root hm)))
     (let current-ind = (cell:new (the UFix 0)))
     (let path = (cell:new (the (List (Tuple UFix (HmNode :k :v))) Nil)))
@@ -679,7 +678,7 @@ new value, if the key was found."
                    (cell:push! path (Tuple (1+ i) (cell:read current)))
                    (cell:write! current (arr:aref array i))
                    (%loop))))))))
-    gen)
+    (iter:with-size gen (node-count (root hm))))
 
   (declare collect! ((Hash :k) => (iter:Iterator (Tuple :k :v) -> HashMap :k :v)))
   (define (collect! iter)
@@ -688,29 +687,29 @@ new value, if the key was found."
                 empty iter))
 
   ;; API
-  (declare keys (Hash :k => HashMap :k :v -> (iter:Iterator :k)))
+  (declare keys (HashMap :k :v -> iter:Iterator :k))
   (define (keys hm)
     "Returns an iterator over all the keys in a hashmap hm."
-    (iter:new (make-generator hm ƒk_.k)))
+    (make-iterator hm ƒk_.k))
 
   ;; API
-  (declare values-iter (Hash :k => HashMap :k :v -> (iter:Iterator :v)))
+  (declare values-iter (HashMap :k :v -> iter:Iterator :v))
   (define (values-iter hm)
     "Returns an iterator over all the values in a hashmap hm."
-    (iter:new (make-generator hm ƒ_v.v)))
+    (make-iterator hm ƒ_v.v))
 
   ;; API
-  (declare entries (Hash :k => HashMap :k :v -> (iter:Iterator (Tuple :k :v))))
+  (declare entries (HashMap :k :v -> iter:Iterator (Tuple :k :v)))
   (define (entries hm)
     "Returns an iterator over all entries in hashmap hm."
-    (iter:new (make-generator hm Tuple)))
+    (make-iterator hm Tuple))
+
 ;;
 ;; Instances
 ;;
 
   (define-instance (iter:IntoIterator (HashMap :k :v) (Tuple :k :v))
-    (define (iter:into-iter hm)
-      (iter:new (make-generator hm Tuple))))
+    (define iter:into-iter entries))
 
   (define-instance ((Eq :k) (Eq :v) (Hash :k) => Eq (HashMap :k :v))
     (define (== a b)
@@ -813,7 +812,7 @@ but not in both."
   (define-instance (Hash :k => Monoid (HashMap :k :v))
     (define mempty Empty))
 
-  (define-instance ((Hash :k) (show:Show :k) (show:Show :v) => show:Show (HashMap :k :v))
+  (define-instance ((show:Show :k) (show:Show :v) => show:Show (HashMap :k :v))
     (define (show:show-to f hm)
       (let hm-entries = (entries hm))
       (f "#<HashMap [")

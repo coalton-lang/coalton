@@ -342,7 +342,7 @@ interleaving. (interleave empty ITER) is equivalent to (id ITER)."
 
      (match (Tuple (size-hint left) (size-hint right))
        ((Tuple (Some x) (Some y))
-        (Some (max x y)))
+        (Some (min x y)))
        (_ None))))
 
   (declare zip! (Iterator :left * Iterator :right -> Iterator (Tuple :left :right)))

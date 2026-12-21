@@ -15,6 +15,7 @@
 (define-test iter-string-chars ()
   (let ((iter (iter:into-iter "abcdef")))
     (progn
+      (is (== (Some 6) (iter:size-hint iter)))
       (is (== (Some #\a)
               (iter:next! iter)))
       (is (== (Some #\b)
@@ -50,6 +51,14 @@
           (iter:collect! (iter:take! 10
                                      (iter:filter! even?
                                                    (iter:count-forever)))))))
+
+(define-test iter-zip-size-hint ()
+  (let pairs = (iter:zip! (iter:once "one") (iter:repeat-for 2 10000)))
+  (is (== (Some 1) (iter:size-hint pairs)))
+  (let v = (the (Vector (Tuple String Integer)) (iter:collect! pairs)))
+  (is (== 1 (vector:length v)))
+  (is (< (vector:capacity v) 100))
+  (is (== (Some 0) (iter:size-hint (iter:zip-with! + (iter:once 1) iter:empty)))))
 
 (define-test iter-take-size-hint ()
   ;; A sized iterator is capped by COUNT, so COLLECT! / EXTEND! can
