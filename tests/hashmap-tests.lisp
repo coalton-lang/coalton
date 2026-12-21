@@ -91,6 +91,15 @@
   (define-instance (Hash CollidingKey)
     (define (hash _) mempty)))
 
+(define-test hashmap-hash-ignores-entry-order ()
+  (let a = (the (hashmap:HashMap Integer Integer) [1 => 10 2 => 20]))
+  (let b = (the (hashmap:HashMap Integer Integer) [2 => 20 1 => 10]))
+  (is (== a b))
+  (is (== (hash a) (hash b)))
+  (let table = (hashtable:new))
+  (hashtable:set! table a 42)
+  (is (== (Some 42) (hashtable:get table b))))
+
 (define-test hashmap-colliding-keys ()
   (let a = (CollidingKey 1))
   (let b = (CollidingKey 2))
@@ -98,6 +107,9 @@
   (let missing = (CollidingKey 4))
   (let m = (the (hashmap:HashMap CollidingKey Integer)
                 [a => 10 b => 20 c => 30]))
+  (let reversed = (the (hashmap:HashMap CollidingKey Integer)
+                       [c => 30 b => 20 a => 10]))
+  (is (== (hash m) (hash reversed)))
   (is (== m (hashmap:adjoin m a 99)))
   (is (== m (hashmap:replace m missing 99)))
   (is (== m (hashmap:remove m missing)))
@@ -437,8 +449,6 @@
                             (Tuple 2 "Er")
                             (Tuple 3 "San")
                             (Tuple 4 "Si")))))
-
-  (is (== (hash a) (hash a)))
 
   (is (== (map string:reverse a)
           (list->hashmap
