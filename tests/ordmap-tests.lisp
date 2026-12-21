@@ -144,6 +144,18 @@
     (is (== v True)))
   )
 
+(define-test ordmap-count-across-edits ()
+  (let original = (the (ordmap:OrdMap Integer Integer)
+                       [2 => 20 1 => 10 3 => 30 1 => 40]))
+  (let added = (ordmap:insert original 4 40))
+  (let changed = (ordmap:replace added 2 22))
+  (let (values deleted _) = (ordmap:update changed 1 (fn (v) (values None v))))
+  (is (== 3 (ordmap:count original)))
+  (is (== 4 (ordmap:count changed)))
+  (is (== 3 (ordmap:count (map 1+ deleted))))
+  (is (== (Some 3) (iter:size-hint (ordmap:keys deleted))))
+  (is (== 2 (ordmap:count (ordmap:remove deleted 3)))))
+
 (define-test ordmap-neighbors-test ()
   ;; min/max key
   (let ((src (list->ordmap [#[1 "One"]
