@@ -25,6 +25,8 @@
    #:node-mutated-variables
    #:node-free-p
    #:node-abstraction-bound-variables
+   #:small-inlineable-body-p
+   #:inline-cell-writer-p
    #:non-capturing-higher-order-rator-p
    #:local-functions-escape-in-node-p
    #:non-escaping-bind-function-p
@@ -402,6 +404,80 @@ its initializer is constant."
    (loop :for param :in (node-abstraction-keyword-params node)
          :append (list (keyword-param-var param)
                        (keyword-param-supplied-p-var param)))))
+
+(defun small-inlineable-body-p (expr budget &key allow-calls)
+  "Bound duplication by counting both AST nodes and embedded Lisp conses.
+Reject nested functions and, by default, all Coalton calls."
+  (declare (type node expr)
+           (type unsigned-byte budget)
+           (type boolean allow-calls)
+           (values boolean &optional))
+  (labels ((spend ()
+             (when (zerop budget) (return-from small-inlineable-body-p nil))
+             (decf budget))
+           (count-form (form)
+             (when (consp form)
+               (spend)
+               (count-form (car form))
+               (count-form (cdr form)))))
+    (traverse
+     expr
+     (list (action (:before node n)
+             (spend)
+             (typecase n
+               (node-abstraction (return-from small-inlineable-body-p nil))
+               ((or node-application node-direct-application)
+                (unless (and allow-calls (null (getf (node-properties n) ':inline-default))
+                             (not (keyword-invocation-p n)))
+                  (return-from small-inlineable-body-p nil)))
+               (node-lisp
+                (unless (getf (node-lisp-options n) ':clonable)
+                  (return-from small-inlineable-body-p nil))
+                (count-form (node-lisp-form n))))
+             (values))))
+    t))
+
+(defun writes-captured-variable-p (fn)
+  (declare (type node-abstraction fn)
+           (values boolean &optional))
+  (traverse-with-binding-list
+   fn
+   (list (action (:before node-setq assignment bound)
+           (unless (member (node-setq-name assignment) bound :test #'eq)
+             (return-from writes-captured-variable-p t))
+           (values))))
+  nil)
+
+(defconstant +cell-writer-inline-budget+ 64
+  "Allow several primitive updates, including their inlined arithmetic.")
+
+(defun inline-cell-writer-p (name fn scope)
+  "Can a non-escaping local function update a scalar-replaced cell inline?"
+  (declare (type parser:identifier name)
+           (type node-abstraction fn)
+           (type node scope)
+           (values boolean &optional))
+  (unless (and (small-inlineable-body-p (node-abstraction-subexpr fn) +cell-writer-inline-budget+)
+               (writes-captured-variable-p fn))
+    (return-from inline-cell-writer-p nil))
+  ;; SBCL only honors INLINE/NOTINLINE on local functions at the binding.
+  ;; Require direct calls throughout, with no call-site opt-outs.
+  (traverse
+   scope
+   (list (action (:before node-local-variable ref)
+           (when (eq name (node-variable-value ref))
+             (return-from inline-cell-writer-p nil))
+           (values))
+         (action (:before node-direct-application call)
+           (when (and (eq name (node-direct-application-rator call))
+                      (getf (node-properties call) ':noinline))
+             (return-from inline-cell-writer-p nil))
+           (values))
+         (action (:before node-locally n)
+           (when (member name (node-locally-noinline-functions n) :test #'eq)
+             (return-from inline-cell-writer-p nil))
+           (values))))
+  t)
 
 (defun non-capturing-higher-order-rator-p (name)
   "Return true when NAME is a primitive higher-order operator that calls its

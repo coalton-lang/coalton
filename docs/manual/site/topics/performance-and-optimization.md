@@ -184,7 +184,9 @@ When a local function ([`fn`](/manual/operators/fn/)) is bound in [`let`](/manua
     (cell:read acc)))
 ```
 
-Because `step!` is only called directly and never returned or stored, `step!` is declared `dynamic-extent` and `acc` is unboxed into a typed `U64` lexical variable, so the entire function runs without heap allocation. Local functions passed as the callback to `cell:update!` or `cell:update-swap!`, or called only by other non-escaping local functions, also receive `dynamic-extent`.
+Because `step!` is only called directly and never returned or stored, Coalton declares it `dynamic-extent`. Local functions passed as the callback to `cell:update!` or `cell:update-swap!`, or called only by other non-escaping local functions, also receive `dynamic-extent`.
+
+`dynamic-extent` lets the Lisp compiler stack-allocate the closure, but it does not prevent boxing the values the closure updates. In release mode, Coalton also asks the Lisp compiler to inline small, directly called helpers that write to unboxed `Cell`s and make no further Coalton calls. Here, inlining `step!` lets SBCL keep the `U64` accumulator unboxed across both calls. Marking a call [`noinline`](/manual/operators/noinline/) suppresses this hint for that local function.
 
 ### `match` scrutinees and [`rec`](/manual/operators/rec/) loops
 

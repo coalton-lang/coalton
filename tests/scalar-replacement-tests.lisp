@@ -425,6 +425,31 @@
               (is (= 50015000 c))
               (is (= 0 (- after before))))))))))
 
+(deftest scalar-replacement-local-cell-helper-inlining ()
+  ;; Shorthand LET emits FLET rather than LABELS. A single NOINLINE call
+  ;; must veto an INLINE declaration on the shared binding.
+  (dolist (noinline-p '(nil t))
+    (with-codegen-test-environment
+      (codegen-test-compile
+       (format nil
+               "(declare moments (F64 * F64 -> F64 * F64))
+                (define (moments x y)
+                  (let sum = (coalton/cell:new 0.0d0))
+                  (let squares = (coalton/cell:new 0.0d0))
+                  (let add! = (fn (n)
+                                (coalton/cell:write! sum (+ (coalton/cell:read sum) n))
+                                (coalton/cell:write! squares (+ (coalton/cell:read squares) (* n n)))))
+                  (add! x)
+                  ~A
+                  (values (coalton/cell:read sum) (coalton/cell:read squares)))"
+               (if noinline-p "(noinline (add! y))" "(add! y)")))
+      (is (equal '(7.0d0 25.0d0)
+                 (multiple-value-list (codegen-test-eval "(moments 3.0d0 4.0d0)"))))
+      (is (eq (and (coalton-impl/settings:coalton-release-p) (not noinline-p))
+              (codegen-test-tree-contains-p
+               (codegen-test-generated-lisp "MOMENTS")
+               (lambda (sub) (and (consp sub) (eq 'cl:inline (first sub))))))))))
+
 (deftest scalar-replacement-preserves-inlined-cell-writes ()
   (with-codegen-test-environment
     (codegen-test-compile

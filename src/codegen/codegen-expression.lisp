@@ -12,6 +12,7 @@
    #:application-invokes-result-p)
   (:import-from
    #:coalton-impl/codegen/transformations
+   #:inline-cell-writer-p
    #:non-escaping-bind-function-p
    #:non-escaping-let-function-names)
   (:local-nicknames
@@ -46,6 +47,18 @@
   (declare (type symbol name)
            (values list &optional))
   `#',name)
+
+(defun non-escaping-function-declarations (name fn scope)
+  (declare (type symbol name)
+           (type node-abstraction fn)
+           (type node scope)
+           (values list &optional))
+  ;; DYNAMIC-EXTENT covers the closure, not the scalars it writes. Inlining
+  ;; lets the host keep those values unboxed across successive calls.
+  `((dynamic-extent ,(local-function-value-form name))
+    ,@(when (and (settings:coalton-release-p)
+                 (inline-cell-writer-p name fn scope))
+        `((inline ,name)))))
 
 (defun codegen-lisp-var-binding (var)
   (declare (type cons var)
@@ -773,8 +786,9 @@ return (VALUES COMPRESSED-REPR T)."
         ((node-abstraction-p bound-expr)
          (let ((function-body
                  (codegen-expression (node-abstraction-subexpr bound-expr) env))
-               (dynamic-extent-p
-                 (non-escaping-bind-function-p expr))
+               (decls
+                 (when (non-escaping-bind-function-p expr)
+                   (non-escaping-function-declarations name bound-expr body)))
                (body
                  (let ((*local-function-value-names*
                          (cons name *local-function-value-names*)))
@@ -786,8 +800,7 @@ return (VALUES COMPRESSED-REPR T)."
                        bound-expr
                        function-body
                        env)))
-              ,@(when dynamic-extent-p
-                  `((declare (dynamic-extent ,(local-function-value-form name)))))
+              ,@(when decls `((declare ,@decls)))
               ,body)))
         (t
          `(let ((,name ,(codegen-expression bound-expr env)))
@@ -847,19 +860,20 @@ return (VALUES COMPRESSED-REPR T)."
 
 (defun codegen-recursive-bindings (bindings sccs env inner-thunk
                                     &optional binding-decl-table function-values-p
-                                              non-escaping-function-names)
+                                              function-decls)
   "Emit recursive binding code for BINDINGS around INNER-THUNK.
 
 This is shared by `let` and the one-time initializer phase of `for` so both
 forms follow the same binding semantics. FUNCTION-VALUES-P gives function
-bindings assignable storage for loop steps, including recursive closures."
+bindings assignable storage for loop steps, including recursive closures.
+FUNCTION-DECLS maps local function names to declaration specifiers for LABELS."
   (declare (type binding-list bindings)
            (type list sccs)
            (type tc:environment env)
            (type function inner-thunk)
            (type (or null hash-table) binding-decl-table)
            (type boolean function-values-p)
-           (type list non-escaping-function-names))
+           (type list function-decls))
 
   (when (null sccs)
     (return-from codegen-recursive-bindings (funcall inner-thunk)))
@@ -875,11 +889,8 @@ bindings assignable storage for loop steps, including recursive closures."
       ;; Function binding group
       ((every #'node-abstraction-p (mapcar #'cdr scc-bindings))
        (let* ((binding-names (mapcar #'car scc-bindings))
-              (dynamic-extent-names
-                (unless function-values-p
-                  (remove-if-not (lambda (name)
-                                   (member name non-escaping-function-names :test #'eq))
-                                 binding-names)))
+              (decls (loop :for name :in binding-names
+                           :append (cdr (assoc name function-decls :test #'eq))))
               (body
                 (let ((*local-function-value-names*
                         (if function-values-p
@@ -893,7 +904,7 @@ bindings assignable storage for loop steps, including recursive closures."
                            inner-thunk
                            binding-decl-table
                            function-values-p
-                           non-escaping-function-names)))
+                           function-decls)))
                     (if function-values-p
                         `(let ,binding-names
                            (setf ,@(loop :for (name . node) :in scc-bindings
@@ -911,10 +922,7 @@ bindings assignable storage for loop steps, including recursive closures."
                                                       (node-abstraction-subexpr node)
                                                       env)
                                                      env)))
-                           ,@(when dynamic-extent-names
-                               `((declare (dynamic-extent
-                                           ,@(mapcar #'local-function-value-form
-                                                     dynamic-extent-names)))))
+                           ,@(when decls `((declare ,@decls)))
                            ,inner))))))
          body))
 
@@ -931,7 +939,7 @@ bindings assignable storage for loop steps, including recursive closures."
                    scc-bindings))
        (let* ((inner (codegen-recursive-bindings bindings (cdr sccs) env inner-thunk
                                                  binding-decl-table function-values-p
-                                                 non-escaping-function-names))
+                                                 function-decls))
               (assignments (loop :for (name . initform) :in scc-bindings
                                  :for ctor-info := (find-constructor initform env)
                                  :appending (loop :for arg :in (node-rands initform)
@@ -970,7 +978,7 @@ bindings assignable storage for loop steps, including recursive closures."
                   `((declare ,@decls))))
             ,(codegen-recursive-bindings bindings (cdr sccs) env inner-thunk
                                          binding-decl-table function-values-p
-                                         non-escaping-function-names))))
+                                         function-decls))))
 
       (t (error "Invalid scc binding group. This should have been detected during typechecking.")))))
 
@@ -986,7 +994,9 @@ bindings assignable storage for loop steps, including recursive closures."
      (codegen-expression (node-let-subexpr node) env))
    nil
    nil
-   (non-escaping-let-function-names node)))
+   (loop :for name :in (non-escaping-let-function-names node)
+         :for fn := (cdr (assoc name (node-let-bindings node) :test #'eq))
+         :collect (cons name (non-escaping-function-declarations name fn node)))))
 
 
 (defun function-declarations (node env)
