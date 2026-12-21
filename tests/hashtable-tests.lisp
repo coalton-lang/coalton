@@ -87,3 +87,28 @@
   (let shown = (show-as-string ht))
   (is (or (== shown "#<HashTable [\"alpha\" => 1 \"beta\" => 2]>")
           (== shown "#<HashTable [\"beta\" => 2 \"alpha\" => 1]>"))))
+
+(cl:in-package #:coalton-tests)
+
+(deftest hashtable-reuse-deleted-slots ()
+  ;; Start every probe at the last slot so it wraps around the table.
+  (let ((table (coalton/hashtable-shim:make-custom-hash-table 17 (constantly 16) #'eql)))
+    (coalton/hashtable-shim:custom-hash-table-set table 1 10)
+    (coalton/hashtable-shim:custom-hash-table-set table 2 20)
+    (dotimes (i 1000)
+      (coalton/hashtable-shim:custom-hash-table-remove table 1)
+      (coalton/hashtable-shim:custom-hash-table-set table 2 i)
+      (coalton/hashtable-shim:custom-hash-table-set table 1 10))
+    (is (= 2 (coalton/hashtable-shim:custom-hash-table-count table)))
+    (is (= 999 (coalton/hashtable-shim:custom-hash-table-get table 2)))
+    #-sbcl
+    (is (= 17 (coalton/hashtable-shim/hash-table::hash-table-capacity table)))))
+
+#-sbcl
+(deftest portable-hashtable-compacts-tombstones ()
+  (let ((table (coalton/hashtable-shim:make-custom-hash-table 17 #'identity #'eql)))
+    (dotimes (i 1000)
+      (coalton/hashtable-shim:custom-hash-table-set table i i)
+      (coalton/hashtable-shim:custom-hash-table-remove table i))
+    (is (zerop (coalton/hashtable-shim:custom-hash-table-count table)))
+    (is (= 17 (coalton/hashtable-shim/hash-table::hash-table-capacity table)))))
