@@ -148,6 +148,20 @@
   (is (== 127 (hashmap:count removed)))
   (is (== 127 (hashmap:count (map 1+ removed)))))
 
+(define-test hashmap-share-unchanged-paths ()
+  (let k = (CollidingKey 1))
+  (let missing = (CollidingKey 4))
+  (let m = (the (hashmap:HashMap CollidingKey Integer)
+                [k => 1 (CollidingKey 2) => 2 (CollidingKey 3) => 3]))
+  (let kept = (hashmap:adjoin m k 99))
+  (let missed = (hashmap:replace m missing 99))
+  (let (values unchanged previous) =
+    (hashmap:update m missing (fn (v) (values v v))))
+  (is (== None previous))
+  (is (lisp (-> Boolean) (m kept) (cl:eq m kept)))
+  (is (lisp (-> Boolean) (m missed) (cl:eq m missed)))
+  (is (lisp (-> Boolean) (m unchanged) (cl:eq m unchanged))))
+
 (define-test hashmap-update-test ()
   ;; Update protocol
   ;;  In the following tests, the insertion of keys are chosen so that
