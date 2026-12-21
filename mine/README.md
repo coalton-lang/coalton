@@ -61,10 +61,6 @@ Quit `mine` with **F1:mine > Quit** menu or press **Ctrl+q**.
 
 Everything is clickable with your mouse, or accessible with keyboard shortcuts.
 
-In the editor, hold Shift with the arrow keys to select by character or screen row. Use Ctrl+Shift+Left/Right to select by word and Shift+Home/End to select to the start or end of the line. An arrow without Shift clears a Shift selection. Ctrl+Space toggles selection without holding Shift.
-
-Backspace or Delete removes selected text. Typing a character or pasting replaces the selection in one undo step. In terminals that support bracketed paste, `mine` inserts pasted text literally. In the REPL, pasted newlines stay in the input until you press Enter.
-
 ## Workflows
 
 > [!TIP]
