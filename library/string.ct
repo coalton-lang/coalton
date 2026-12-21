@@ -104,13 +104,14 @@ does not have that suffix."
 
   (declare strip-suffix (String * String -> (Optional String)))
   (define (strip-suffix suffix str)
-    "Returns a string without a give suffix, or `None` if the string
-does not have that suffix."
+    "Return `str` without `suffix`, or `None` if it does not end in `suffix`."
     (let suffix-len = (length suffix))
     (let str-len = (length str))
-    (let substr = (substring str (- str-len suffix-len) str-len))
-    (if (== substr suffix)
-        (Some (substring str 0 (- str-len suffix-len)))
+    (when (> suffix-len str-len)
+      (return None))
+    (let start = (- str-len suffix-len))
+    (if (== (substring str start str-len) suffix)
+        (Some (substring str 0 start))
         None))
 
   (declare parse-int (String -> (Optional Integer)))

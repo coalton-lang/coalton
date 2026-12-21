@@ -40,7 +40,9 @@
   (is (== (string:strip-suffix "ish" "suffixish")
           (Some "suffix")))
   (is (== (string:strip-suffix "ish" "suffix")
-          None)))
+          None))
+  (is (== None (string:strip-suffix "long" "x")))
+  (is (== (Some "") (string:strip-suffix "" ""))))
 
 (define-test string-parse-int ()
   (is (== (string:parse-int "5")
