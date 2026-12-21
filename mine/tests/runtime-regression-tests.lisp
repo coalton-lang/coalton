@@ -1223,7 +1223,8 @@
         (mine/bindings/process:process-kill process)
         (miser-sys:process-wait process)
         (miser-sys:process-close process))))
-  ;; Also verify the startup pipe read itself enforces the timeout on a silent child.
+  ;; A silent child exits normally if the port read waits for EOF. A timeout
+  ;; must instead terminate the child while it still holds the pipe open.
   (let ((manager (lifecycle::make-%runtime-manager :mode lifecycle:Release))
         (process nil))
     (unwind-protect
@@ -1237,18 +1238,12 @@
                          "-e" "(sleep 30)")
                    :input nil :output ':stream :error ':stream :wait nil :search t)))
           (lambda ()
-            (let ((mine/protocol/lifecycle::*runtime-start-timeout-seconds* 0.25)
-                  (*error-output* (make-string-output-stream))
-                  (start (get-internal-real-time)))
+            (let ((lifecycle::*runtime-start-timeout-seconds* 0.25)
+                  (*error-output* (make-string-output-stream)))
               (%runtime-check (not (mine/protocol/lifecycle::%runtime-do-start manager))
-                              "Silent child startup should time out and report failure")
-              (let ((elapsed (/ (- (get-internal-real-time) start)
-                                (float internal-time-units-per-second))))
-                (%runtime-check (< elapsed 3.0)
-                                "Silent child startup read did not honor timeout (elapsed ~,2Fs)"
-                                elapsed)))
-            (%runtime-check (and process (not (miser-sys:process-alive-p process)))
-                            "Silent child remained alive after handshake timeout")
+                              "Silent child startup should time out and report failure"))
+            (%runtime-check (and process (eq ':signaled (miser-sys:process-status process)))
+                            "Startup did not terminate the silent child before EOF")
             (%runtime-check (null (mine/protocol/lifecycle::%runtime-manager-process manager))
                             "Timed-out startup retained its process handle")))
       (mine/protocol/lifecycle::%runtime-do-stop manager)
