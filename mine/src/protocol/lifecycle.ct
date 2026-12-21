@@ -40,11 +40,10 @@
 
 (cl:defstruct %runtime-manager
   (mode Development)
-  (connection (cl:the cl:t (cl:or)) :type cl:t)
-  (background-connection (cl:the cl:t (cl:or)) :type cl:t)
-  (process    (cl:the cl:t (cl:or)) :type cl:t)
-  (port       0      :type cl:fixnum)
-  (running    (cl:the cl:t (cl:or))  :type cl:t))
+  connection
+  background-connection
+  process
+  (port 0 :type cl:fixnum))
 
 ;;; CL-side functions for subprocess management.
 ;;; These need cl:nil which the Coalton reader rejects inside coalton-toplevel.
@@ -69,8 +68,7 @@
   (cl:handler-case
       (cl:let ((proc (proc:spawn-worker (cl:eq (%runtime-manager-mode mgr) Development)
                                         (cl:list "--runtime-server"))))
-        (cl:setf (%runtime-manager-process mgr) proc
-                 (%runtime-manager-running mgr) cl:t)
+        (cl:setf (%runtime-manager-process mgr) proc)
         ;; Read port with timeout
         (cl:let* ((stdout (miser-sys:process-output proc))
                   (port-line (miser-thread:with-timeout *runtime-start-timeout-seconds*
@@ -120,8 +118,7 @@
     (cl:setf (%runtime-manager-connection mgr) cl:nil
              (%runtime-manager-background-connection mgr) cl:nil
              (%runtime-manager-process mgr) cl:nil
-             (%runtime-manager-port mgr) 0
-             (%runtime-manager-running mgr) cl:nil)
+             (%runtime-manager-port mgr) 0)
     (cl:when proc
       (cl:unwind-protect (proc:reap-worker proc)
         (miser-sys:process-close proc))))

@@ -12,7 +12,6 @@
    #:reap-worker
    #:process-alive-p
    #:process-kill
-   #:process-wait
    #:process-exit-code))
 
 (in-package #:mine/bindings/process)
@@ -90,20 +89,18 @@ On Unix, sends SIGTERM first and escalates to SIGKILL after 1 second.
 On Windows, terminates immediately."
   (when (miser-sys:process-kill process 15)
     #-win32
-    (progn
-      (loop :repeat 10
-            :while (miser-sys:process-alive-p process)
-            :do (sleep 0.1))
-      (when (miser-sys:process-kill process 9)
-        (miser-sys:process-wait process)))
+    (loop :with deadline = (+ (get-internal-real-time) internal-time-units-per-second)
+          :for delay = 0.001 :then (min 0.1 (* 2 delay))
+          :for remaining = (- deadline (get-internal-real-time))
+          :while (miser-sys:process-alive-p process)
+          :do (unless (plusp remaining)
+                (when (miser-sys:process-kill process 9)
+                  (miser-sys:process-wait process))
+                (return))
+              (sleep (min delay (/ remaining internal-time-units-per-second))))
     #+win32
     (miser-sys:process-wait process))
   (values))
-
-(defun process-wait (process)
-  "Non-blocking wait: check whether PROCESS has exited.
-Returns T if the process has exited, NIL if still running."
-  (not (miser-sys:process-alive-p process)))
 
 (defun reap-worker (process)
   "Stop PROCESS and wait for it to exit before closing its pipes."
