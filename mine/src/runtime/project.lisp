@@ -88,14 +88,8 @@ the same name. Retain dependencies loaded along the way for the next parse."
          (list (if (typep component 'asdf::ct-file) ':ct-file ':file)
                name (if path (namestring path) name)))))))
 
-(defun %dependency-name (dependency)
-  (etypecase dependency
-    (string dependency)
-    (symbol (string-downcase (symbol-name dependency)))
-    (cons (%dependency-name (second dependency)))))
-
 (defun inspect-project (view asd-path)
-  (check-type view (member :tree :system))
+  (check-type view (member :tree :source-directory))
   (check-type asd-path string)
   (let ((path (setup:project-asd-pathname asd-path)))
     (%call-with-project-systems
@@ -104,14 +98,8 @@ the same name. Retain dependencies loaded along the way for the next parse."
        (ecase view
          (:tree
           (list (namestring path) (mapcar #'%component-data systems)))
-         (:system
-          (let ((system (first systems)))
-            (list (asdf:component-name system)
-                  (mapcar #'%dependency-name (asdf:system-depends-on system))
-                  (mapcar #'%component-data (asdf:component-children system))
-                  (or (asdf:system-description system) "")
-                  (enough-namestring (asdf:component-pathname system)
-                                     (uiop:pathname-directory-pathname path))))))))))
+         (:source-directory
+          (namestring (asdf:component-pathname (first systems)))))))))
 
 (defun serve-projects (roots)
   "Read project requests until the editor closes its pipe. Keep ASDF and

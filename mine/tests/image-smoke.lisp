@@ -80,17 +80,24 @@
       (assert (not (member :coalton-release *features*)))
       (asdf:defsystem \"mine-reader-native\"
         :defsystem-depends-on (\"coalton-asdf\")
+        :pathname \"native sources/\"
         :components ((:coalton-file \"native\")))" native)
     (parser:call-with-project-reader
      roots
      (lambda ()
+       (assert (equal "" (mine/app/build:guess-entry-point "" "")))
+       (assert (null parser::*project-worker*))
        (flet ((first-source (file)
                 (let ((tree (coalton/optional:from-some-or
                              nil (parser:parse-asd-to-tree (namestring file)))))
                   (assert tree)
                   (coalton/optional:from-some-or nil (mine/app/mine::%first-file-path tree)))))
          ;; No native source file exists: inspection only needs its pathname.
-         (assert (string= "native.coal" (file-namestring (first-source native))))
+         (let ((source (first-source native)))
+           (assert (string= "native.coal" (file-namestring source)))
+           (assert (equal (namestring (uiop:pathname-directory-pathname source))
+                          (coalton/optional:from-some-or
+                           nil (parser:project-source-directory (namestring native))))))
          (setf worker parser::*project-worker*)
          (assert (equal (truename (first-source asd)) (truename (merge-pathnames "main.ct" asd)))))
        (assert (string= "mine-mode-smoke::main"

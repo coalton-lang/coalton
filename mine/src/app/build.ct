@@ -11,8 +11,7 @@
    (#:render #:mine/widget/render)
    (#:dialogs #:mine/app/dialogs)
    (#:lifecycle #:mine/protocol/lifecycle)
-   (#:parser #:mine/project/asdf-parser)
-   (#:model #:mine/project/asdf-model))
+   (#:parser #:mine/project/asdf-parser))
   (:export
    #:guess-entry-point
    #:prompt
@@ -27,14 +26,13 @@
   (declare guess-entry-point (String * String -> String))
   (define (guess-entry-point asd-path system-name)
     "If the project defines main in the system's package, return system-name::main. Otherwise \"\"."
-    (match (parser:parse-asd-file asd-path)
-      ((Some sd)
-       (let src-sub = (.system-pathname sd))
-       (lisp (-> String) (asd-path src-sub system-name)
-         (cl:if (cl:eq (mine/app/build::%project-has-main-p asd-path src-sub system-name)
-                        coalton:True)
-                (cl:concatenate 'cl:string system-name "::" "main")
-                "")))
+    (when (== asd-path "") (return ""))
+    (match (parser:project-source-directory asd-path)
+      ((Some directory)
+       (if (lisp (-> Boolean) (directory system-name)
+             (%project-has-main-p directory system-name))
+           (<> system-name "::main")
+           ""))
       ((None) "")))
 
   (declare prompt (term:Terminal * String * String -> Optional dialogs:BuildForm))
@@ -55,25 +53,20 @@
 
 ;;; CL-side: check if project defines main in the system's package
 
-(cl:defun %project-has-main-p (asd-path src-subdir system-name)
-  "Check if any source file under ASD-PATH/SRC-SUBDIR defines MAIN
+(cl:defun %project-has-main-p (directory system-name)
+  "Check if any source file under DIRECTORY defines MAIN
 in a package matching SYSTEM-NAME."
   (cl:handler-case
-      (cl:let* ((project-dir (cl:make-pathname :name cl:nil :type cl:nil
-                                                :defaults (cl:truename asd-path)))
-                (src-path (cl:if (cl:string= src-subdir "")
-                                 project-dir
-                                 (cl:merge-pathnames src-subdir project-dir)))
-                (pkg-pats (cl:list
-                           (cl:format cl:nil "in-package #:~A)" system-name)
-                           (cl:format cl:nil "in-package :~A)" system-name)
-                           (cl:format cl:nil "in-package \"~A\")" system-name))))
+      (cl:let ((pkg-pats (cl:list
+                          (cl:format cl:nil "in-package #:~A)" system-name)
+                          (cl:format cl:nil "in-package :~A)" system-name)
+                          (cl:format cl:nil "in-package \"~A\")" system-name))))
         (cl:dolist (ext '("lisp" "ct"))
           (cl:dolist (file (cl:directory
                              (cl:merge-pathnames
                                (cl:make-pathname :directory '(:relative :wild-inferiors)
                                                   :name ':wild :type ext)
-                               src-path)))
+                               directory)))
             (cl:handler-case
                 (cl:let ((text (uiop:read-file-string file)))
                   (cl:when (cl:and
