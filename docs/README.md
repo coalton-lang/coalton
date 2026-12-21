@@ -10,6 +10,7 @@
 
 ## Reference
 * [Standard Library Reference](https://coalton-lang.github.io/reference/) - external
+* [Coalton collection matrix](./collections.md) - operations, semantics, and time complexity
 * [Configuring Coalton](./manual/site/topics/configuring-coalton.md)
 * [Coalton-Lisp Interop](./manual/site/topics/lisp-interop.md)
 * [Using `coalton/doc`](./using-coalton-doc.md)
