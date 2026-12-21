@@ -449,12 +449,12 @@ In the standard library, the following parametric native types are all invariant
 - `Vector :a`
 - `Cell :a`
 - `Queue :a`
-- `Slice :a`
 - `Hashtable :key :value`
 - `LispArray :t`
 - `FileStream :a`
 
 Each of these types either supports in-place mutation directly or combines read and write capabilities.
+`Slice :a` is also invariant because it contains a `Vector :a`.
 
 For further background on the value restriction and variance:
 

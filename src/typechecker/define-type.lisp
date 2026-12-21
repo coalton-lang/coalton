@@ -133,7 +133,7 @@ This is conservative and intentionally aligns with mutable native wrappers."
     ;; result can constrain an index without ever using it in a field.
     ;;
     ;; Current stdlib audit (2026-02) for parametric opaque types:
-    ;;   Cell, Vector, Queue, Slice, Hashtable, LispArray, FileStream
+    ;;   Cell, Vector, Queue, Hashtable, LispArray, FileStream
     ;; All are currently modeled invariantly and each exposes mutation and/or
     ;; mixed read-write capabilities.
     (loop :for type :in types
