@@ -57,7 +57,7 @@
      :port port
      :active cl:t)))
 
-(cl:defvar *runtime-start-timeout-seconds* 30
+(cl:defvar *runtime-start-timeout-seconds* 15
   "Allow time for the child to inflate its world and print its listen port.")
 
 (cl:defun %runtime-do-start (mgr)
