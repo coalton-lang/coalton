@@ -78,6 +78,8 @@
   (declare copy (Queue :a -> Queue :a))
   (define (copy q)
     "Return a new queue containing the same elements as `q`."
+    (when (empty? q)
+      (return (new)))
     (lisp (:clonable t :flushable t) (-> (Queue :a)) (q)
       (cl:multiple-value-bind (elements last)
           ;; Copy the list, holding on to a reference to the last cons
@@ -142,12 +144,14 @@
   (inline)
   (declare pop-unsafe! (Queue :a -> :a))
   (define (pop-unsafe! q)
-    "Remove and return the first item of `q` without checking if the queue is empty."
+    "Remove and return the first item of `q`. Signal an error if `q` is empty."
     (lisp (:clonable t) (-> :a) (q)
-      (cl:prog1
-          (cl:or (cl:pop (queue-internal-elements q))
-                 (cl:error "pop-unsafe! called on an empty Queue."))
-        (cl:decf (queue-internal-length q)))))
+      (cl:unless (queue-internal-elements q)
+        (cl:error "pop-unsafe! called on an empty Queue."))
+      (cl:prog1 (cl:pop (queue-internal-elements q))
+        (cl:decf (queue-internal-length q))
+        (cl:unless (queue-internal-elements q)
+          (cl:setf (queue-internal-last q) cl:nil)))))
 
   (inline)
   (declare peek (Queue :a -> Optional :a))
@@ -160,10 +164,11 @@
   (inline)
   (declare peek-unsafe (Queue :a -> :a))
   (define (peek-unsafe q)
-    "Peek at the first item of `q` without checking if the queue is empty."
+    "Return the first item of `q`. Signal an error if `q` is empty."
     (lisp (:clonable t) (-> :a) (q)
-      (cl:or (cl:car (queue-internal-elements q))
-             (cl:error "peek-unsafe called on an empty Queue."))))
+      (cl:unless (queue-internal-elements q)
+        (cl:error "peek-unsafe called on an empty Queue."))
+      (cl:car (queue-internal-elements q))))
 
   (inline)
   (declare index (UFix * Queue :a -> Optional :a))
