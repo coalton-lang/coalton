@@ -77,8 +77,9 @@
   (keys     (util:required 'keys)     :type (simple-array t (*)))
   ;; Vector of hash-table slot metadata
   (metadata (util:required 'metadata) :type (simple-array (signed-byte 8) (*)))
-  ;; Number of used slots in the table including deleted elements
-  (size     (util:required 'size)     :type fixnum)
+  ;; A deleted slot still extends a probe, but is no longer a live entry.
+  (size  0 :type fixnum)                ; live plus deleted slots
+  (count 0 :type fixnum)                ; live entries
 
   (hash-function (util:required 'hash-function) :type (function (t) hash) :read-only t)
   (eq-function  (util:required 'eq-function) :type (function (t t) boolean) :read-only t))
@@ -86,7 +87,7 @@
 #+sbcl
 (declaim (sb-ext:freeze-type hash-table))
 
-(declaim (inline hash-table-size))
+(declaim (inline hash-table-capacity))
 (defun hash-table-capacity (table)
   (declare (type hash-table table)
            (values fixnum)
@@ -106,11 +107,10 @@
           :values (make-array capacity)
           :keys (make-array capacity :element-type 't)
           :metadata (make-array capacity :element-type '(signed-byte 8) :initial-element +slot-empty+)
-          :size 0
           :hash-function hash-function
           :eq-function eq-function)))
 
-(declaim (inline hash-matches))
+(declaim (inline hash-matches%))
 (defun hash-matches% (metadata keys key short-hash index eq-function)
   "Returns t if SHORT-HASH and HASH are matches in the arrays METADATA and KEYS at INDEX."
   (declare (type (simple-array (signed-byte 8) (*)) metadata)
@@ -133,41 +133,62 @@
            :do (progn ,@body))))
 
 (declaim (inline hash-table-insert%))
-(defun hash-table-insert% (metadata keys values capacity key element hash-function eq-function)
-  "Returns t if a new slot was used."
-  (declare (type (simple-array (signed-byte 8) (*)) metadata)
-           (type (simple-array t (*)) keys)
-           (type (simple-array t (*)) values)
-           (type fixnum capacity)
-           (type t key)
-           (type t element)
-           (type (function (t) hash) hash-function)
-           (type (function (t t) boolean) eq-function)
-           (values boolean &optional)
+(defun hash-table-insert% (table key element)
+  "Insert or update KEY without resizing. TABLE must have an empty slot."
+  (declare (type hash-table table)
+           (values null)
            #.*hash-table-optimize*)
-  (let* ((hash (funcall hash-function key))
-
+  (let* ((metadata (hash-table-metadata table))
+         (keys (hash-table-keys table))
+         (values (hash-table-values table))
+         (capacity (hash-table-capacity table))
+         (hash (funcall (hash-table-hash-function table) key))
          (short-hash (ldb (byte 7 0) hash))
-
-         (idx (rem hash capacity)))
-
+         (idx (rem hash capacity))
+         (deleted nil))
     (across-hash-table (i idx capacity)
-      ;; When encountering an empty slot, take it updating the slots
-      ;; metadata and key in the process. Also increment the tables
-      ;; size
-      (when (= +slot-empty+ (aref metadata i))
-        (setf (aref metadata i) short-hash)
-        (setf (aref keys i) key)
-        (setf (aref values i) element)
-        (return-from hash-table-insert% t))
-
-      ;; If the slot has the same hash then only update the element
-
-      (when (hash-matches% metadata keys key short-hash i eq-function)
-        (setf (aref values i) element)
-        (return-from hash-table-insert% nil)))
-
+      (cond
+        ((= +slot-empty+ (aref metadata i))
+         (let ((slot (or deleted i)))
+           (setf (aref metadata slot) short-hash
+                 (aref keys slot) key
+                 (aref values slot) element))
+         (unless deleted
+           (incf (hash-table-size table)))
+         (incf (hash-table-count table))
+         (return-from hash-table-insert% nil))
+        ((= +slot-deleted+ (aref metadata i))
+         ;; The key may already exist farther along the probe.
+         (unless deleted
+           (setf deleted i)))
+        ((hash-matches% metadata keys key short-hash i (hash-table-eq-function table))
+         (setf (aref values i) element)
+         (return-from hash-table-insert% nil))))
     (util:coalton-bug "hash table full")))
+
+(defun hash-table-resize% (table)
+  "Compact a table full of deleted slots, or grow it if more than half is live."
+  (declare (type hash-table table)
+           (values null)
+           #.*hash-table-optimize*)
+  (let* ((capacity (hash-table-capacity table))
+         (new-capacity (if (> (* 2 (hash-table-count table)) capacity)
+                           (* 2 capacity)
+                           capacity))
+         (new (make-hash-table new-capacity
+                               (hash-table-hash-function table)
+                               (hash-table-eq-function table))))
+    (loop :for i fixnum :below capacity
+          :when (>= (aref (hash-table-metadata table) i) 0)
+            :do (hash-table-insert% new
+                                    (aref (hash-table-keys table) i)
+                                    (aref (hash-table-values table) i)))
+    (setf (hash-table-values table) (hash-table-values new)
+          (hash-table-keys table) (hash-table-keys new)
+          (hash-table-metadata table) (hash-table-metadata new)
+          (hash-table-size table) (hash-table-size new)
+          (hash-table-count table) (hash-table-count new)))
+  nil)
 
 (declaim (inline hash-table-insert))
 (defun hash-table-insert (table key element)
@@ -178,57 +199,11 @@
            (values null)
            #.*hash-table-optimize*)
 
-  ;; Resize when the table is over 70% full
-  (when (>= (the fixnum (* (hash-table-size table) 10))
-            (the fixnum (* (the fixnum (hash-table-capacity table)) 7))) 
+  (hash-table-insert% table key element)
+  (when (>= (* (hash-table-size table) 10)
+            (* (hash-table-capacity table) 7))
     (hash-table-resize% table))
-
-  (when (hash-table-insert%
-         (hash-table-metadata table)
-         (hash-table-keys table)
-         (hash-table-values table)
-         (hash-table-capacity table)
-         key
-         element
-         (hash-table-hash-function table)
-         (hash-table-eq-function table))
-    (incf (hash-table-size table)))
-
   nil)
-
-(defun hash-table-resize% (table)
-  "Resize TABLE to be twice as large. Also removes all slots marking deleted values."
-  (declare (type hash-table table)
-           (values null)
-           #.*hash-table-optimize*)
-  (let* ((values (hash-table-values table))
-
-         (keys (hash-table-keys table))
-
-         (metadata (hash-table-metadata table))
-
-         (old-capacity (the fixnum (hash-table-capacity table)))
-
-         ;; Resize to double the previous capacity
-         (new-capacity (* 2 old-capacity)))
-
-    (setf (hash-table-values table) (make-array new-capacity :element-type 't))
-    (setf (hash-table-keys table) (make-array new-capacity :element-type 't))
-    (setf (hash-table-metadata table) (make-array new-capacity :element-type '(signed-byte 8) :initial-element +slot-empty+))
-
-    (loop :for i fixnum :from 0 :below old-capacity
-          :when (>= (aref metadata i) 0)
-            :do (hash-table-insert%
-                 (hash-table-metadata table)
-                 (hash-table-keys table)
-                 (hash-table-values table)
-                 new-capacity
-                 (aref keys i)
-                 (aref (the (simple-array t (*)) values) i)
-                 (hash-table-hash-function table)
-                 (hash-table-eq-function table)))
-
-    nil))
 
 (declaim (inline hash-table-get))
 (defun hash-table-get (table key)
@@ -294,6 +269,7 @@
              (hash-table-eq-function table))
         ;; Mark slot as deleted
         (setf (aref (hash-table-metadata table) i) +slot-deleted+)
+        (decf (hash-table-count table))
 
         ;; Clear key and element slots to avoid pinning objects
         (setf (aref (hash-table-keys table) i) nil)
@@ -302,18 +278,6 @@
         (return-from hash-table-delete t)))
 
     nil))
-
-(declaim (inline hash-table-count))
-(defun hash-table-count (table)
-  "Returns the number of undeleted key values pairs in TABLE."
-  (declare (type hash-table table)
-           (values fixnum)
-           #.*hash-table-optimize*)
-    (loop :with count fixnum := 0
-          :for m :across (hash-table-metadata table)
-          :when (>= m 0)
-            :do (incf count)
-          :finally (return count)))
 
 (declaim (inline hash-table-foreach))
 (defun hash-table-foreach (table f)
