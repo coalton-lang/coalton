@@ -11,45 +11,53 @@ Choose `OrdMap` instead when you need sorted keys or neighboring entries.
 
 ## Choosing a collection
 
-The type names link to the [standard library](../library) implementations
-whose costs are given here. These costs are not guarantees of the type system.
-A positional lookup uses a valid zero-based index $i$. A dash means no
-corresponding direct operation or instance, not that the task is impossible.
+The type names link to the [standard library](../library) implementations.
+A positional lookup uses a valid zero-based index $i$. A dash means there
+is no corresponding direct operation or instance.
+
+**Reading the costs.** $O(f)$ bounds growth from above. $\Theta(f)$ bounds
+it from both above and below. Both ignore constant factors as inputs grow.
+Costs are worst-case times unless otherwise stated. Assume constant-time
+array access, arithmetic, callbacks, element comparisons and hashing, and
+linear time to copy a block of elements.
 
 | Type | Representation | Good for | Size | Lookup by position or key |
 |---|---|---|---|---|
-| [`Seq`](../library/seq.ct) | Persistent relaxed radix balanced tree with $n$ elements and height $h = \Theta(\log n)$ | Keeping old versions while editing or concatenating | `size` $O(1)$ | `get` $O(h)$ |
-| [`List`](../library/list.ct) | Immutable singly linked list of $n$ elements | Pattern matching, prepending and sharing tails | `length` $O(n)$ | `index` $O(i+1)$ |
-| [`Vector`](../library/vector.ct) | Mutable, adjustable vector with $C$ slots and a fill pointer marking $n$ live elements | Building a buffer, a stack or an indexed work area | `length` $O(1)$ | `index` $O(1)$ |
-| [`Queue`](../library/queue.ct) | Mutable linked FIFO of $n$ elements with both ends and length cached | Processing a worklist in arrival order | `length` $O(1)$ | `index` $O(i+1)$ |
-| [`Slice`](../library/slice.ct) | Live view of a bounded vector range with $n$ currently visible elements | Processing overlapping windows without copying elements | `length` $O(1)$ | `index` $O(1)$ |
-| [`LispArray`](../library/lisparray.ct) | Mutable simple array of fixed length $n$, possibly specialized | Numeric storage and Common Lisp interop | `length` $O(1)$ | `aref` $O(1)$ |
-| [`String`](../library/string.ct) | Host string of $n$ characters; no character setter in `coalton/string` | Text and character processing | `length` $O(1)$ | `ref` $O(1)$ |
-| [`OrdTree`](../library/ordtree.ct) | Persistent balanced 1-2 brother tree of $n$ elements | A set of distinct, ordered elements | `count` $O(1)$ | `lookup` $O(\log n)$ |
-| [`OrdMap`](../library/ordmap.ct) | Persistent `OrdTree` of $n$ entries ordered by key | Sorted reports, minimum/maximum keys, neighbors | `count` $O(1)$ | `lookup` $O(\log n)$ |
-| [`HashMap`](../library/hashmap.ct) | Persistent hash array mapped trie (HAMT) of $n$ entries | Sharing versions of a dictionary without sorting keys | `count` $O(1)$ | `lookup` $O(d+b)$ for a path of $d$ nodes and a collision chain of $b$ entries |
-| [`HashTable`](../library/hashtable.ct) | Mutable hash table with $n$ live entries and capacity $C$ | Updating counters, caches and indexes in place | `count` $O(1)$ | `get` expected $O(1)$ |
+| [`Seq`](../library/seq.ct) | Persistent relaxed radix balanced tree with $n$ elements and height $h = \Theta(\log n)$ | Keeping old versions while editing or concatenating | `size` $O(1)$ | `get xs i` $\Theta(h)$ |
+| [`List`](../library/list.ct) | Immutable singly linked list of $n$ elements | Pattern matching, prepending and sharing tails | `length` $\Theta(n)$ | `index i xs` $\Theta(i+1)$ |
+| [`Vector`](../library/vector.ct) | Mutable, adjustable vector with $C$ slots and a fill pointer marking $n$ live elements | Building a buffer, a stack or an indexed work area | `length` $O(1)$ | `index i v` $O(1)$ |
+| [`Queue`](../library/queue.ct) | Mutable linked FIFO of $n$ elements with both ends and length cached | Processing a worklist in arrival order | `length` $O(1)$ | `index i q` $\Theta(i+1)$ |
+| [`Slice`](../library/slice.ct) | Live view of a bounded vector range with $n$ currently visible elements | Processing overlapping windows without copying elements | `length` $O(1)$ | `index i s` $O(1)$ |
+| [`LispArray`](../library/lisparray.ct) | Mutable simple array of fixed length $n$, possibly specialized | Numeric storage and Common Lisp interop | `length` $O(1)$ | `aref a i` $O(1)$ |
+| [`String`](../library/string.ct) | Host string of $n$ characters; no character setter in `coalton/string` | Text and character processing | `length` $O(1)$ | `ref s i` $O(1)$ |
+| [`OrdTree`](../library/ordtree.ct) | Persistent balanced 1-2 brother tree of $n$ elements | A set of distinct, ordered elements | `count` $O(1)$ | `lookup tree x` $O(\log n)$ |
+| [`OrdMap`](../library/ordmap.ct) | Persistent `OrdTree` of $n$ entries ordered by key | Sorted reports, minimum/maximum keys, neighbors | `count` $O(1)$ | `lookup map key` $O(\log n)$ |
+| [`HashMap`](../library/hashmap.ct) | Persistent hash array mapped trie (HAMT) of $n$ entries | Sharing versions of a dictionary without sorting keys | `count` $O(1)$ | `lookup map key` $O(d+b)$ for a path of $d$ nodes and a collision chain of $b$ entries |
+| [`HashTable`](../library/hashtable.ct) | Mutable hash table with $n$ live entries and capacity $C$ | Updating counters, caches and indexes in place | `count` $O(1)$ | `get table key` expected $O(1)$ |
 | [`Iterator`](../library/iterator.ct) | Single-pass cursor over $n$ items or an infinite stream | Streaming, early exit and lazy transformations | `size-hint` is not a count | `next!` advances the source |
 
-**Reading the costs.** Assume constant-time callbacks, equality, comparison
-and hashing, and ordinary host array access. Bounds are worst-case unless
-qualified. Persistent updates return new values and may share unchanged
-structure. A copy of a container does not recursively copy its elements.
-
 - `Seq` counts [height](../library/seq.ct#L620-L624) in levels. Even an empty
-  sequence has one leaf and height $1$. A leaf holds up to 32 elements and
-  an internal node has up to 32 children. A point lookup follows one path;
+  sequence has one leaf and height $1$. Leaves hold up to 32 elements and
+  internal nodes up to 32 children. Nodes need not be full, so $n$ alone
+  does not determine $h$. A successful lookup visits one node per level;
   there is no separate tail.
-- A `HashMap` lookup that encounters no collision chain has $b=0$.
-  The [trie](../library/hashmap.ct#L89-L148) takes five hash bits per level
-  and caps descent at 12 levels. With well-distributed hashes
-  lookups are usually close to constant time; a chain can cost $O(n)$. Even
-  then, `count` reads the [entry count at the root](../library/hashmap.ct#L53-L72)
-  without visiting any children.
+- `List` and `Queue` follow $i$ links from the head, then read one element.
+  An out-of-range index costs a full traversal of the list, but the queue
+  rejects it in constant time using its cached length.
+- A `HashMap` lookup follows at most [12 child links](../library/hashmap.ct#L137-L148).
+  If there is no collision chain, $b=0$. If all $n$ keys collide, a lookup
+  can examine all $n$ entries. Either way, `count` reads the
+  [entry count at the root](../library/hashmap.ct#L53-L72).
 - `OrdTree` and `OrdMap` share [cached subtree counts](../library/ordtree.ct#L80-L99).
   `HashTable` uses [SBCL's native table](../src/hashtable-shim/impl-sbcl.lisp)
   or a [portable table](../src/hashtable-shim/hash-table.lisp#L135-L206) that
   counts live entries separately from occupied slots and reuses deleted slots.
+  Expected table costs assume independent, uniformly distributed hashes
+  and a bounded load factor. The portable table rebuilds when live and
+  deleted slots together reach 70% of capacity.
+
+Persistent updates leave the original collection available and may share
+unchanged structure. Copying a container does not recursively copy its elements.
 
 ## Generic operations
 
@@ -86,7 +94,7 @@ values with `<>` and whether `Monoid` supplies an identity, `mempty`.
   is **not** unrestricted `map`: it must preserve strict ordering. Map iteration
   yields key-value pairs, whereas `map` on `OrdMap` and `HashMap` changes
   only values.
-- A complete `fold` or eager `map` over $n$ elements takes $O(n)$.
+- A complete `fold` or eager `map` over $n$ elements calls its function $n$ times.
   Mapping an `Iterator` constructs a lazy adapter in $O(1)$.
 - All the stored collections have `Eq` given appropriate element, key and
   value instances. `List`, `Seq` and `String` support lexicographic `Ord`.
@@ -107,9 +115,9 @@ operation requires a valid index or a nonempty input as appropriate.
 | Type | Create | Test empty | Storage behavior |
 |---|---|---|---|
 | `Seq` | `new`, `singleton x`, `make`, `[]` | `empty?` | Building a tree bottom-up from $n$ elements takes $O(n)$. |
-| `List` | `Nil`, `singleton x`, `repeat n x`, `range start end`, `[]` | `null?` or negate `cons?` | `range` includes both endpoints, ascending or descending. `repeat` and `range` take $O(n)$ for $n$ results. |
+| `List` | `Nil`, `singleton x`, `repeat n x`, `range start end`, `[]` | `null?` or negate `cons?` | For integer endpoints without overflow, `range` includes both ends, ascending or descending. `repeat` and `range` take $\Theta(n)$ for $n$ results. |
 | `Vector` | `new`, `singleton x`, `with-capacity c`, `with-initial-element n x`, `make`, `[]` | `empty?` | Reserving $C$ slots leaves length zero; initializing sets length to $n$. `copy` preserves capacity and costs $O(C)$. |
-| `Queue` | `new`, `[]` | `empty?` | `copy` rebuilds $n$ links in $O(n)$. `clear!` drops them in $O(1)$. |
+| `Queue` | `new`, `[]` | `empty?` | `copy` allocates $n$ list cells. `clear!` drops the list in $O(1)$. |
 | `Slice` | `new start len v` | Compare `length` to zero | A view takes $O(1)$. The range must fit; an empty range may start at the end. |
 | `LispArray` | `make n x`, `make-uninitialized n`, `[]` | Compare `length` to zero | `make` fills $n$ slots; write every uninitialized slot before reading it. `copy` takes $O(n)$. |
 | `String` | String literal, `into` or `iter:collect!` from characters | Compare `length` to zero | Converting a list or vector of $n$ characters takes $O(n)$. |
@@ -117,9 +125,14 @@ operation requires a valid index or a nonempty input as appropriate.
 Empty tests and `singleton?` (on `List`, `Seq` and `Vector`) take $O(1)$.
 `vector:set-capacity!` can truncate; `vector:clear!` requests zero capacity.
 `vector:extend!` and `queue:extend!` append from any `IntoIterator` source.
-Extending either with itself appends the original elements once. When a size
-hint calls for more space, `vector:extend!` reserves enough for the batch
-and grows geometrically for repeated small additions.
+Extending either with itself appends the original elements once. For a vector
+of length $n$, if a hint of $m$ more elements exceeds the spare capacity,
+`vector:extend!` requests capacity $\max(n+m,2n)$ subject to host array limits.
+
+`vector:push!` uses the host Lisp's `vector-push-extend`. Bounds for repeated
+pushes assume geometric growth: over $n$ pushes from empty, resizing copies
+$O(n)$ elements in total. The amortized cost is $O(1)$ per push, not a bound
+on the cost of an individual push.
 
 A [slice](../library/slice.ct#L34-L83) shares writes with its backing vector.
 Its original range is fixed, but its visible length is not. For example,
@@ -160,7 +173,7 @@ capacity on a `Vector` but establishes length on a `LispArray`.
 | `Seq` | `push xs x` at back | `pop xs` at back | $O(h)$; new sequence or optional pair of element and remaining sequence. |
 | `Seq` | `push-front xs x` | `pop-front xs` | Same results as at the back; uses indexed insertion/removal. |
 | `Seq` | `insert xs i x` | `remove xs i` | Path edit and local rebalancing; both return `Optional (Seq :a)`. Only insertion accepts the index equal to `size`. |
-| `Vector` | `push! x v` at back | `pop! v` at back | Push returns the inserted index, amortized $O(1)$ with geometric growth, $O(n)$ on resize. Pop returns an optional element, $O(1)$. |
+| `Vector` | `push! x v` at back | `pop! v` at back | Push returns the inserted index, $O(1)$ with spare capacity, $O(n)$ if it copies $n$ elements. Pop returns an optional element, $O(1)$. |
 | `Vector` | - | `swap-remove! i v` | $O(1)$; returns the optional removed element. Moves the last element into the hole, losing order. |
 | `Queue` | `push! x q` at back | `pop! q` at front | $O(1)$; push returns `Void`, pop an optional element. |
 
@@ -179,47 +192,49 @@ range contains $k$ elements.
 
 | Operation | `List` | `Seq` | `Vector` | `String` |
 |---|---|---|---|---|
-| Concatenate | `append` $O(n)$ in the left length | `conc` $O(h)$ path plus rebalancing | `append` $O(n+m)$ | `concat` $O(n+m)$ |
-| Prefix / suffix | `take i xs`, `drop i xs` $O(i+1)$ | `take xs i`, `drop xs i`, `take-last`, `drop-last` | `subseq v start end` $O(k)$ | `substring s start end` $O(k)$ |
-| Split at a boundary | `split-at i xs` $O(i+1)$, tuple | `split-at xs i`, two values | - | `split-at i s` $O(n)$, tuple |
-| Extract / delete a range | Compose `drop` and `take` | `subseq`, `resect` return sequences | `subseq` copies; `resect!` shifts and resizes, typically $O(n)$ | `substring` copies |
+| Concatenate | `append` copies $n$ list cells | `conc` follows one boundary path, then rebalances | `append` copies $n+m$ elements | `concat` copies $n+m$ characters |
+| Prefix / suffix | `take i xs`, `drop i xs` follow $\min(i,n)$ input links | `take xs i`, `drop xs i`, `take-last`, `drop-last` | `subseq v start end` copies $k$ elements | `substring s start end` copies $k$ characters |
+| Split at a boundary | `split-at i xs` copies the first $\min(i,n)$ elements, tuple | `split-at xs i`, two values | - | `split-at i s` copies $n$ characters, tuple |
+| Extract / delete a range | Compose `drop` and `take` | `subseq`, `resect` return sequences | `subseq` copies; `resect!` shifts the suffix and sets capacity to $n-k$ | `substring` copies |
 | Reverse | `reverse` $O(n)$ | `reverse` $O(n)$ | `reverse` fresh, `reverse!` destructive, $O(n)$ | `reverse` $O(n)$ |
 | Keep matching elements | `filter` $O(n)$ | `filter` $O(n)$ | Comprehension | Collect filtered characters |
 | Find a position | `elemIndex`, `findIndex` $O(n)$ | Iterator search | `find-elem` $O(n)$ | `substring-index` uses host `search` |
 | Sort | `sort`, `sortBy` on a copy | - | `sort!`, `sort-by!` in place | - |
-| Zip | `zip`, `zipWith` $O(\min(n,m))$ | Iterator zip | Iterator zip | Iterator zip |
+| Zip | `zip`, `zipWith` produce $\min(n,m)$ results | Iterator zip | Iterator zip | Iterator zip |
 
 - `split-at` preserves every element: the right part starts at the boundary.
   [`list:split-around`](../library/list.ct#L223-L240) separates the middle
   element. `string:split` instead discards a delimiter. Ranges include the
-  start and exclude the end. `Seq` and `Vector` normalize reversed endpoints
-  and clip to length.
+  start and exclude the end. `subseq` and `resect` (or `resect!`) on `Seq`
+  and `Vector` normalize reversed endpoints and clip to length.
 - [`list:append`](../library/list.ct#L332-L359) copies the left spine and shares the right list.
   `drop` shares its suffix; `take` copies its prefix. Repeatedly appending
   singletons is quadratic. `concat` and `concatMap` take time proportional
   to the outer length plus total output.
-- [`Seq` edits](../library/seq.ct#L884-L999) follow an $O(h)$ path and
+- [`Seq` edits](../library/seq.ct#L884-L999) follow a path of $h$ levels and
   redistribute neighboring branches when needed. [`conc`](../library/seq.ct#L372-L408)
   descends one boundary path through the taller tree and rebalances on
   return. [Range operations](../library/seq.ct#L235-L347) can join at each
-  level, so budget up to $O(h^2)$ path work plus [underfull-branch repairs](../library/seq.ct#L1306-L1377).
-  To read a range without constructing a sequence, use `fold-range f init xs start end`
-  in $O(h+k)$. `map-with` lets a caller schedule disjoint chunks.
-- Both sorts delegate to Common Lisp `sort`, typically $O(n\log n)$, without
-  a portable stability or complexity guarantee. `list:sortBy` expects an
+  level. The paths alone account for $O(h^2)$ node visits, not counting
+  [repairs to underfull branches](../library/seq.ct#L1306-L1377).
+  `fold-range f init xs start end` visits $k$ elements in $O(h+k)$ time
+  without constructing a sequence. It visits none if `start` is at or past
+  `end`. `map-with` lets a caller schedule disjoint chunks.
+- Both sorts delegate to Common Lisp `sort`, which guarantees neither
+  stability nor a particular time bound. `list:sortBy` expects an
   `Ordering`; `vector:sort-by!` expects a Boolean less-than predicate.
 
 ### Specialized list and string operations
 
 | Task | Operations | Semantics and cost |
 |---|---|---|
-| List prefix and suffix | `init`, `nth-cdr i xs` | Given $n$ elements, `init` copies all but the last in $O(n)$. `nth-cdr` walks up to $i$ links and shares the rest. |
-| List search | `member`, `any`, `all`, `find`, `countBy` | $O(n)$ worst case. All except `countBy` stop as soon as the answer is known. |
-| List reductions | `sum`, `product`, `minimum`, `maximum`, `optimumBy` | $O(n)$; extrema and `optimumBy` return `None` on an empty list. |
-| List grouping | `partition`, `equivalence-classes`, `equivalence-classes-by` | `partition` takes $O(n)$ and reverses each group's encounter order. Repeated partitioning for equivalence classes takes $O(n^2)$ worst case. |
+| List prefix and suffix | `init`, `nth-cdr i xs` | Given $n$ elements, `init` copies all but the last in $O(n)$. `nth-cdr` follows $\min(i,n)$ links and shares the rest. |
+| List search | `member`, `any`, `all`, `find`, `countBy` | At most $n$ tests. All except `countBy` stop as soon as the answer is known. |
+| List reductions | `sum`, `product`, `minimum`, `maximum`, `optimumBy` | One pass over $n$ elements. Extrema and `optimumBy` return `None` on an empty list. |
+| List grouping | `partition`, `equivalence-classes`, `equivalence-classes-by` | `partition` tests each element once and reverses each group's encounter order. Finding equivalence classes takes at most $n(n-1)/2$ comparisons, attained when each element forms its own class. |
 | Combine lists | `zipWith3`, `zipWith4`, `zipWith5`, `transpose` | Zip stops at the shortest input. Transposing a rectangular list of lists is linear in the number of cells plus rows. |
 | Add separators | `intersperse`, `intercalate` | Insert an element or concatenate with a separator list. Linear in input plus output size. |
-| Enumerate lists | `insertions`, `perms`, `combs`, `combsOf k xs` | For $n$ input elements, the first three materialize $n+1$, $n!$ and $2^n$ lists, respectively. `combsOf` selects $k$ elements at a time and materializes all $\binom{n}{k}$ lists. |
+| Enumerate lists | `insertions`, `perms`, `combs`, `combsOf k xs` | For $n$ input positions, the first three produce $n+1$, $n!$ and $2^n$ lists, respectively. `combsOf` chooses $k$ positions, producing $\binom{n}{k}$ lists. Equal values can give repeated results. |
 | Search text | `substring?`, `substring-index`, `strip-prefix`, `strip-suffix` | Substring search delegates to the host. Stripping a matching end returns `Some` of a copied remainder, otherwise `None`. |
 | Transform text | `chars`, `upcase`, `downcase` | `chars` creates an iterator in $O(1)$; converting the case of $n$ characters takes $O(n)$. |
 
@@ -247,8 +262,11 @@ Persistent operations below return a collection unless otherwise noted.
 On an ordered tree of $n$ entries, single-element operations, including
 neighbors and extrema, take $O(\log n)$. A `HashMap` lookup or edit takes
 $O(d+b)$ for a path of $d$ trie nodes and a collision chain of $b$ entries.
-`HashTable` reads and deletes are expected $O(1)$, writes amortized expected $O(1)$.
-Collisions can force a linear search; resizing can reinsert all entries.
+
+`HashTable` lookups and deletions take expected $O(1)$ time. Insertion takes
+expected amortized $O(1)$ time. A single insertion can trigger a rebuild
+that reinserts every live entry. In the portable table, a single probe
+sequence can visit up to $C$ slots, including deleted ones.
 `set!`, `remove!` and `extend!` on a table return `Void`.
 
 All four `count` functions return `Integer`. A redundant `hashmap:adjoin`
@@ -274,47 +292,57 @@ between its neighbors. `hashmap:modify` changes only an existing value;
 
 For example, `["x" => 1 "x" => 2]` as an `OrdMap` maps `"x"` to `1`.
 Collecting the same two pairs from a list into an `OrdMap` maps it to `2`.
-`list:lookup key pairs` returns the first match among $n$ pairs in $O(n)$.
+`list:lookup key pairs` returns the first match after at most $n$ key
+comparisons for $n$ pairs.
 The separate `hashtable:make` macro disallows duplicate keys.
 
 ### Combining collections
 
-Let the left input have $n$ entries and the right input $m$. Ordered and
-hashed maps compare **keys**, not whole pairs. `union` and `intersection`
-keep the left representative on a match. The hash bounds assume good
-distribution and bounded collision chains.
+Let the left input have $n$ entries and the right input $m$. On trees and
+maps, `union` and `intersection` keep the left representative on a match.
+Maps compare **keys**, not whole pairs. The bounds below omit constant setup
+time. The `HashMap` column assumes collision chains stay bounded in length.
 
-| Operation | `OrdTree` / `OrdMap` | `HashMap` expected | `List` |
+| Operation | `OrdTree` / `OrdMap` | `HashMap` | `List` |
 |---|---|---|---|
 | `union` | $O(m\log(n+m+2))$ | $O(m)$ | $O((n+m)^2)$; deduplicates |
-| `intersection` | $O(n\log(n+m+2))$ | $O(n)$ | $O((n+m)^2)$; distinct results, no order guarantee |
+| `intersection` | $O(n\log(m+2))$ | $O(n)$ | $O((n+m)^2)$; distinct results, no order guarantee |
 | `difference` | $O(m\log(n+2))$ | $O(m)$ | $O(m(n+1))$; removes one occurrence per right item |
 | `xor` | $O((n+m)\log(n+m+2))$ | $O(n+m)$ | - |
 
 The [tree](../library/ordtree.ct#L551-L588) and [trie](../library/hashmap.ct#L766-L806)
-implementations fold with repeated point operations rather than merging streams.
-`HashTable` has no corresponding set algebra. `list:remove-duplicates` uses
-`Eq` and keeps **last** occurrences in $O(n^2)$; `iter:remove-duplicates!`
-uses `Hash` and keeps **first** occurrences in expected $O(n)$ time with
-storage proportional to the number of distinct elements.
+implementations use repeated lookups and edits. `union` and `difference`
+scan the right input. `intersection` looks up each left entry in the right
+input and inserts matches into a result of at most $m$ entries. `xor` scans
+both inputs. `HashTable` has no corresponding set algebra.
+
+For $n$ input elements, `list:remove-duplicates` uses `Eq` and keeps **last**
+occurrences in $O(n^2)$ time. The lazy `iter:remove-duplicates!` uses `Hash`
+and keeps **first** occurrences. Consuming it adds expected $O(n)$ time and
+stores one entry per distinct element.
 
 ## Iteration and conversion
 
 `iter` denotes [`coalton/iterator`](../library/iterator.ct). Setup is the cost
 of `into-iter` before the first `next!`. A full scan visits $n$ items and
-includes setup. Collection costs are for building from $n$ already-produced
-items, excluding the source's own work and any oversized allocation hint.
+includes setup. Collection costs are **totals** for building from $n$ items,
+excluding the cost of producing them. They assume no size hint or a hint
+at most $n$. A larger hint can cause a collector to reserve extra space.
 
 | Type | Setup | Full scan | `iter:collect!` into this type |
 |---|---|---|---|
-| `List` | $O(n)$ to get length | $O(n)$ | $O(n)$ |
-| `Seq` | $O(1)$; first leaf on demand | $O(n)$ | $O(n)$ via a vector and a bottom-up tree build |
-| `Vector`, `Slice`, `String` | $O(1)$ | $O(n)$ | $O(n)$ amortized |
-| `Queue` | $O(1)$ | $O(n)$ | $O(n)$ |
-| `LispArray` | $O(1)$ | $O(n)$ | $O(n)$ into a fresh, exact-length array |
-| `OrdTree`, `OrdMap` | $O(1)$; first descent on demand | $O(n)$ | $O(n\log(n+1))$ |
-| `HashMap` | $O(1)$ | $O(n)$ | Expected $O(n)$; $O(n^2)$ with long chains |
-| `HashTable` | Normally $O(1)$ | A sparse table with $C$ allocated slots can take $O(C)$ | Expected $O(n)$ |
+| `List` | $\Theta(n)$ to get length | $\Theta(n)$ | $\Theta(n)$ |
+| `Seq` | $O(1)$; first leaf on demand | $\Theta(n)$ | $\Theta(n)$ via a vector and a bottom-up tree build |
+| `Vector`, `Slice`, `String` | $O(1)$ | $\Theta(n)$ | $\Theta(n)$ |
+| `Queue` | $O(1)$ | $\Theta(n)$ | $\Theta(n)$ |
+| `LispArray` | $O(1)$ | $\Theta(n)$ | $\Theta(n)$ into a fresh, exact-length array |
+| `OrdTree`, `OrdMap` | $O(1)$; first descent on demand | $\Theta(n)$ | $O(n\log(n+1))$ |
+| `HashMap` | $O(1)$ | $\Theta(n)$ | $\Theta(n)$ with bounded chains; $\Theta(n^2)$ for $n$ distinct keys with the same hash |
+| `HashTable` | $O(1)$ (portable) | $\Theta(C)$ for $C$ slots (portable) | Expected $O(n)$ |
+
+SBCL uses its native hash table iterator. The
+[portable iterator](../src/hashtable-shim/hash-table.lisp#L295-L312) scans
+the allocated capacity $C$, which can be much larger than the live count $n$.
 
 **What an iterator sees depends on the source.** A [queue iterator](../library/queue.ct#L264-L271)
 walks the items present when it was created, even if the queue is later
@@ -346,7 +374,7 @@ where `f` takes one key-value tuple and returns `Void`.
 | Consume | `fold!`, `for-each!`, `count!`, `last!`, `sum!`, `min!`, `max!` | One full pass; bound an infinite input first. `size-hint` is advisory, not a remaining count. |
 | Get a view | `slice:new start len v`, `iter-sliding`, `iter-chunked`, `iter-chunked-exact` | Constant work per view. Sliding windows and chunks require a positive size. Exact chunks omit a short final chunk. |
 | Convert a vector and slice | `into` | Vector to slice aliases storage in $O(1)$, even for an empty vector. Converting a slice covering $k$ of a vector's $n$ elements copies just those $k$ in $O(k)$. |
-| Convert to `Seq` | `into` from a `Foldable` | Fold into a vector, then build the tree; linear for the collections above. `Seq` to `Seq` is identity. |
+| Convert to `Seq` | `into` from a `Foldable` | Fold into a vector, then build the tree; linear for the listed `Foldable` instances. `Seq` to `Seq` is identity. |
 | Convert to or from `List` | `into` with `Vector`, `LispArray`, `Seq`, or `String` for characters | $O(n)$; creating a `LispArray` needs `RuntimeRepr`. |
 
 An `Iterator` is its own `into-iter`; copying the binding does not rewind it.
