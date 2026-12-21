@@ -202,42 +202,32 @@ of empty hashmap, or nodes at the maximum depth."
       (_ (lisp (:clonable t) (-> :a) (node)
            (util:coalton-bug "Chain expected, but got ~s" node)))))
 
-  (declare chain-replace (Eq :k => HmNode :k :v * :k * :v * Boolean
-                             -> HmNode :k :v))
-  (define (chain-replace chn key val insert?)
-    (let ((recur (fn (items)
-                   (match items
-                     ((Nil) (if insert?
-                                (Cons (HmEntry key val) Nil)
-                                Nil))
-                     ((Cons e es)
-                      (if (== (entry-key e) key)
-                          (Cons (HmEntry key val) es)
-                          (let ((es2 (recur es)))
-                            (if (unchanged? es es2)
-                                es
-                                (Cons e es2)))))))))
-      (Chain (recur (chain-entries chn)))))
-
-  ;; We avoid using list:remove-if, for we need to keep identity of input
-  ;; when list is unmodified.  It also assumes that KEY is unique in XS.
-  (declare chain-remove (Eq :k => HmNode :k :v * :k -> HmNode :k :v))
-  (define (chain-remove chn key)
-    (let items = (chain-entries chn))
-    (let ((recur (fn (xs)
-                   (match xs
-                     ((Nil) Nil)
-                     ((Cons e es)
-                      (if (== (entry-key e) key)
-                          es
-                          (let ((es2 (recur es)))
-                            (if (unchanged? es es2)
-                                es
-                                (Cons e es2))))))))
-          (es (recur items)))
-      (if (unchanged? es items)
-          chn
-          (Chain es))))
+  (declare chain-update (Eq :k => HmNode :k :v * :k
+                              * (Optional (HmEntry :k :v) -> (Optional (HmEntry :k :v)) * :a)
+                              -> (HmNode :k :v) * :a))
+  (define (chain-update node key f)
+    "Apply `f` once at the matching entry or the end of the chain.
+Share the untouched suffix and preserve the entire chain on a no-op."
+    (let entries = (chain-entries node))
+    (let ((walk
+            (fn (xs)
+              (match xs
+                ((Nil)
+                 (let (values replacement aux) = (f None))
+                 (values (into replacement) aux))
+                ((Cons entry rest)
+                 (cond
+                   ((== key (entry-key entry))
+                    (let (values replacement aux) = (f (Some entry)))
+                    (match replacement
+                      ((None) (values rest aux))
+                      ((Some new)
+                       (values (if (unchanged? entry new) xs (Cons new rest)) aux))))
+                   (True
+                    (let (values tail aux) = (walk rest))
+                    (values (if (unchanged? rest tail) xs (Cons entry tail)) aux))))))))
+      (let (values updated aux) = (walk entries))
+      (values (if (unchanged? entries updated) node (Chain updated)) aux)))
 
   (declare tree-insert (U32 * (arr:LispArray (HmNode :k :v)) * UFix * (HmNode :k :v)
                             -> (HmNode :k :v)))
@@ -392,10 +382,17 @@ a new entry."
        (match mode
          ((ReplaceOp) node) ; replace does nothing here
          (_ (Leaf (HmEntry key val)))))
-      ((Chain _); only happens on depth == max-depth
-       (match mode
-         ((ReplaceOp) (chain-replace node key val False))
-         (_           (chain-replace node key val True))))
+      ((Chain _)
+       (let new = (Some (HmEntry key val)))
+       (let (values updated _) =
+         (chain-update node key
+                       (fn (old)
+                         (values (match mode
+                                   ((InsertOp) new)
+                                   ((AdjoinOp) (alt old new))
+                                   ((ReplaceOp) (if (some? old) new None)))
+                                 Unit))))
+       updated)
       ((Leaf entry)
        (cond ((== key (entry-key entry))
               (match mode
@@ -446,7 +443,9 @@ a new entry."
                           -> HmNode :k :v))
   (define (%removal depth hb node key)
     (match node
-      ((Chain _) (chain-remove node key))
+      ((Chain _)
+       (let (values updated _) = (chain-update node key (fn (_) (values None Unit))))
+       updated)
       ((Leaf (HmEntry k _))
        (if (== key k)
            (Chain Nil)
@@ -479,8 +478,7 @@ contains an entry with KEY, the new hashmap replaces it for the new entry."
   (declare adjoin (Hash :k => HashMap :k :v * :k * :v
                         -> HashMap :k :v))
   (define (adjoin hm key val)
-    "Returns a hashmap that has a new entry of (`key`, `val`) added to `hm`.
-If `hm` alreay contains an entry with `key`, however, `hm` is returned as is."
+    "Add `key` with value `val` to `hm` only if `key` is not already present."
     (HashMap (%insertion AdjoinOp 0 (hbits key) (root hm) key val)))
 
   ;; API
@@ -513,12 +511,10 @@ removed.  If HM does not contain an entry with KEY, HM is returned as is."
                         * (Optional :v -> (Optional :v) * :a)
                         -> (HashMap :k :v) * :a))
   (define (update hm key f)
-    "Generic update/filter function. Takes a KEY and a F. F is passed
-NONE if KEY is not found, (Some KEY) if it is found. F returns two values:
-an `(Optional :v)` replacement value and an auxiliary result `:a`. If the
-first return value is NONE, then the KEY entry is cleared from the hashmap.
-If it is (SOME v), then the KEY entry is updated to V. The second return
-value, `:a`, is returned from `update` along with the modified `HashMap`."
+    "Call `f` with the current value of `key` wrapped in `Some`, or `None`
+if `key` is absent. `f` returns an optional replacement and an auxiliary
+result. A replacement of `None` removes the entry; `Some` inserts or
+replaces it. Return the updated map and the auxiliary result as two values."
     (let ((hb (hbits key))
           ;; walk may return (Chain Nil) to indicate the sole node is
           ;; deleted.
@@ -535,14 +531,12 @@ value, `:a`, is returned from `update` along with the modified `HashMap`."
                     (values node aux))
                    ((Some newval)
                     (values (Leaf (HmEntry key newval)) aux))))
-                ((Chain _); only happens on depth == max-depth
+                ((Chain _)
                  (assert (== depth max-depth))
-                 (let (values replacement aux) = (f None))
-                 (match replacement
-                   ((None)
-                    (values (chain-remove node key) aux))
-                   ((Some newval)
-                    (values (chain-replace node key newval True) aux))))
+                 (chain-update node key
+                               (fn (entry)
+                                 (let (values replacement aux) = (f (map entry-value entry)))
+                                 (values (map (fn (v) (HmEntry key v)) replacement) aux))))
                 ((Leaf entry)
                  (if (== key (entry-key entry))
                      (progn

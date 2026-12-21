@@ -1,5 +1,7 @@
 (in-package #:coalton-native-tests)
 
+(named-readtables:in-readtable coalton:coalton)
+
 (coalton-toplevel
   (declare ufix->integer (UFix -> Integer))
   (define (ufix->integer n)
@@ -77,6 +79,44 @@
   (let a = (hashmap:remove (hashmap:remove (hashmap:remove a "alpha") "gamma") "delta"))
   (is (hashmap:empty? a))
   )
+
+(coalton-toplevel
+  (define-type CollidingKey
+    (CollidingKey Integer))
+
+  (define-instance (Eq CollidingKey)
+    (define (== (CollidingKey x) (CollidingKey y))
+      (== x y)))
+
+  (define-instance (Hash CollidingKey)
+    (define (hash _) mempty)))
+
+(define-test hashmap-colliding-keys ()
+  (let a = (CollidingKey 1))
+  (let b = (CollidingKey 2))
+  (let c = (CollidingKey 3))
+  (let missing = (CollidingKey 4))
+  (let m = (the (hashmap:HashMap CollidingKey Integer)
+                [a => 10 b => 20 c => 30]))
+  (is (== m (hashmap:adjoin m a 99)))
+  (is (== m (hashmap:replace m missing 99)))
+  (is (== m (hashmap:remove m missing)))
+
+  (let (values changed old) =
+    (hashmap:update m a (fn (v) (values (map 1+ v) v))))
+  (is (== (Some 10) old))
+  (is (== (Some 10) (hashmap:lookup m a)))
+  (is (== [a => 11 b => 20 c => 30] changed))
+
+  (let (values removed old) =
+    (hashmap:update changed b (fn (v) (values None v))))
+  (is (== (Some 20) old))
+  (is (== [a => 11 c => 30] removed))
+
+  (let (values added old) =
+    (hashmap:update removed missing (fn (v) (values (Some 40) v))))
+  (is (== None old))
+  (is (== [a => 11 c => 30 missing => 40] added)))
 
 (define-test hashmap-update-test ()
   ;; Update protocol
