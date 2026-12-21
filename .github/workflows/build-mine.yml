@@ -76,6 +76,23 @@ jobs:
           name: miser-bootstrap
           path: ${{ runner.temp }}
 
+      - name: Locate the Windows vcpkg binary cache
+        if: needs.miser.outputs.snapshot && runner.os == 'Windows'
+        id: vcpkg
+        shell: pwsh
+        run: |
+          "archives=$env:LOCALAPPDATA\vcpkg\archives" >> $env:GITHUB_OUTPUT
+          "image=$env:ImageVersion" >> $env:GITHUB_OUTPUT
+
+      # Always run vcpkg install below: it checks the ABI of each restored package.
+      - name: Cache Windows libffi
+        if: steps.vcpkg.outputs.archives
+        uses: actions/cache@v6
+        with:
+          path: ${{ steps.vcpkg.outputs.archives }}
+          key: mine-libffi-x64-windows-static-${{ steps.vcpkg.outputs.image }}
+          restore-keys: mine-libffi-x64-windows-static-
+
       - name: Build pinned Miser
         if: needs.miser.outputs.snapshot
         shell: bash
@@ -145,8 +162,25 @@ jobs:
       - name: Test mine in both compiler modes
         shell: bash
         run: |
-          COALTON_ENV=development miser mine/tests/run.lisp
-          COALTON_ENV=release miser mine/tests/run.lisp
+          set -euo pipefail
+          test_mode() {
+            # ASDF already separates the modes' caches, but test fixtures also need private paths.
+            local mode=$1 tmp="$RUNNER_TEMP/mine-test-$1"
+            mkdir "$tmp"
+            if [[ "$RUNNER_OS" == Windows ]]; then tmp=$(cygpath -w "$tmp"); fi
+            COALTON_ENV="$mode" TMPDIR="$tmp" TEMP="$tmp" TMP="$tmp" \
+              miser mine/tests/run.lisp 2>&1 | sed "s/^/[$mode] /"
+          }
+
+          test_mode development &
+          development=$!
+          test_mode release &
+          release=$!
+
+          status=0
+          wait "$development" || status=$?
+          wait "$release" || status=$?
+          exit "$status"
 
       - name: Build mine (Unix)
         if: runner.os != 'Windows'
