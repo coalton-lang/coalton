@@ -18,7 +18,7 @@ corresponding direct operation or instance, not that the task is impossible.
 
 | Type | Representation | Good for | Size | Lookup by position or key |
 |---|---|---|---|---|
-| [`Seq`](../library/seq.ct) | Persistent relaxed radix balanced tree of height $h$ holding $n$ elements | Keeping old versions while editing or concatenating | `size` $O(1)$ | `get` $O(h)$ |
+| [`Seq`](../library/seq.ct) | Persistent relaxed radix balanced tree with $n$ elements and height $h = \Theta(\log n)$ | Keeping old versions while editing or concatenating | `size` $O(1)$ | `get` $O(h)$ |
 | [`List`](../library/list.ct) | Immutable singly linked list of $n$ elements | Pattern matching, prepending and sharing tails | `length` $O(n)$ | `index` $O(i+1)$ |
 | [`Vector`](../library/vector.ct) | Mutable, adjustable vector with $C$ slots and a fill pointer marking $n$ live elements | Building a buffer, a stack or an indexed work area | `length` $O(1)$ | `index` $O(1)$ |
 | [`Queue`](../library/queue.ct) | Mutable linked FIFO of $n$ elements with both ends and length cached | Processing a worklist in arrival order | `length` $O(1)$ | `index` $O(i+1)$ |
@@ -36,8 +36,10 @@ and hashing, and ordinary host array access. Bounds are worst-case unless
 qualified. Persistent updates return new values and may share unchanged
 structure. A copy of a container does not recursively copy its elements.
 
-- A `Seq` has up to 32 children per node. Its height $h$ grows logarithmically
-  with $n$. A point lookup follows one path; there is no separate tail.
+- `Seq` counts [height](../library/seq.ct#L620-L624) in levels. Even an empty
+  sequence has one leaf and height $1$. A leaf holds up to 32 elements and
+  an internal node has up to 32 children. A point lookup follows one path;
+  there is no separate tail.
 - A `HashMap` lookup that encounters no collision chain has $b=0$.
   The [trie](../library/hashmap.ct#L89-L148) takes five hash bits per level
   and caps descent at 12 levels. With well-distributed hashes
