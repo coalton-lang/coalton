@@ -134,7 +134,7 @@ Miser's heap grows dynamically, so no fixed heap size option is needed (legacy `
 
 ## Building from source
 
-Use the [Miser](https://github.com/coalton-lang/miser) revision in `mine/ci/miser-version.txt`, including its `modules/` directory. The [Build workflow](https://github.com/coalton-lang/miser/actions/workflows/build.yml) publishes platform-specific archives for commits between releases. Unpack the archive for the pinned commit and put its `miser` directory on `PATH`, then from `mine/`:
+Download the archive for your platform from [Miser releases](https://github.com/coalton-lang/miser/releases) using the version in `mine/ci/miser-version.txt`. If the file specifies a commit instead of a release tag, use the [Build workflow](https://github.com/coalton-lang/miser/actions/workflows/build.yml) archive for that commit. Unpack the archive with its `modules/` directory intact and put the `miser` directory on `PATH`. Then, from `mine/`:
 
 ```sh
 make deps      # fetch and patch pinned Common Lisp dependencies into mine/.deps/
