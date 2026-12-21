@@ -1,5 +1,7 @@
 (cl:in-package #:coalton-native-tests)
 
+(named-readtables:in-readtable coalton:coalton)
+
 ;; LispArray accessor is specialized for primitive types.   Make sure
 ;; they all work.
 
@@ -117,6 +119,26 @@
       (is (== x (array:aref v i))))
     (is (experimental:everytimes (i (array:length array/single-float))
           (== (array:aref v i) (array:aref array/single-float i))))))
+
+(define-test array-into-iterator ()
+  (let v = (the (array:LispArray I16) [1 2 3]))
+  (let items = (iter:into-iter v))
+  (is (== (Some 3) (iter:size-hint items)))
+  (is (== (Some 1) (iter:next! items)))
+  (array:set! v 1 7)
+  (is (== (the (List I16) [7 3]) (iter:collect! items)))
+  (is (== None (iter:next! items)))
+  (is (== (the (List I16) [1 7 3]) [x :for x :in v])))
+
+(define-test array-from-iterator ()
+  (let source = (the (array:LispArray U8) [1 2 3 4]))
+  (is (== (the (array:LispArray U8) [2 4])
+          (iter:collect! (iter:filter! even? (iter:into-iter source)))))
+  (is (== (the (array:LispArray Integer) [0 1 2 3 4 5])
+          (iter:collect! (iter:up-to 6))))
+  (let empty = (the (array:LispArray Integer) (iter:collect! iter:empty)))
+  (is (== 0 (array:length empty)))
+  (is (== None (iter:next! (iter:into-iter empty)))))
 
 (define-test array-foldable ()
   (let ((v (as (array:LispArray Integer) (make-list 0 1 2 3 4)))
