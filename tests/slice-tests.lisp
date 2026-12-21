@@ -1,6 +1,11 @@
 (in-package #:coalton-native-tests)
 
+(named-readtables:in-readtable coalton:coalton)
+
 (coalton-toplevel
+  (define (slice-storage-capacity (slice::%Slice v _ _))
+    (vector:capacity v))
+
   ;; A probe type local to this file, independent of load order.
   (define-struct Slice-Eq-Probe
     (value Integer))
@@ -38,6 +43,38 @@
     ;; Writes to the slice should be visible in the backing array
     (slice:set! 0 26 s)
     (is (== 26 (vector:index-unsafe 0 v)))))
+
+(define-test test-slice-empty-conversion ()
+  (let v = (the (Vector Integer) []))
+  (let s = (the (slice:Slice Integer) (into v)))
+  (is (== v (the (Vector Integer) (into s))))
+  (vector:push! 1 v)
+  (is (== 0 (slice:length s)))
+  (is (== s (slice:new 1 0 v))))
+
+(define-test test-slice-live-bounds ()
+  (let v = (the (Vector Integer) [1 2 3 4]))
+  (let window = (slice:new 1 3 v))
+  (let nested = (slice:new 1 2 window))
+  (let items = (iter:into-iter nested))
+  (is (== (Some 4) (vector:pop! v)))
+  (is (lisp (-> Boolean) (v) (cl:null (cl:aref v 3))))
+  (is (== 2 (slice:length window)))
+  (is (== 1 (slice:length nested)))
+  (is (== None (slice:index 1 nested)))
+  (is (catch (progn (slice:set! 1 99 nested) False)
+        ((the Panic _) True)))
+  (is (== (the (List Integer) [3]) (iter:collect! items)))
+  (is (== [2 3] (foldr Cons Nil window)))
+  (is (== 5 (fold + 0 window)))
+  (is (== (Some 1) (iter:size-hint (slice:iter-chunked 5 window))))
+  (vector:clear! v)
+  (is (== 0 (slice:length nested)))
+  (is (== (the (Vector Integer) []) (into window)))
+  (vector:extend! v [10 20 30 40 50])
+  (is (== [30 40] (the (Vector Integer) (into nested))))
+  (slice:set! 0 31 nested)
+  (is (== (Some 31) (vector:index 2 v))))
 
 (define-test test-slice-offset ()
   (let ((v (the
@@ -145,7 +182,7 @@
           (c (slice:new 3 3 v))
           (d (slice:new 0 2 v))
           (e (slice:new 1 3 w)))
-      ;; Equality follows the displaced window, not the backing array.
+      ;; Equality follows the visible window, not the backing array.
       (is (== a b))
       (is (== a e))
       (is (/= a c))
@@ -187,14 +224,14 @@
     (is (== None (slice:index 1 s)))
     (is (== (make-list 0)
             (the (List Integer) (iter:collect! (iter:into-iter s)))))
-    (is (== 1 (lisp (-> UFix) (s) (cl:array-dimension s 0))))
+    (is (== 1 (slice-storage-capacity s)))
     ;; An exact hint must still produce the full length.
     (let t = (the (slice:Slice Integer)
                   (iter:collect! (iter:take! 3 (iter:up-to 3)))))
       (is (== 3 (slice:length t)))
       (is (== (make-list 0 1 2)
               (the (List Integer) (iter:collect! (iter:into-iter t)))))
-      (is (== 3 (lisp (-> UFix) (t) (cl:array-dimension t 0))))
+      (is (== 3 (slice-storage-capacity t)))
     ;; An empty iterator with an oversized hint yields an empty Slice.
     (let e = (the (slice:Slice Integer)
                   (iter:collect! (iter:take! 0 (iter:up-to 1)))))
@@ -207,11 +244,11 @@
   (let s = (the (slice:Slice Integer)
                 (iter:collect! (iter:up-to 5))))
     (is (== 5 (slice:length s)))
-    (is (== 5 (lisp (-> UFix) (s) (cl:array-dimension s 0))))
+    (is (== 5 (slice-storage-capacity s)))
     ;; An oversized hint is trimmed just the same.
     (let t = (the (slice:Slice Integer)
                   (iter:collect! (iter:with-size
                                   (fn () (the (Optional Integer) None))
                                   100))))
       (is (== 0 (slice:length t)))
-      (is (== 0 (lisp (-> UFix) (t) (cl:array-dimension t 0)))))
+      (is (== 0 (slice-storage-capacity t))))

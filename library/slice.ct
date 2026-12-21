@@ -6,10 +6,8 @@
    #:coalton/classes
    #:coalton/math)
   (:local-nicknames
-   (#:types #:coalton/types)
    (#:cell #:coalton/cell)
    (#:iter #:coalton/iterator)
-   (#:list #:coalton/list)
    (#:vector #:coalton/vector))
   (:shadowing-import-from #:coalton/vector #:Vector)
   (:export
@@ -33,55 +31,53 @@
   ;; Slice
   ;;
 
-  (repr :native (cl:vector cl:t))
-  (define-type (Slice :a))
+  (define-type (Slice :a)
+    "A live window into a vector. Writes are visible through both views.
+Shrinking the vector hides positions past its length. Growing it can make
+those positions visible again, but never extends the original window."
+    (%Slice (Vector :a) UFix UFix))
 
-  (define-class (Sliceable :a)
-    (%length (:a -> UFix)))
+  ;; Keep absolute bounds so nested views need only one length check.
+  (define-class (Sliceable :s)
+    (%bounds (:s :a -> (Vector :a) * UFix * UFix)))
 
-  (define-instance (Sliceable (Vector :a))
+  (define-instance (Sliceable Vector)
     (inline)
-    (define %length vector:length))
+    (define (%bounds v)
+      (values v 0 (vector:length v))))
 
-  (define-instance (Sliceable (Slice :a))
+  (define-instance (Sliceable Slice)
     (inline)
-    (define %length length))
+    (define (%bounds (%Slice v start end))
+      (let n = (vector:length v))
+      (values v (min start n) (min end n))))
 
-  (declare new ((Sliceable (:b :a)) => UFix * UFix * :b :a -> Slice :a))
-  (define (new start len v)
-    "Create a new slice backed by `v` starting at index `start` and continuing for `len` elements."
-    (when (< start 0)
-      (error "Start of slice cannot be less than 0."))
-
-    (when (<= len 0)
-      (error "Length of slice cannot be equal to or less than 0."))
-
-    (let end = (+ start len))
-    (when (> end (%length v))
+  (declare new (Sliceable :s => UFix * UFix * :s :a -> Slice :a))
+  (define (new start len source)
+    "View `len` elements of `source` starting at `start`. The range must be
+in bounds. An empty range may start at the end of the source."
+    (let (values v base end) = (%bounds source))
+    (let available = (- end base))
+    (when (or (> start available) (> len (- available start)))
       (error "Slice cannot extend beyond length of backing vector."))
-
-    (lisp (:clonable t) (-> (Slice :a)) (v start len)
-      (cl:make-array
-       len
-       :element-type cl:t
-       :displaced-to v
-       :displaced-index-offset start)))
+    (let offset = (+ base start))
+    (%Slice v offset (+ offset len)))
 
   (inline)
   (declare length (Slice :a -> UFix))
   (define (length s)
-    "Returns the length of `s`."
-    (lisp (:clonable t :flushable t) (-> UFix) (s)
-      (cl:length s)))
+    "Return the number of currently visible elements of `s`."
+    (let (values _ start end) = (%bounds s))
+    (- end start))
 
   (inline)
   (declare set! (UFix * :a * (Slice :a) -> Void))
   (define (set! idx item s)
     "Set the element at index `idx` in `s` to `item`."
-    (progn
-      (lisp (:clonable t) (-> :any) (idx item s)
-        (cl:setf (cl:aref s idx) item))
-      (values)))
+    (let (values v start end) = (%bounds s))
+    (when (>= idx (- end start))
+      (error "Slice index out of bounds."))
+    (vector:set! (+ start idx) item v))
 
   (inline)
   (declare index (UFix * (Slice :a) -> (Optional :a)))
@@ -93,70 +89,46 @@
 
   (inline)
   (declare index-unsafe (UFix * (Slice :a) -> :a))
-  (define (index-unsafe idx s)
-    "Lookup the element at `index` in `s` without bounds checking."
-    (lisp (:clonable t) (-> :a) (idx s)
-      (cl:aref s idx)))
+  (define (index-unsafe idx (%Slice v start _))
+    "Read `idx` without checking that it is within the current slice length."
+    (vector:index-unsafe (+ start idx) v))
 
-  (declare iter-sliding ((Sliceable (:b :a)) => UFix * :b :a -> iter:Iterator (Slice :a)))
+  (declare %windows (Sliceable :s => UFix * UFix * Boolean * :s :a -> iter:Iterator (Slice :a)))
+  (define (%windows size step partial? source)
+    (when (zero? size)
+      (error "Window size must be positive."))
+    (let (values v start end) = (%bounds source))
+    (let len = (- end start))
+    (let count = (cond
+                   ((zero? len) 0)
+                   (partial? (1+ (div (1- len) step)))
+                   ((< len size) 0)
+                   (True (1+ (div (- len size) step)))))
+    (let cursor = (cell:new 0))
+    (iter:with-size
+        (fn ()
+          (let i = (cell:read cursor))
+          (when (== i count)
+            (return None))
+          (let offset = (+ start (* i step)))
+          (cell:increment! cursor)
+          (Some (%Slice v offset (+ offset (min size (- end offset))))))
+      count))
+
+  (declare iter-sliding (Sliceable :s => UFix * :s :a -> iter:Iterator (Slice :a)))
   (define (iter-sliding size s)
-    "Returns an iterator that yields a series of overlapping slices of length `size`."
-    (let len = (%length s))
-    (let offset_ = (cell:new 0))
-    (iter:with-size
-        (fn ()
-          (let offset = (cell:read offset_))
-          (when (> (+ offset size) len)
-            (return None))
+    "Yield overlapping windows of positive length `size`."
+    (%windows size 1 False s))
 
-          (cell:increment! offset_)
-          (Some (new offset size s)))
-      (if (> size len)
-          0
-          (- (+ len 1) size))))
-
-  (declare iter-chunked ((Sliceable (:b :a)) => UFix * :b :a -> iter:Iterator (Slice :a)))
+  (declare iter-chunked (Sliceable :s => UFix * :s :a -> iter:Iterator (Slice :a)))
   (define (iter-chunked size s)
-    "Divide `s` into a series of slices of length `size`. Will return a final shorter slice if `s` does not divide evenly."
-    (let len = (%length s))
-    (let offset_ = (cell:new 0))
-    (iter:with-size
-        (fn ()
-          (let offset = (cell:read offset_))
-          (when (>= offset len)
-            (return None))
+    "Yield chunks of positive length `size`, including a shorter final chunk."
+    (%windows size size True s))
 
-          (when (> (+ offset size) len)
-            (let remaining = (- len offset))
-            (cell:update! ƒx.(+ size x) offset_)
-            (return (Some (new offset remaining s))))
-
-          (cell:update! ƒx.(+ size x) offset_)
-          (Some (new offset size s)))
-      (cond
-        ;; If size is greater than length the iterator is empty
-        ((> size len) 0)
-        ;; If size evenly divides length
-        ((zero? (mod len size))
-         (div len size))
-        ;; If there is a final shorter slice
-        (True
-         (+ 1 (div len size))))))
-
-  (declare iter-chunked-exact ((Sliceable (:b :a)) => UFix * :b :a -> iter:Iterator (Slice :a)))
+  (declare iter-chunked-exact (Sliceable :s => UFix * :s :a -> iter:Iterator (Slice :a)))
   (define (iter-chunked-exact size s)
-    "Divide `s` into a series of slices of length `size`. Will skip trailing elements if `s` does not divide evenly."
-    (let len = (%length s))
-    (let offset_ = (cell:new 0))
-    (iter:with-size
-        (fn ()
-          (let offset = (cell:read offset_))
-          (when (> (+ offset size) len)
-            (return None))
-
-          (cell:update! ƒx.(+ size x) offset_)
-          (Some (new offset size s)))
-      (div len size)))
+    "Yield chunks of positive length `size`, skipping a shorter final chunk."
+    (%windows size size False s))
 
   ;;
   ;; Instances
@@ -164,24 +136,16 @@
 
   (define-instance (iter:IntoIterator (Slice :a) :a)
     (define (iter:into-iter s)
-      (let idx = (cell:new 0))
-      (iter:with-size
-          (fn ()
-            (let res = (index (cell:read idx) s))
-            (cell:increment! idx)
-            res)
-        (length s))))
+      (let (values v start end) = (%bounds s))
+      (vector::%iter-range v start (- end start))))
 
   (define-instance (iter:FromIterator (Slice :a) :a)
     (define (iter:collect! iter)
-      ;; NOTE: This will create a non displaced array. It should be
-      ;; fine, because it isn't observable with the slice API.
-      (let vec = (vector:with-capacity (with-default 0 (iter:size-hint iter))))
-      (vector:extend! vec iter)
-      (when (/= (vector:length vec) (vector:capacity vec))
-        ;; A SLICE cannot grow, so release unused backing capacity.
-        (vector:set-capacity! (vector:length vec) vec))
-      (lisp (:clonable t :flushable t) (-> (Slice :a)) (vec) vec)))
+      (let vec = (iter:collect! iter))
+      (let len = (vector:length vec))
+      (when (/= len (vector:capacity vec))
+        (vector:set-capacity! len vec))
+      (%Slice vec 0 len)))
 
   (define-instance (Eq :a => Eq (Slice :a))
     (define (== s1 s2)
@@ -196,32 +160,29 @@
 
   (define-instance (Foldable Slice)
     (define (fold f init s)
-      (lisp (:clonable t) (-> :a) (f init s)
-        (cl:reduce
-         (cl:lambda (b a)
-           (call-coalton-function f b a))
-         s
-         :initial-value init)))
+      (let (values v start end) = (%bounds s))
+      (rec % ((i start) (acc init))
+        (if (>= i (min end (vector:length v)))
+            acc
+            (% (1+ i) (f acc (vector:index-unsafe i v))))))
     (define (foldr f init s)
-      (lisp (:clonable t) (-> :a) (f init s)
-        (cl:reduce
-         (cl:lambda (a b)
-           (call-coalton-function f a b))
-         s
-         :initial-value init
-         :from-end cl:t))))
+      (let (values v start end) = (%bounds s))
+      (rec % ((i end) (acc init))
+        (let limit = (min i (vector:length v)))
+        (if (<= limit start)
+            acc
+            (% (1- limit) (f (vector:index-unsafe (1- limit) v) acc))))))
 
   (define-instance (Into (Slice :a) (Vector :a))
     (inline)
     (define (into s)
-      (let v = (vector:with-capacity (length s)))
-      (vector:extend! v (iter:into-iter s))
-      v))
+      (let (values v start end) = (%bounds s))
+      (vector:subseq v start end)))
 
   (define-instance (Into (Vector :a) (Slice :a))
     (inline)
     (define (into v)
-      (new 0 (vector:length v) v)))
+      (%Slice v 0 (vector:length v))))
 
   (define-instance (Iso (Slice :a) (Vector :a))))
 

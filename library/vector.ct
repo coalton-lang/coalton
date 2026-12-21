@@ -197,7 +197,8 @@ length of `v` are ignored."
   (define (pop-unsafe! v)
     "Remove and return the last item of `v` without checking if the vector is empty."
     (lisp (:clonable t) (-> :a) (v)
-      (cl:vector-pop v)))
+      (cl:prog1 (cl:vector-pop v)
+        (cl:setf (cl:aref v (cl:fill-pointer v)) cl:nil))))
 
   (inline)
   (declare index (UFix * Vector :a -> Optional :a))
