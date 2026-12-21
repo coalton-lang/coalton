@@ -9,7 +9,9 @@
    #:coalton/classes)
   (:local-nicknames
    (#:types #:coalton/types)
+   (#:cell #:coalton/cell)
    (#:complex #:coalton/math/complex)
+   (#:iter #:coalton/iterator)
    (#:ram #:coalton/randomaccess)
    (#:show #:coalton/show)
    (#:utils #:coalton/utils))
@@ -34,6 +36,8 @@
     "A one-dimensional, non-resizable array of elements.
 
 These arrays are represented as possibly specialized `(cl:simple-array <type> (cl:*))` and are meant to be used as a tool either to interface with Lisp code or to implement efficient data structures. One should consult `Vector` or `Seq` for more general sequential data structure needs.
+
+`into-iter` reads elements in index order as they are requested. `collect!` builds a fresh array and requires a `RuntimeRepr` instance for the element type.
 
 Whether or not the arrays are specialized depends on the underlying Lisp implementation. Consult `cl:upgraded-array-element-type` to determine whether `LispArray` may get specialized.")
 
@@ -171,6 +175,23 @@ WARNING: The consequences are undefined if an uninitialized element is read befo
               (%into Nil (- len 1)))))))
 
   (define-instance (types:RuntimeRepr :t => Iso (LispArray :t) (List :t)))
+
+  (define-instance (iter:IntoIterator (LispArray :t) :t)
+    (define (iter:into-iter v)
+      (let len = (length v))
+      (let index = (cell:new 0))
+      (iter:with-size
+          (fn ()
+            (let i = (cell:read index))
+            (when (== i len)
+              (return None))
+            (cell:increment! index)
+            (Some (aref v i)))
+        len)))
+
+  (define-instance (types:RuntimeRepr :t => iter:FromIterator (LispArray :t) :t)
+    (define (iter:collect! items)
+      [x :for x :in items]))
 
   (define-instance (Foldable LispArray)
     (define (fold f init v)
