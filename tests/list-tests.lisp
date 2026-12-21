@@ -90,6 +90,11 @@
 
   (is (list:member 2 x)))
 
+(define-test list-append-shares-suffix ()
+  (let right = (list:range 4 10))
+  (let suffix = (list:drop 3 (list:append x right)))
+  (is (lisp (-> Boolean) (right suffix) (cl:eq right suffix))))
+
 (define-test test-set-basics ()
 
   (is (== (list:union (list:append x x) x) x))
