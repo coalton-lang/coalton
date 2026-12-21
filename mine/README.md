@@ -91,7 +91,7 @@ The REPL starts in **Development** so you can redefine code as you work. **Relea
 
 ### Projects
 
-A project is a group of related files defined by an `.asd` file. To show the project tree, `mine` asks a separate process to load the system definitions with ASDF. This doesn't start the REPL, run `:repl-init`, or change an existing REPL. The process reuses definition dependencies on refresh and exits when you close the project or quit.
+A project is a group of related files defined by an `.asd` file. To show the project tree, `mine` asks a separate process to load the system definitions with ASDF. To suggest an entry point, Build Executable asks that process for just the first system's source directory. Neither operation starts the REPL, runs `:repl-init`, or changes an existing REPL. The process reuses definition dependencies on refresh and exits when you close the project or quit.
 
 The project reader knows how to locate `:ct-file` (`.ct`) and `:coalton-file` (`.coal`) components without compiling them. It runs Common Lisp without Coalton or the `:coalton-release` feature. Keep system definitions independent of the Coalton compiler; use `:depends-on ("coalton")` for the project's code and `:defsystem-depends-on ("coalton-asdf")` for its file types.
 

@@ -1,14 +1,13 @@
 (cl:defpackage #:mine/project/asdf-parser
   (:use #:coalton #:coalton-prelude)
   (:local-nicknames
-   (#:model #:mine/project/asdf-model)
    (#:tree #:mine/pane/tree)
    (#:proc #:mine/bindings/process)
    (#:forms #:mine/protocol/forms))
   (:export
    #:call-with-project-reader
    #:close-project-reader
-   #:parse-asd-file
+   #:project-source-directory
    #:parse-asd-to-tree))
 
 (in-package #:mine/project/asdf-parser)
@@ -66,17 +65,10 @@ refresh, independently of the REPL's lifetime, mode and initialization."
                            (cl:cons asd (cl:mapcar #'%component-to-tree systems)) True)
              (%component-to-tree (cl:first systems) (cl:list asd))))))
 
-(cl:defun %component-to-model (component)
-  (cl:destructuring-bind (kind name data) component
-    (cl:ecase kind
-      (:module (model:Component name model:CTModule (cl:mapcar #'%component-to-model data)))
-      (:ct-file (model:Component name model:CTCtFile cl:nil))
-      (:file (model:Component name model:CTFile cl:nil)))))
-
-(cl:defun %project-system (path)
-  (cl:destructuring-bind (name deps components description directory)
-      (cl:funcall *project-reader* ':system path)
-    (model:SystemDef name deps (cl:mapcar #'%component-to-model components) description directory)))
+(cl:defun %project-source-directory (path)
+  (cl:let ((directory (cl:funcall *project-reader* ':source-directory path)))
+    (cl:check-type directory cl:string)
+    directory))
 
 (cl:defun %parse-project (function path)
   (cl:handler-case (Some (cl:funcall function path))
@@ -92,8 +84,8 @@ refresh, independently of the REPL's lifetime, mode and initialization."
     (lisp (-> (Optional tree:TreeNode)) (path)
       (%parse-project #'%project-tree path)))
 
-  (declare parse-asd-file (String -> Optional model:SystemDef))
-  (define (parse-asd-file path)
-    "Return the project's primary system, or None on error."
-    (lisp (-> (Optional model:SystemDef)) (path)
-      (%parse-project #'%project-system path))))
+  (declare project-source-directory (String -> Optional String))
+  (define (project-source-directory path)
+    "Return the first system's source directory as resolved by ASDF."
+    (lisp (-> (Optional String)) (path)
+      (%parse-project #'%project-source-directory path))))
