@@ -82,11 +82,12 @@
   (declare %mod-name (input:Modifier -> String))
   (define (%mod-name m)
     (match m
-      ((input:ModNone)     "")
-      ((input:ModShift)    "Shift")
-      ((input:ModAlt)      "Alt")
-      ((input:ModCtrl)     "Ctrl")
-      ((input:ModAltShift) "Alt+Shift")))
+      ((input:ModNone)      "")
+      ((input:ModShift)     "Shift")
+      ((input:ModAlt)       "Alt")
+      ((input:ModCtrl)      "Ctrl")
+      ((input:ModAltShift)  "Alt+Shift")
+      ((input:ModCtrlShift) "Ctrl+Shift")))
 
   (declare %mouse-action-name (input:MouseAction -> String))
   (define (%mouse-action-name a)

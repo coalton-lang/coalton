@@ -10,7 +10,8 @@
    #:KeyInsert #:KeyDelete
    #:KeyF #:KeyShiftedF
    #:KeyUnknown
-   #:Modifier #:ModNone #:ModShift #:ModAlt #:ModCtrl #:ModAltShift
+   #:Modifier #:ModNone #:ModShift #:ModAlt #:ModCtrl #:ModAltShift #:ModCtrlShift
+   #:ctrl-modifier?
    #:MouseButton
    #:MouseLeft #:MouseMiddle #:MouseRight
    #:MouseScrollUp #:MouseScrollDown
@@ -92,7 +93,12 @@ Replace malformed input without consuming the first byte of the next character."
     ModShift
     ModAlt
     ModCtrl
-    ModAltShift)
+    ModAltShift
+    ModCtrlShift)
+
+  (declare ctrl-modifier? (Modifier -> Boolean))
+  (define (ctrl-modifier? modifier)
+    (or (== modifier ModCtrl) (== modifier ModCtrlShift)))
 
   ;;; Mouse
 
@@ -288,20 +294,17 @@ Returns (event next-pos)."
   (define (dispatch-csi-final params final-byte)
     "Map CSI final byte and parameters to an InputEvent."
     ;; Modifier is encoded as 1 + bitmask (Shift=1, Alt=2, Ctrl=4).
-    ;; Extract bits and pick highest-priority single modifier.
-    (let modifier = (match params
-                      ((Cons _ (Cons m _))
-                       (lisp (-> Modifier) (m)
-                         (cl:let ((bits (cl:if (cl:> m 1) (cl:1- m) 0)))
-                           (cl:cond
-                             ((cl:logbitp 2 bits) ModCtrl)
-                             ((cl:and (cl:logbitp 1 bits)
-                                      (cl:logbitp 0 bits))
-                              ModAltShift)
-                             ((cl:logbitp 1 bits) ModAlt)
-                             ((cl:logbitp 0 bits) ModShift)
-                             (cl:t ModNone)))))
-                      (_ ModNone)))
+    (let bits = (match params
+                  ((Cons _ (Cons m _)) (if (> m 1) (- m 1) 0))
+                  (_ 0)))
+    (let modifier = (match (mod bits 8)
+                      (0 ModNone)
+                      (1 ModShift)
+                      (2 ModAlt)
+                      (3 ModAltShift)
+                      (5 ModCtrlShift)
+                      ;; Ctrl takes precedence over Alt in unsupported combinations.
+                      (_ ModCtrl)))
     (cond
       ;; Arrows
       ((== final-byte 65) (IEvKey KeyUp modifier))
@@ -357,12 +360,7 @@ Returns (event next-pos)."
       ;; the modifier bits.  Extract the shift bit so we can map the
       ;; codepoint to the actual typed character.
       ((== final-byte 117)
-       (let raw-mod = (match params
-                        ((Cons _ (Cons m _)) m)
-                        (_ 0)))
-       (let shifted = (lisp (-> Boolean) (raw-mod)
-                        (cl:logbitp 0 (cl:if (cl:> raw-mod 1)
-                                             (cl:1- raw-mod) 0))))
+       (let shifted = (== (mod bits 2) 1))
        (match params
          ((Cons codepoint _)
           (cond
@@ -388,14 +386,14 @@ Returns (event next-pos)."
             ;; When shift is also held the codepoint is uppercased so
             ;; callers can distinguish e.g. Ctrl+z (undo) from Ctrl+Shift+z
             ;; (redo).
-            ((and (== modifier ModCtrl)
+            ((and (ctrl-modifier? modifier)
                   (and (>= codepoint 97) (<= codepoint 122)))
              (let actual = (if shifted
                                (%apply-shift-to-codepoint codepoint)
                                codepoint))
              (IEvKey (KeyCtrl (ufix-to-char actual)) ModCtrl))
             ;; Ctrl+\, Ctrl+], Ctrl+^, Ctrl+_ in kitty protocol.
-            ((and (== modifier ModCtrl)
+            ((and (ctrl-modifier? modifier)
                   (or (== codepoint 92) (== codepoint 93)
                       (or (== codepoint 94) (== codepoint 95))))
              (IEvKey (KeyCtrl (ufix-to-char codepoint)) ModCtrl))
@@ -431,6 +429,7 @@ Returns (event next-pos)."
     "Clear the Shift bit from a modifier (used after a Shift-applied codepoint)."
     (match m
       ((ModAltShift) ModAlt)
+      ((ModCtrlShift) ModCtrl)
       ((ModShift) ModNone)
       (_ m)))
 

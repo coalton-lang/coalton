@@ -467,7 +467,7 @@ Returns the next row after all drawn lines."
           (paredit:paredit-forward-join! buffer cs))
          ((== mod input:ModAltShift)
           (paredit:paredit-backward-leave! buffer cs))
-         ((== mod input:ModCtrl)
+         ((input:ctrl-modifier? mod)
           (cursor:cursor-move-word-right! gb cs))
          (True
           (cursor:cursor-move-right! gb cs))))
@@ -477,7 +477,7 @@ Returns the next row after all drawn lines."
           (paredit:paredit-forward-leave! buffer cs))
          ((== mod input:ModAltShift)
           (paredit:paredit-backward-join! buffer cs))
-         ((== mod input:ModCtrl)
+         ((input:ctrl-modifier? mod)
           (cursor:cursor-move-word-left! gb cs))
          (True
           (cursor:cursor-move-left! gb cs))))
@@ -495,7 +495,7 @@ Returns the next row after all drawn lines."
       ;; Balanced delete
       ((input:KeyBackspace)
        (cond
-         ((== mod input:ModCtrl)
+         ((input:ctrl-modifier? mod)
           (paredit:paredit-backspace-word! buffer cs))
          (True
           (paredit:paredit-backspace! buffer cs))))

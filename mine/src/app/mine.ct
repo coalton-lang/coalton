@@ -1997,6 +1997,15 @@ Return False, changing nothing, when no non-empty selection is active."
         (cl:t
          (mine/widget/input::%normalize-newlines-to-lf-cl text)))))
 
+  (declare %insert-editor-text! (buf:Buffer * cursor:CursorState * String -> Void))
+  (define (%insert-editor-text! buffer cs text)
+    "Insert at the cursor or replace the selection in one undo step."
+    (let tree = (buf:buffer-undo buffer))
+    (match (%active-selection-range (buf:buffer-gap buffer) cs)
+      ((Some (Tuple start end))
+       (ops:replace-range! buffer tree cs start end text (+ start (str:length text))))
+      ((None) (ops:insert-string! buffer tree cs text))))
+
   (declare paste-editor-text! (MineState * String -> Void))
   (define (paste-editor-text! st text)
     "Insert pasted text or replace the active selection as one editor edit."
@@ -2004,14 +2013,7 @@ Return False, changing nothing, when no non-empty selection is active."
       (match (mgr:bufmgr-current (.ms-bufmgr st))
         ((Some buf)
          (%commit-preview! st)
-         (let normalized = (%normalize-editor-paste buf text))
-         (let cs = (.ms-cursor st))
-         (match (%active-selection-range (buf:buffer-gap buf) cs)
-           ((Some (Tuple sel-start sel-end))
-            (ops:replace-range! buf (buf:buffer-undo buf) cs
-                                sel-start sel-end normalized (+ sel-start (str:length normalized))))
-           ((None)
-            (ops:insert-string! buf (buf:buffer-undo buf) cs normalized))))
+         (%insert-editor-text! buf (.ms-cursor st) (%normalize-editor-paste buf text)))
         ((None) (values)))))
 
   (declare paste-clipboard! (MineState -> Void))
@@ -2026,6 +2028,7 @@ Return False, changing nothing, when no non-empty selection is active."
     (match (mgr:bufmgr-current (.ms-bufmgr st))
       ((Some buf)
        (when (%structural-edit? st buf)
+         (cursor:cursor-release-shift-selection! (.ms-cursor st))
          (action buf)))
       ((None) (values))))
 
@@ -2260,7 +2263,7 @@ or when the package it names does not exist yet."
     (undo:with-undo-group! tree
       (fn () (cursor:cursor-position cs))
       (fn ()
-        (ops:insert-string! buffer tree cs newline)
+        (%insert-editor-text! buffer cs newline)
         (let pos = (cursor:cursor-position cs))
         (match (cursor:cursor-line-col cs gb)
           ((Tuple line _col)
@@ -2297,116 +2300,156 @@ or when the package it names does not exist yet."
     (let geometry = (layout:center-screen-geometry (.ml-center current-layout) content-x (fst size) (snd size)))
     (match (Tuple (mgr:bufmgr-current (.ms-bufmgr st)) (.cg-editor geometry))
       ((Tuple (Some buffer) (Some rect))
+       (cursor:cursor-release-shift-selection! (.ms-cursor st))
        (editor:editor-cursor-page! (.ms-editor st) (buf:buffer-gap buffer) (.ms-cursor st) rect down?))
       (_ (values))))
 
+  (declare %move-editor-cursor!
+    (MineState * input:Key * input:Modifier * (gap:GapBuffer * cursor:CursorState -> Void) -> Void))
+  (define (%move-editor-cursor! st key modifier motion)
+    (match (mgr:bufmgr-current (.ms-bufmgr st))
+      ((None) (values))
+      ((Some buffer)
+       (let cs = (.ms-cursor st))
+       (let gb = (buf:buffer-gap buffer))
+       (let from = (cursor:cursor-position cs))
+       (cond
+         ((or (== modifier input:ModShift) (== modifier input:ModCtrlShift))
+          (motion gb cs)
+          (cursor:cursor-extend-shift-selection! cs from))
+         (True
+          ;; Plain Left/Right collapse to the corresponding edge, without an extra step.
+          (match (Tuple3 key modifier (cursor:cursor-release-shift-selection! cs))
+            ((Tuple3 (input:KeyLeft) (input:ModNone) (Some anchor))
+             (cursor:cursor-move-to-buffer-position! gb cs (min from anchor)))
+            ((Tuple3 (input:KeyRight) (input:ModNone) (Some anchor))
+             (cursor:cursor-move-to-buffer-position! gb cs (max from anchor)))
+            (_ (motion gb cs))))))))
+
+  (declare %type-editor-char! (MineState * buf:Buffer * Char -> Void))
+  (define (%type-editor-char! st buffer ch)
+    (let cs = (.ms-cursor st))
+    (let edit = (match (Tuple (%structural-edit? st buffer) ch)
+                  ((Tuple (True) #\() paredit:paredit-open-paren!)
+                  ((Tuple (True) #\)) paredit:paredit-close-paren!)
+                  ((Tuple (True) #\[) paredit:paredit-open-bracket!)
+                  ((Tuple (True) #\]) paredit:paredit-close-bracket!)
+                  ((Tuple (True) #\") paredit:paredit-doublequote!)
+                  (_ (return (%insert-editor-text! buffer cs (into ch))))))
+    (match (%active-selection-range (buf:buffer-gap buffer) cs)
+      ((None)
+       (cursor:cursor-clear-selection! cs)
+       (edit buffer cs))
+      ((Some (Tuple start end))
+       ;; Let paredit see the context at the start of the replaced range.
+       (let tree = (buf:buffer-undo buffer))
+       (undo:with-undo-group! tree
+         (fn () (cursor:cursor-position cs))
+         (fn ()
+           (ops:replace-range! buffer tree cs start end "" start)
+           (edit buffer cs))))))
+
   (declare handle-editor-key (MineState * input:Key * input:Modifier -> Void))
-  (define (handle-editor-key st key mod)
+  (define (handle-editor-key st key modifier)
     "Handle a key event when the editor pane is focused."
-    ;; Backspace and Delete remove an active selection instead of a character.
+    (let cs = (.ms-cursor st))
+    (let move = (fn (motion) (%move-editor-cursor! st key modifier motion)))
+    (match key
+      ;; Arrow keys: Ctrl+Left/Right -> word motion, Alt+arrows -> paredit
+      ((input:KeyRight)
+       (cond
+         ((== modifier input:ModAlt)
+          (%paredit-if-lisp st
+                            (fn (buffer) (paredit-forward-join-and-indent! st buffer))))
+         ((== modifier input:ModAltShift)
+          (%paredit-if-lisp st
+                            (fn (buffer) (paredit:paredit-backward-leave! buffer cs))))
+         ((input:ctrl-modifier? modifier) (move cursor:cursor-move-word-right!))
+         (True (move cursor:cursor-move-right!))))
+      ((input:KeyLeft)
+       (cond
+         ((== modifier input:ModAlt)
+          (%paredit-if-lisp st
+                            (fn (buffer) (paredit:paredit-forward-leave! buffer cs))))
+         ((== modifier input:ModAltShift)
+          (%paredit-if-lisp st
+                            (fn (buffer) (paredit:paredit-backward-join! buffer cs))))
+         ((input:ctrl-modifier? modifier) (move cursor:cursor-move-word-left!))
+         (True (move cursor:cursor-move-left!))))
+      ((input:KeyUp)
+       (cond
+         ((== modifier input:ModAlt)
+          (%paredit-if-lisp st
+                            (fn (buffer) (paredit:paredit-shed! buffer cs))))
+         (True (move (fn (gb cursor) (editor:editor-cursor-move-up! (.ms-editor st) gb cursor))))))
+      ((input:KeyDown)
+       (cond
+         ((== modifier input:ModAlt)
+          (%paredit-if-lisp st
+                            (fn (buffer) (paredit:paredit-split! buffer cs))))
+         (True (move (fn (gb cursor) (editor:editor-cursor-move-down! (.ms-editor st) gb cursor))))))
+      ((input:KeyHome) (move cursor:cursor-move-to-line-start!))
+      ((input:KeyEnd) (move cursor:cursor-move-to-line-end!))
+
+      ;; Page movement uses the editor viewport, including wrapped rows.
+      ((input:KeyPageUp) (move-editor-page! st False))
+      ((input:KeyPageDown) (move-editor-page! st True))
+
+      ((input:KeyChar ch)
+       (cond
+         ((and (== ch #\Space) (== modifier input:ModCtrl))
+          (match (cursor:cursor-selection-anchor cs)
+            ((Some _) (cursor:cursor-clear-selection! cs))
+            ((None) (cursor:cursor-start-selection! cs))))
+         ((== modifier input:ModAlt)
+          ;; Quick Result evaluates the selection, if any.
+          (unless (== ch #\r) (cursor:cursor-clear-selection! cs))
+          (%commit-preview! st)
+          (handle-alt-key! st ch))
+         (True
+          (match (mgr:bufmgr-current (.ms-bufmgr st))
+            ((Some buf)
+             (%commit-preview! st)
+             (%type-editor-char! st buf ch))
+            ((None) (values))))))
+
+      ((input:KeyEnter)
+       (match (mgr:bufmgr-current (.ms-bufmgr st))
+         ((Some buf)
+          (%commit-preview! st)
+          (editor-newline! st buf))
+         ((None) (values))))
+
+      ((input:KeyCtrl #\c)
+       (when (copy-selection! st)
+         (status:statusbar-set-message! (.ms-status st) "Copied")))
+      ((input:KeyCtrl #\x)
+       (when (and (copy-selection! st) (%delete-editor-selection! st))
+         (status:statusbar-set-message! (.ms-status st) "Cut")))
+      ((input:KeyCtrl #\v) (paste-clipboard! st))
+
+      (_ (%handle-editor-edit! st key modifier))))
+
+  (declare %handle-editor-edit! (MineState * input:Key * input:Modifier -> Void))
+  (define (%handle-editor-edit! st key modifier)
     (when (and (match key
                  ((input:KeyBackspace) True)
                  ((input:KeyDelete) True)
                  (_ False))
                (%delete-editor-selection! st))
       (return (values)))
-    ;; Clear selection on editing keys (not movement, copy, cut, or Ctrl+Space).
-    ;; Paste keeps the selection so that it can replace it.
+    (cursor:cursor-clear-selection! (.ms-cursor st))
+    (%commit-preview! st)
     (match key
-      ((input:KeyUp) (values))
-      ((input:KeyDown) (values))
-      ((input:KeyLeft) (values))
-      ((input:KeyRight) (values))
-      ((input:KeyHome) (values))
-      ((input:KeyEnd) (values))
-      ((input:KeyPageUp) (values))
-      ((input:KeyPageDown) (values))
-      ((input:KeyCtrl #\c) (values))
-      ((input:KeyCtrl #\x) (values))
-      ((input:KeyCtrl #\v) (values))
-      ((input:KeyChar #\Space) (values))
-      (_ (cursor:cursor-clear-selection! (.ms-cursor st))
-         (%commit-preview! st)))
-    (match key
-      ;; Arrow keys: Ctrl+Left/Right -> word motion, Alt+arrows -> paredit
-      ((input:KeyRight)
-       (cond
-         ((== mod input:ModAlt)
-          (%paredit-if-lisp st
-                            (fn (buffer) (paredit-forward-join-and-indent! st buffer))))
-         ((== mod input:ModAltShift)
-          (%paredit-if-lisp st
-                            (fn (buffer) (paredit:paredit-backward-leave! buffer (.ms-cursor st)))))
-         ((== mod input:ModCtrl)
-          (match (mgr:bufmgr-current (.ms-bufmgr st))
-            ((Some buf) (cursor:cursor-move-word-right! (buf:buffer-gap buf) (.ms-cursor st)))
-            ((None) (values))))
-         (True
-          (match (mgr:bufmgr-current (.ms-bufmgr st))
-            ((Some buf) (cursor:cursor-move-right! (buf:buffer-gap buf) (.ms-cursor st)))
-            ((None) (values))))))
-      ((input:KeyLeft)
-       (cond
-         ((== mod input:ModAlt)
-          (%paredit-if-lisp st
-                            (fn (buffer) (paredit:paredit-forward-leave! buffer (.ms-cursor st)))))
-         ((== mod input:ModAltShift)
-          (%paredit-if-lisp st
-                            (fn (buffer) (paredit:paredit-backward-join! buffer (.ms-cursor st)))))
-         ((== mod input:ModCtrl)
-          (match (mgr:bufmgr-current (.ms-bufmgr st))
-            ((Some buf) (cursor:cursor-move-word-left! (buf:buffer-gap buf) (.ms-cursor st)))
-            ((None) (values))))
-         (True
-          (match (mgr:bufmgr-current (.ms-bufmgr st))
-            ((Some buf) (cursor:cursor-move-left! (buf:buffer-gap buf) (.ms-cursor st)))
-            ((None) (values))))))
-      ((input:KeyUp)
-       (cond
-         ((== mod input:ModAlt)
-          (%paredit-if-lisp st
-                            (fn (buffer) (paredit:paredit-shed! buffer (.ms-cursor st)))))
-         (True
-          (match (mgr:bufmgr-current (.ms-bufmgr st))
-            ((Some buf)
-             (editor:editor-cursor-move-up! (.ms-editor st)
-                                            (buf:buffer-gap buf)
-                                            (.ms-cursor st)))
-            ((None) (values))))))
-      ((input:KeyDown)
-       (cond
-         ((== mod input:ModAlt)
-          (%paredit-if-lisp st
-                            (fn (buffer) (paredit:paredit-split! buffer (.ms-cursor st)))))
-         (True
-          (match (mgr:bufmgr-current (.ms-bufmgr st))
-            ((Some buf)
-             (editor:editor-cursor-move-down! (.ms-editor st)
-                                              (buf:buffer-gap buf)
-                                              (.ms-cursor st)))
-            ((None) (values))))))
-      ((input:KeyHome)
-       (match (mgr:bufmgr-current (.ms-bufmgr st))
-         ((Some buf) (cursor:cursor-move-to-line-start! (buf:buffer-gap buf) (.ms-cursor st)))
-         ((None) (values))))
-      ((input:KeyEnd)
-       (match (mgr:bufmgr-current (.ms-bufmgr st))
-         ((Some buf) (cursor:cursor-move-to-line-end! (buf:buffer-gap buf) (.ms-cursor st)))
-         ((None) (values))))
-
-      ;; Page movement uses the editor viewport, including wrapped rows.
-      ((input:KeyPageUp) (move-editor-page! st False))
-      ((input:KeyPageDown) (move-editor-page! st True))
-
       ;; Backspace: use paredit in Lisp/Coalton modes
       ((input:KeyBackspace)
        (match (mgr:bufmgr-current (.ms-bufmgr st))
          ((Some buf)
           (cond
-            ((== mod input:ModAlt)
+            ((== modifier input:ModAlt)
              (when (%structural-edit? st buf)
                (paredit:paredit-delete-enclosing! buf (.ms-cursor st))))
-            ((== mod input:ModCtrl)
+            ((input:ctrl-modifier? modifier)
              (cond
                ((%structural-edit? st buf)
                 (paredit:paredit-backspace-word! buf (.ms-cursor st)))
@@ -2427,11 +2470,6 @@ or when the package it names does not exist yet."
             (True
              (ops:delete-forward! buf (buf:buffer-undo buf) (.ms-cursor st)))))
          ((None) (values))))
-      ;; Enter
-      ((input:KeyEnter)
-       (match (mgr:bufmgr-current (.ms-bufmgr st))
-         ((Some buf) (editor-newline! st buf))
-         ((None) (values))))
       ;; Tab: reindent in Lisp-like modes, insert spaces elsewhere.
       ((input:KeyTab)
        (match (mgr:bufmgr-current (.ms-bufmgr st))
@@ -2450,41 +2488,6 @@ or when the package it names does not exist yet."
             ((None)
              (ops:insert-string! buf (buf:buffer-undo buf) (.ms-cursor st) "  "))))
          ((None) (values))))
-
-      ;; Printable characters
-      ((input:KeyChar ch)
-       (let cs = (.ms-cursor st))
-       (cond
-         ((and (== ch #\Space) (== mod input:ModCtrl))
-          (match (cursor:cursor-selection-anchor cs)
-            ((Some _) (cursor:cursor-clear-selection! cs))
-            ((None) (cursor:cursor-start-selection! cs))))
-         ((== mod input:ModAlt) (handle-alt-key! st ch))
-         (True
-          (match (mgr:bufmgr-current (.ms-bufmgr st))
-            ((Some buf)
-             (match (Tuple (%structural-edit? st buf) ch)
-               ((Tuple (True) #\() (paredit:paredit-open-paren! buf cs))
-               ((Tuple (True) #\)) (paredit:paredit-close-paren! buf cs))
-               ((Tuple (True) #\[) (paredit:paredit-open-bracket! buf cs))
-               ((Tuple (True) #\]) (paredit:paredit-close-bracket! buf cs))
-               ((Tuple (True) #\") (paredit:paredit-doublequote! buf cs))
-               (_ (ops:insert-char! buf (buf:buffer-undo buf) cs ch))))
-            ((None) (values))))))
-
-      ;; Ctrl+c -> copy selection to clipboard
-      ((input:KeyCtrl #\c)
-       (when (copy-selection! st)
-         (status:statusbar-set-message! (.ms-status st) "Copied")))
-
-      ;; Ctrl+x -> cut selection to clipboard
-      ((input:KeyCtrl #\x)
-       (when (and (copy-selection! st) (%delete-editor-selection! st))
-         (status:statusbar-set-message! (.ms-status st) "Cut")))
-
-      ;; Ctrl+v -> paste from clipboard
-      ((input:KeyCtrl #\v)
-       (paste-clipboard! st))
 
       ;; Ctrl+z -> undo
       ((input:KeyCtrl #\z)

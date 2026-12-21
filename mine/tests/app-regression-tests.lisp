@@ -141,6 +141,91 @@
                 "Redo did not restore changed text")
         (%check (buf:buffer-dirty? buffer) "Redo after save was incorrectly clean")))))
 
+(defun check-editor-shift-selection-keys ()
+  (with-test-directory (directory)
+    (let* ((state (%test-state))
+           (handler (app::make-handler state (%test-terminal 80 24)))
+           (cs (mine/app/state:get-cursor-state state)))
+      (app::open-loose-file! state (namestring (merge-pathnames "words.lisp" directory)))
+      (let ((gb (buf:buffer-gap (%test-current-buffer state))))
+        (gap:gap-reset! gb "(foo-bar baz)")
+        (flet ((press (csi point anchor)
+                 (let* ((bytes (map 'vector #'char-code (format nil "~C[~A" (code-char 27) csi)))
+                        (event (first (coalton-prelude:fst (input:parse-input bytes)))))
+                   (funcall handler (coalton-impl/runtime/optional:unwrap-cl-some
+                                     (app::input-event-to-event event))))
+                 (%check (and (= point (cursor:cursor-position cs))
+                              (eql anchor (app::%coalton-optional-value-or-nil
+                                           (cursor:cursor-selection-anchor cs))))
+                         "CSI ~A did not leave point at ~D and anchor at ~S" csi point anchor)))
+          (press "1;5C" 8 nil)     ; Ctrl+Right
+          (press "1;6C" 12 8)      ; Ctrl+Shift+Right
+          (press "1;2D" 11 8)      ; Shift+Left shrinks the selection
+          (press "D" 8 nil)        ; Left collapses to the start
+          (press "57350;6u" 1 8)   ; Ctrl+Shift+Left via CSI u
+          (press "C" 8 nil)        ; Right collapses to the end
+          (press "32;5u" 8 8)      ; Ctrl+Space
+          (press "1;2C" 9 8)
+          (press "1;5C" 12 8)      ; the explicit mark survives unshifted motion
+          (press "32;5u" 12 nil)
+          (press "1;4C" 12 nil)    ; Alt+Shift+Right still leaves the first form
+          (%check (string= "foo-bar (baz)" (gap:gap-to-string gb))
+                  "Alt+Shift+Right did not perform a structural edit"))))))
+
+(defun check-editor-shift-selection-rows ()
+  (with-test-directory (directory)
+    (let* ((state (%test-state))
+           (cs (mine/app/state:get-cursor-state state))
+           (ep (mine/app/state:get-editor-pane state)))
+      (app::open-loose-file! state (namestring (merge-pathnames "rows.txt" directory)))
+      (let ((gb (buf:buffer-gap (%test-current-buffer state))))
+        (gap:gap-reset! gb (format nil "abcdefghijkl~C~%q" #\Return))
+        (mine/pane/editor:editor-pane-toggle-line-wrap! ep)
+        (cursor:cursor-move-to-buffer-position! gb cs 2)
+        (mine/pane/editor:editor-pane-ensure-visible! ep cs gb (wt:Rect 0 0 11 3))
+        (flet ((shift (key) (app::handle-editor-key state key input:ModShift))
+               (anchor () (app::%coalton-optional-value-or-nil (cursor:cursor-selection-anchor cs))))
+          (shift input:KeyDown)
+          (%check (and (eql 2 (anchor)) (= 10 (cursor:cursor-position cs)))
+                  "Shift+Down did not move by one wrapped row")
+          (shift input:KeyUp)
+          (%check (and (null (anchor)) (= 2 (cursor:cursor-position cs)))
+                  "Moving back to the anchor left a selection")
+          (shift input:KeyHome)
+          (%check (and (eql 2 (anchor)) (zerop (cursor:cursor-position cs)))
+                  "Shift+Home did not select to the start of the line")
+          (shift input:KeyEnd)
+          (shift input:KeyRight)
+          (app::handle-editor-key state input:KeyDelete input:ModNone)
+          (%check (string= "abq" (gap:gap-to-string gb))
+                  "Selection across the anchor did not include the whole CRLF"))))))
+
+(defun check-editor-typing-replaces-selection ()
+  (with-test-directory (directory)
+    (let* ((state (%test-state))
+           (cs (mine/app/state:get-cursor-state state)))
+      (app::open-loose-file! state (namestring (merge-pathnames "typing.lisp" directory)))
+      (let* ((buffer (%test-current-buffer state))
+             (gb (buf:buffer-gap buffer)))
+        (gap:gap-reset! gb "(alpha beta)")
+        (cursor:cursor-move-to-buffer-position! gb cs 6)
+        (app::handle-editor-key state input:KeyLeft input:ModCtrlShift)
+        (app::handle-editor-key state (input:KeyChar #\x) input:ModNone)
+        (%check (and (string= "(x beta)" (gap:gap-to-string gb))
+                     (= 2 (cursor:cursor-position cs))
+                     (coalton-impl/runtime/optional:cl-none-p (cursor:cursor-selection-anchor cs)))
+                "Typing did not replace the backward selection and clear it")
+        (ops:undo! buffer cs)
+        (%check (and (string= "(alpha beta)" (gap:gap-to-string gb)) (= 1 (cursor:cursor-position cs)))
+                "Undo did not restore the original word and cursor in one step")
+        (app::handle-editor-key state input:KeyRight input:ModCtrlShift)
+        (app::handle-editor-key state (input:KeyChar #\() input:ModNone)
+        (%check (and (string= "(() beta)" (gap:gap-to-string gb)) (= 2 (cursor:cursor-position cs)))
+                "Typing over a selection bypassed structural editing")
+        (ops:undo! buffer cs)
+        (%check (and (string= "(alpha beta)" (gap:gap-to-string gb)) (= 6 (cursor:cursor-position cs)))
+                "Undo did not restore the selection's contents before delimiter pairing")))))
+
 (defun check-editor-delete-keys-remove-selection ()
   (with-test-directory (directory)
     (let* ((state (%test-state))
@@ -845,6 +930,9 @@
                   check-debugger-input-transition-and-invalid-restart
                   check-hint-results-stay-with-their-own-request
                   check-editor-undo-redo-after-save-is-dirty
+                  check-editor-shift-selection-keys
+                  check-editor-shift-selection-rows
+                  check-editor-typing-replaces-selection
                   check-editor-delete-keys-remove-selection
                   check-editor-paste-replaces-selection
                   check-terminal-paste-follows-focus
