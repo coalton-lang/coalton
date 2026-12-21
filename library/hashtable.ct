@@ -18,7 +18,6 @@
    #:set!
    #:remove!
    #:count
-   #:foreach
    #:entries
    #:keys
    #:values-iter
@@ -101,7 +100,7 @@
 
   (declare entries (HashTable :key :value -> iter:Iterator (Tuple :key :value)))
   (define (entries table)
-    "Returns the key-values pairs as a list."
+    "Return an iterator over the key-value pairs in `table`."
     (let lisp-iter = (lisp (:clonable t) (-> :a) (table) (shim:custom-hash-table-iter table)))
     (iter:new
      (fn ()
@@ -114,7 +113,7 @@
 
   (declare keys (HashTable :key :value -> iter:Iterator :key))
   (define (keys table)
-    "Returns the keys in TABLE as a list"
+    "Return an iterator over the keys in `table`."
     (let lisp-iter = (lisp (:clonable t) (-> :a) (table) (shim:custom-hash-table-iter table)))
     (iter:new
      (fn ()
@@ -128,7 +127,7 @@
 
   (declare values-iter (HashTable :key :value -> iter:Iterator :value))
   (define (values-iter table)
-    "Returns the values in TABLE as a list"
+    "Return an iterator over the values in `table`."
     (let lisp-iter = (lisp (:clonable t) (-> :a) (table) (shim:custom-hash-table-iter table)))
     (iter:new
      (fn ()

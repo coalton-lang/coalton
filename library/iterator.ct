@@ -30,7 +30,6 @@
    #:repeat
    #:repeat-for
    #:once
-   #:char-range
    #:interleave!
    #:zip!
    #:zip-with!
