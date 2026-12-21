@@ -116,7 +116,25 @@
   (let (values added old) =
     (hashmap:update removed missing (fn (v) (values (Some 40) v))))
   (is (== None old))
-  (is (== [a => 11 c => 30 missing => 40] added)))
+  (is (== [a => 11 c => 30 missing => 40] added))
+  (is (== (the (List Integer) [3 3 2 3])
+          (map hashmap:count [m changed removed added]))))
+
+(define-test hashmap-count-across-edits ()
+  (let original = (the (hashmap:HashMap Integer Integer)
+                       [i => i :for i :below 128]))
+  (let (values inserted _) =
+    (hashmap:update original 128 (fn (v) (values (Some 128) v))))
+  (let replaced = (hashmap:insert inserted 1 42))
+  (let (values deleted _) =
+    (hashmap:update replaced 64 (fn (v) (values None v))))
+  (let removed = (hashmap:remove deleted 2))
+  (is (== 128 (hashmap:count original)))
+  (is (== 129 (hashmap:count inserted)))
+  (is (== 129 (hashmap:count replaced)))
+  (is (== 128 (hashmap:count deleted)))
+  (is (== 127 (hashmap:count removed)))
+  (is (== 127 (hashmap:count (map 1+ removed)))))
 
 (define-test hashmap-update-test ()
   ;; Update protocol
