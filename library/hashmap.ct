@@ -14,7 +14,6 @@
    (#:bits #:coalton/bits)
    (#:cell #:coalton/cell)
    (#:iter #:coalton/iterator)
-   (#:list #:coalton/list)
    (#:math #:coalton/math)
    (#:show #:coalton/show)
    (#:util #:coalton-impl/runtime)
@@ -52,13 +51,25 @@
     (HmEntry :key :value))
 
   (define-type (HmNode :key :value)
-    "Node of Hashmap can be a Leaf (single entry), Bud (two entries),
-Chain (mutiple entries), or Tree.  Chain is only used at the root
-of empty hashmap, or nodes at the maximum depth."
+    "A Leaf has one entry and a Bud has two. A Chain or Tree caches the
+number of entries below it, not the number of child slots. Chains occur
+only at maximum depth and at the root of an empty map."
     (Leaf (HmEntry :key :value))
     (Bud (HmEntry :key :value) (HmEntry :key :value))
-    (Chain (List (HmEntry :key :value)))
-    (Tree U32 (arr:LispArray (HmNode :key :value))))
+    (Chain (List (HmEntry :key :value)) UFix)
+    (Tree U32 (arr:LispArray (HmNode :key :value)) UFix))
+
+  (declare empty-node (HmNode :k :v))
+  (define empty-node (Chain Nil 0))
+
+  (inline)
+  (declare node-count (HmNode :k :v -> UFix))
+  (define (node-count node)
+    (match node
+      ((Leaf _) 1)
+      ((Bud _ _) 2)
+      ((Chain _ n) n)
+      ((Tree _ _ n) n)))
 
   ;; We don't use a struct so that the accessor to the internal data
   ;; element (in this case, ROOT) won't appear exported in the docs.
@@ -195,11 +206,11 @@ of empty hashmap, or nodes at the maximum depth."
   (define (unchanged? a b)
     (lisp (:clonable t :flushable t) (-> Boolean) (a b) (cl:eq a b)))
 
-  (declare chain-entries (HmNode :k :v -> List (HmEntry :k :v)))
+  (declare chain-entries (HmNode :k :v -> (List (HmEntry :k :v)) * UFix))
   (define (chain-entries node)
     (match node
-      ((Chain es) es)
-      (_ (lisp (:clonable t) (-> :a) (node)
+      ((Chain es n) (values es n))
+      (_ (lisp (:clonable t) (-> :a * :b) (node)
            (util:coalton-bug "Chain expected, but got ~s" node)))))
 
   (declare chain-update (Eq :k => HmNode :k :v * :k
@@ -208,38 +219,39 @@ of empty hashmap, or nodes at the maximum depth."
   (define (chain-update node key f)
     "Apply `f` once at the matching entry or the end of the chain.
 Share the untouched suffix and preserve the entire chain on a no-op."
-    (let entries = (chain-entries node))
+    (let (values entries n) = (chain-entries node))
     (let ((walk
             (fn (xs)
               (match xs
                 ((Nil)
                  (let (values replacement aux) = (f None))
-                 (values (into replacement) aux))
+                 (match replacement
+                   ((None) (values Nil n aux))
+                   ((Some entry) (values (Cons entry Nil) (1+ n) aux))))
                 ((Cons entry rest)
                  (cond
                    ((== key (entry-key entry))
                     (let (values replacement aux) = (f (Some entry)))
                     (match replacement
-                      ((None) (values rest aux))
+                      ((None) (values rest (1- n) aux))
                       ((Some new)
-                       (values (if (unchanged? entry new) xs (Cons new rest)) aux))))
+                       (values (if (unchanged? entry new) xs (Cons new rest)) n aux))))
                    (True
-                    (let (values tail aux) = (walk rest))
-                    (values (if (unchanged? rest tail) xs (Cons entry tail)) aux))))))))
-      (let (values updated aux) = (walk entries))
-      (values (if (unchanged? entries updated) node (Chain updated)) aux)))
+                    (let (values tail size aux) = (walk rest))
+                    (values (if (unchanged? rest tail) xs (Cons entry tail)) size aux))))))))
+      (let (values updated size aux) = (walk entries))
+      (values (if (unchanged? entries updated) node (Chain updated size)) aux)))
 
-  (declare tree-insert (U32 * (arr:LispArray (HmNode :k :v)) * UFix * (HmNode :k :v)
-                            -> (HmNode :k :v)))
-  (define (tree-insert mask array index elt)
-    "Returns a new tree node out of MASK and ARRAY, plus ELT
-being inserted at INDEX. If the array already has the
-entry with INDEX, the entry is replaced."
-    (let size = (arr:length array))
-    (let newsize = (if (tree-has-entry? mask index)
-                       size
-                       (+ size 1)))
-    (let newarray = (arr:make-uninitialized newsize))
+  (declare tree-insert (U32 * (arr:LispArray (HmNode :k :v)) * UFix * UFix
+                            * HmNode :k :v -> HmNode :k :v))
+  (define (tree-insert mask array n index elt)
+    "Insert or replace the child at `index` in a tree of `n` entries."
+    (let present? = (tree-has-entry? mask index))
+    (let old-count = (if present?
+                         (node-count (arr:aref array (index->pos mask index)))
+                         0))
+    (let len = (arr:length array))
+    (let newarray = (arr:make-uninitialized (if present? len (1+ len))))
     (let newmask = (mask-set mask index))
     (dotimes (i max-arity)
       (when (tree-has-entry? newmask i)
@@ -252,17 +264,17 @@ entry with INDEX, the entry is replaced."
               (progn
                 (arr:set! newarray newpos (arr:aref array oldpos))
                 (values))))))
-    (Tree newmask newarray))
+    (Tree newmask newarray (+ (- n old-count) (node-count elt))))
 
-  (declare tree-delete (U32 * (arr:LispArray (HmNode :k :v)) * UFix
+  (declare tree-delete (U32 * (arr:LispArray (HmNode :k :v)) * UFix * UFix
                             -> HmNode :k :v))
-  (define (tree-delete mask array index)
-    "Removes the entry of INDEX-th entry from the array.  The caller must
-ensure the entry exists.  Returns an updated node."
+  (define (tree-delete mask array n index)
+    "Remove the existing child at `index` from a tree of `n` entries."
     (let len = (arr:length array))
     (let newtree =
       (fn ()
-        (let ((newmask (mask-clear mask index))
+        (let ((removed (arr:aref array (index->pos mask index)))
+              (newmask (mask-clear mask index))
               (newarray (arr:make-uninitialized (1- len))))
           (dotimes (i max-arity)
             (when (tree-has-entry? newmask i)
@@ -271,9 +283,9 @@ ensure the entry exists.  Returns an updated node."
                 (progn
                   (arr:set! newarray newpos (arr:aref array oldpos))
                   (values)))))
-          (Tree newmask newarray))))
+          (Tree newmask newarray (- n (node-count removed))))))
     (cond
-      ((== len 1) (Chain Nil))          ; this is the last entry
+      ((== len 1) empty-node)          ; this is the last entry
       ((== len 2)
        ;; If we get 2-entry array and the remaining branch is Leaf,
        ;; we can eliminate the Tree node.
@@ -289,7 +301,7 @@ ensure the entry exists.  Returns an updated node."
     "Create a new tree with ENTRY as a sole branch.  The caller will add a
 new entry to the returned node."
     (let ((ind1 (trie-index (hbits (entry-key entry)) depth)))
-      (Tree (index->mask ind1) (arr:make 1 (Leaf entry)))))
+      (Tree (index->mask ind1) (arr:make 1 (Leaf entry)) 1)))
 
   (define (new-tree-2 depth entry1 entry2)
     "Create a new tree with ENTRY1 and ENTRY2 as branches.  The caller will add
@@ -297,8 +309,8 @@ a new entry."
     (let ((ind1 (trie-index (hbits (entry-key entry1)) depth))
           (ind2 (trie-index (hbits (entry-key entry2)) depth)))
       (if (== ind1 ind2)
-          (Tree (index->mask ind1) (arr:make 1 (Bud entry1 entry2)))
-          (let ((arr (arr:make 2 (Chain Nil)))
+          (Tree (index->mask ind1) (arr:make 1 (Bud entry1 entry2)) 2)
+          (let ((arr (arr:make 2 empty-node))
                 (mask (bits:or (index->mask ind1) (index->mask ind2))))
             (cond ((< ind1 ind2)
                    (arr:set! arr 0 (Leaf entry1))
@@ -308,36 +320,28 @@ a new entry."
                    (arr:set! arr 0 (Leaf entry2))
                    (arr:set! arr 1 (Leaf entry1))
                    (values)))
-            (Tree mask arr)))))
+            (Tree mask arr 2)))))
 
   ;; API
   (declare empty (HashMap :k :v))
   (define empty
     "An empty HashMap"
-    (HashMap (Chain Nil)))
+    (HashMap empty-node))
 
   ;; API
   (declare empty? (HashMap :k :v -> Boolean))
   (define (empty? hm)
     "Returns True if a hashmap HM is empty, False if not."
     (match (root hm)
-      ((Chain (Nil)) True)
+      ((Chain (Nil) _) True)
       (_ False)))
 
   ;; API
-  ;; TODO: We can cache the # of entries in Tree node to avoid scanning
-  ;; the entire tree every time.
+  (inline)
   (declare count (HashMap :k :v -> Integer))
   (define (count hm)
-    "Returns the number of entries in HM."
-    (let ((walk (fn (node)
-                  (match node
-                    ((Leaf _) 1)
-                    ((Bud _ _) 2)
-                    ((Chain lis) (list:length lis))
-                    ((Tree _ array)
-                     (fold (fn (sum elt) (+ sum (walk elt))) 0 array))))))
-      (into (walk (root hm)))))
+    "Return the number of entries in `hm` in constant time."
+    (into (node-count (root hm))))
 
   ;; API
   (declare lookup (Hash :k => HashMap :k :v * :k -> Optional :v))
@@ -355,10 +359,10 @@ a new entry."
          (cond ((== key k1) (Some v1))
                ((== key k2) (Some v2))
                (True None)))
-        ((Chain es)
+        ((Chain es _)
          (map entry-value (iter:find! (fn (e) (== key (entry-key e)))
                                       (iter:into-iter es))))
-        ((Tree mask arr)
+        ((Tree mask arr _)
          (let ind = (trie-index hb depth))
          (if (tree-has-entry? mask ind)
              (search (+ depth 1) (arr:aref arr (index->pos mask ind)))
@@ -378,11 +382,11 @@ a new entry."
 `hb` is (hbits key)."
     (assert (<= depth max-depth))
     (match node
-      ((Chain (Nil))  ; only happens on previously empty hashmap
+      ((Chain (Nil) _)  ; only happens on previously empty hashmap
        (match mode
          ((ReplaceOp) node) ; replace does nothing here
          (_ (Leaf (HmEntry key val)))))
-      ((Chain _)
+      ((Chain _ _)
        (let new = (Some (HmEntry key val)))
        (let (values updated _) =
          (chain-update node key
@@ -401,7 +405,7 @@ a new entry."
              ((== depth max-depth)
               (match mode
                 ((ReplaceOp) node)
-                (_ (Chain (make-list (HmEntry key val) entry)))))
+                (_ (Chain [(HmEntry key val) entry] 2))))
              (True
               (match mode
                 ((ReplaceOp) node)
@@ -418,8 +422,7 @@ a new entry."
              ((== depth max-depth)
               (match mode
                 ((ReplaceOp) node)
-                (_ (Chain (make-list (HmEntry key val)
-                                     entry1 entry2)))))
+                (_ (Chain [(HmEntry key val) entry1 entry2] 3))))
              (True
               ;; delegate to the Tree branch
               (match mode
@@ -427,43 +430,43 @@ a new entry."
                 (_ (%insertion mode depth hb
                                (new-tree-2 depth entry1 entry2)
                                key val))))))
-      ((Tree mask arr)
+      ((Tree mask arr n)
        (let ind = (trie-index hb depth))
        (if (tree-has-entry? mask ind)
            (let ((newelt (%insertion mode (1+ depth) hb
                                      (arr:aref arr (index->pos mask ind))
                                      key val)))
-             (tree-insert mask arr ind newelt))
+             (tree-insert mask arr n ind newelt))
            (match mode
              ((ReplaceOp) node) ; noop
              (_ (let ((newelt (Leaf (HmEntry key val))))
-                  (tree-insert mask arr ind newelt))))))))
+                  (tree-insert mask arr n ind newelt))))))))
 
   (declare %removal (Hash :k => UFix * UFix * HmNode :k :v * :k
                           -> HmNode :k :v))
   (define (%removal depth hb node key)
     (match node
-      ((Chain _)
+      ((Chain _ _)
        (let (values updated _) = (chain-update node key (fn (_) (values None Unit))))
        updated)
       ((Leaf (HmEntry k _))
        (if (== key k)
-           (Chain Nil)
+           empty-node
            node))
       ((Bud entry1 entry2)
        (cond ((== key (entry-key entry1)) (Leaf entry2))
              ((== key (entry-key entry2)) (Leaf entry1))
              (True node)))
-      ((Tree mask arr)
+      ((Tree mask arr n)
        (let ind = (trie-index hb depth))
        (if (tree-has-entry? mask ind)
            (let ((sub (arr:aref arr (index->pos mask ind))))
              (match (%removal (+ depth 1) hb sub key)
-               ((Chain (Nil)) (tree-delete mask arr ind))
+               ((Chain (Nil) _) (tree-delete mask arr n ind))
                (newsub
                 (if (unchanged? sub newsub)
                     node
-                    (tree-insert mask arr ind newsub)))))
+                    (tree-insert mask arr n ind newsub)))))
            node))))
 
   ;; API
@@ -499,7 +502,7 @@ removed.  If HM does not contain an entry with KEY, HM is returned as is."
     (if (empty? hm)
         hm
         (match (%removal 0 (hbits key) (root hm) key)
-          ((Chain (Nil)) empty)
+          ((Chain (Nil) _) empty)
           (newroot
            (if (unchanged? (root hm) newroot)
                hm
@@ -516,22 +519,19 @@ if `key` is absent. `f` returns an optional replacement and an auxiliary
 result. A replacement of `None` removes the entry; `Some` inserts or
 replaces it. Return the updated map and the auxiliary result as two values."
     (let ((hb (hbits key))
-          ;; walk may return (Chain Nil) to indicate the sole node is
-          ;; deleted.
-          ;;(declare walk (Hash :k => UFix -> HmNode :k :v
-          ;;                    -> (HmNode :k :v) * :a))
+          ;; An empty node tells the parent to drop the child.
           (walk
             (fn (depth node)
               (assert (<= depth max-depth))
               (match node
-                ((Chain (Nil))  ; only happens on previously empty hashmap
+                ((Chain (Nil) _)  ; only happens on previously empty hashmap
                  (let (values replacement aux) = (f None))
                  (match replacement
                    ((None)
                     (values node aux))
                    ((Some newval)
                     (values (Leaf (HmEntry key newval)) aux))))
-                ((Chain _)
+                ((Chain _ _)
                  (assert (== depth max-depth))
                  (chain-update node key
                                (fn (entry)
@@ -543,7 +543,7 @@ replaces it. Return the updated map and the auxiliary result as two values."
                        (let (values replacement aux) = (f (Some (entry-value entry))))
                        (match replacement
                          ((None)        ; delete
-                          (values (Chain nil) aux))
+                          (values empty-node aux))
                          ((Some newval) ; replace
                           (values (Leaf (HmEntry key newval)) aux))))
                      (progn
@@ -575,7 +575,7 @@ replaces it. Return the updated map and the auxiliary result as two values."
                             ((Some newval) ; insert
                              (values (%insertion InsertOp depth hb node key newval)
                                      aux)))))))
-                ((Tree mask arr)
+                ((Tree mask arr n)
                  (let ind = (trie-index hb (as UFix depth)))
                  (if (tree-has-entry? mask ind)
                      (progn
@@ -583,17 +583,17 @@ replaces it. Return the updated map and the auxiliary result as two values."
                          (walk (as UFix (1+ depth))
                                (arr:aref arr (index->pos mask ind))))
                        (match rnode
-                         ((Chain (Nil)) ; branch is deleted
-                          (values (tree-delete mask arr ind) aux))
+                         ((Chain (Nil) _) ; branch is deleted
+                          (values (tree-delete mask arr n ind) aux))
                          (_ ; branch is updated
-                          (values (tree-insert mask arr ind rnode) aux))))
+                          (values (tree-insert mask arr n ind rnode) aux))))
                      (progn
                        (let (values replacement aux) = (f None))
                        (match replacement
                          ((None) ; no-op
                           (values node aux))
                          ((Some newval) ; insert
-                          (values (tree-insert mask arr ind
+                          (values (tree-insert mask arr n ind
                                                (Leaf (HmEntry key newval)))
                                   aux)))))))))
           )
@@ -628,17 +628,17 @@ new value, if the key was found."
   (declare %map ((:v -> :w) * HmNode :k :v -> HmNode :k :w))
   (define (%map f node)
     (match node
-      ((Chain es) (Chain (map (fn (entry) (%fmap-entry f entry)) es)))
+      ((Chain es n) (Chain (map (fn (entry) (%fmap-entry f entry)) es) n))
       ((Leaf entry) (Leaf (%fmap-entry f entry)))
       ((Bud entry1 entry2) (Bud (%fmap-entry f entry1)
                                 (%fmap-entry f entry2)))
-      ((Tree mask arr)
+      ((Tree mask arr n)
        (let newarr = (arr:make-uninitialized (arr:length arr)))
        (dotimes (i (arr:length arr))
          (progn
            (arr:set! newarr i (%map f (arr:aref arr i)))
            (values)))
-       (Tree mask newarr))))
+       (Tree mask newarr n))))
 
   ;; Iterator
   (declare make-generator (HashMap :k :v * (:k * :v -> :a)
@@ -658,18 +658,18 @@ new value, if the key was found."
       (fn ()
         (rec %loop ()
           (match (cell:read current)
-            ((Chain (Nil))
+            ((Chain (Nil) _)
              (if (next!?) (%loop) None))
-            ((Chain (Cons (HmEntry k v) es))
-             (cell:write! current (Chain es))
+            ((Chain (Cons (HmEntry k v) es) n)
+             (cell:write! current (Chain es (1- n)))
              (Some (f k v)))
             ((Leaf (HmEntry k v))
-             (cell:write! current (Chain Nil))
+             (cell:write! current empty-node)
              (Some (f k v)))
             ((Bud (HmEntry k v) entry2)
              (cell:write! current (Leaf entry2))
              (Some (f k v)))
-            ((Tree _ array)
+            ((Tree _ array _)
              (if (== (cell:read current-ind) (arr:length array))
                  (if (next!?) (%loop) None)
                  (let ((i (cell:read current-ind)))
@@ -841,13 +841,13 @@ but not in both."
                      (cl:format cl:t "~vABud: ~W~%"
                                 indent #\space (cl:list entry1 entry2))
                      (cl:values))))
-                ((Chain es)
+                ((Chain es _)
                  (lisp (:clonable t) (-> Void) (es indent)
                    (cl:progn
                      (cl:format cl:t "~vAChain: ~W~%"
                                 indent #\space es)
                      (cl:values))))
-                ((Tree mask arr)
+                ((Tree mask arr _)
                  (lisp (:clonable t) (-> Void) (mask indent arr)
                    (cl:progn
                      (cl:format cl:t "~vATree[~D]: ~32,'0B~%"
