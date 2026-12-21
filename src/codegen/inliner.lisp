@@ -160,30 +160,8 @@ keyword default to be considered small enough to inline.")
 (defun small-default-p (expr &key allow-calls)
   "Bound duplicated code, including after a later pass resolves more calls.
 A call-free default cannot in turn expand another keyword template."
-  (let ((budget +keyword-default-inline-budget+))
-    (labels ((spend ()
-               (when (minusp (decf budget)) (return-from small-default-p nil)))
-             (count-form (form)
-               (when (consp form)
-                 (spend)
-                 (count-form (car form))
-                 (count-form (cdr form)))))
-      (traverse:traverse
-       expr
-       (list (traverse:action (:before ast:node n)
-               (spend)
-               (typecase n
-                 (ast:node-abstraction (return-from small-default-p nil))
-                 ((or ast:node-application ast:node-direct-application)
-                  (unless (and allow-calls (null (getf (ast:node-properties n) :inline-default))
-                               (not (ast:keyword-invocation-p n)))
-                    (return-from small-default-p nil)))
-                 (ast:node-lisp
-                  (unless (getf (ast:node-lisp-options n) ':clonable)
-                    (return-from small-default-p nil))
-                  (count-form (ast:node-lisp-form n))))
-               (values))))
-      t)))
+  (transformations:small-inlineable-body-p expr +keyword-default-inline-budget+
+                                         :allow-calls allow-calls))
 
 ;;; Inlining
 
