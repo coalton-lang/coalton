@@ -719,7 +719,9 @@ new value, if the key was found."
 
   (define-instance ((Hash :k) (Hash :v) => Hash (HashMap :k :v))
     (define (hash hm)
-      (iter:elementwise-hash! (iter:into-iter hm))))
+      (iter:fold! combine-hashes-order-independent
+                  (default)
+                  (map hash (entries hm)))))
 
   (define-instance (Hash :k => iter:FromIterator (HashMap :k :v) (Tuple :k :v))
     (define (iter:collect! iter)
