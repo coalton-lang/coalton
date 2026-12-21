@@ -32,4 +32,6 @@
 
 (defun save-runtime-world (path &key release)
   (prepare :release release)
+  ;; Both modes serve interactive REPLs. Stripping source locations or docs
+  ;; disables lookup even for new definitions. Argument hints need debug info.
   (miser-exe:save-the-world path :level 0 :toplevel #'runtime-main))

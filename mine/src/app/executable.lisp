@@ -43,64 +43,31 @@
            (miser-sys:exit :code 1))))
     (mine/app/mine:mine-main)))
 
-(defconstant +block-size+ (* 1024 1024))
-(defconstant +inflate-workers+ 8)
-
 (defun %compress-world (world)
   (with-open-file (in world :element-type '(unsigned-byte 8))
-    (loop :with buffer = (make-array +block-size+ :element-type '(unsigned-byte 8))
-          :for n = (read-sequence buffer in)
-          :while (plusp n)
-          :collect (miser-deflate:deflate (if (= n +block-size+) buffer (subseq buffer 0 n))
-                                          :format ':zlib))))
+    (miser-deflate:deflate in :format ':raw)))
 
-(defun %inflate-block (block buffer)
-  (handler-case (miser-deflate:inflate block :format ':zlib :destination buffer)
-    (error (condition) condition)))
-
-(defun %inflate-world (blocks file)
-  ;; Only the main thread writes the file. Join in source order and reuse
-  ;; each buffer for the next block, bounding expanded data to 8 MiB.
-  (let ((pending nil))
-    (flet ((enqueue (buffer)
-             (let ((thread (miser-thread:make-thread #'%inflate-block
-                             :name "mine-inflate" :arguments (list (pop blocks) buffer))))
-               (setf pending (nconc pending (list thread))))))
-      (unwind-protect
-           (progn
-             (loop :repeat +inflate-workers+ :while blocks
-                   :do (enqueue (make-array +block-size+ :element-type '(unsigned-byte 8))))
-             (loop :while pending
-                   :do (multiple-value-bind (buffer n) (miser-thread:join-thread (first pending))
-                         (pop pending)
-                         (when (typep buffer 'error)
-                           (error buffer))
-                         (write-sequence buffer file :end n)
-                         (when blocks (enqueue buffer)))))
-        (dolist (thread pending)
-          (miser-thread:join-thread thread :default nil))))))
-
-(defun %worker-launcher (world)
-  "Capture a compressed world for use by a fresh child."
-  (let ((blocks (%compress-world world)))
-    (lambda (args)
-      (with-open-stream (file (miser-sys:open-temporary-file :element-type '(unsigned-byte 8)))
-        (%inflate-world blocks file)
-        ;; RUN-WORLD requires the main thread alone and takes the open file.
-        (miser-exe:run-world file :arguments args)))))
+(defun %launch-worker (compressed args)
+  ;; RUN-WORLD takes ownership of the open file only on success.
+  (with-open-stream (file (miser-sys:open-temporary-file :element-type '(unsigned-byte 8)))
+    (miser-deflate:inflate compressed :format ':raw :destination file)
+    ;; This fresh child never entered terminal mode. Without the editor's
+    ;; exit hook, RUN-WORLD can validate and install the image in one pass.
+    (let ((miser-sys:*exit-hooks* nil))
+      (miser-exe:run-world file :arguments args))))
 
 (defun %make-toplevel (development-world release-world project-world)
-  (let ((development (%worker-launcher development-world))
-        (release (%worker-launcher release-world))
-        (project (%worker-launcher project-world)))
+  (let ((development (%compress-world development-world))
+        (release (%compress-world release-world))
+        (project (%compress-world project-world)))
     (lambda ()
       (let* ((args (miser-sys:program-arguments))
              (command (first args)))
         (cond
-          ((equal command "--development") (funcall development (rest args)))
-          ((equal command "--release") (funcall release (rest args)))
-          ((equal command "--project-reader") (funcall project (rest args)))
-          ((equal command "--runtime-server") (funcall release args))
+          ((equal command "--development") (%launch-worker development (rest args)))
+          ((equal command "--release") (%launch-worker release (rest args)))
+          ((equal command "--project-reader") (%launch-worker project (rest args)))
+          ((equal command "--runtime-server") (%launch-worker release args))
           (t
            ;; Children re-execute Mine; the editor needs none of the payloads.
            (setf development nil release nil project nil)
@@ -131,6 +98,7 @@
   (setf mine/version:*mine-version* (%detect-version))
   (let ((packages (%editor-library-packages)))
     (%freeze-indent-rules packages)
+    ;; Level 3 omits the cold section. The launcher still needs RUN-WORLD.
     (miser-exe:save-executable #+win32 "mine.exe" #-win32 "mine"
                                :toplevel (%make-toplevel development-world release-world project-world)
                                :level 3 :keep-exe t :keep-packages (mapcar #'package-name packages))))

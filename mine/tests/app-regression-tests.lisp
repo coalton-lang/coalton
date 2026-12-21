@@ -585,16 +585,14 @@
                        "Build mode persisted or affected the REPL")))))))))
 
 (defun check-runtime-inflation-failure ()
-  (let* ((block (miser-deflate:deflate #(1 2 3) :format ':zlib))
-         (truncated (subseq block 0 (1- (length block)))))
-    (with-open-stream (out (miser-sys:open-temporary-file :element-type '(unsigned-byte 8)))
-      (%check (handler-case
-                  (progn
-                    (mine/app/executable::%inflate-world (list block truncated block) out)
-                    nil)
-                (miser-deflate:deflate-error () t))
-              "A decompression failure did not reach the launcher")
-      (%check (= 3 (file-position out)) "The launcher wrote past a damaged block"))))
+  (let* ((compressed (miser-deflate:deflate #(1 2 3) :format ':raw))
+         (truncated (subseq compressed 0 (1- (length compressed)))))
+    (%check (handler-case (progn (mine/app/executable::%launch-worker truncated nil) nil)
+              (miser-deflate:deflate-error () t))
+            "The launcher did not reject an incomplete DEFLATE stream")
+    (%check (handler-case (progn (mine/app/executable::%launch-worker compressed nil) nil)
+              (miser-exe:world-run-error () t))
+            "A complete stream containing invalid world data did not reach RUN-WORLD")))
 
 (defun %call-with-build-worker (expression function)
   "Substitute a controlled Miser child for the saved Mine image."
