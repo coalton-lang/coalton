@@ -61,7 +61,9 @@
   ;;
 
   (repr :native (cl:vector cl:t))
-  (define-type (Vector :a))
+  (define-type (Vector :a)
+    "A growable array. Iterators read slots on demand but do not follow
+elements appended beyond the length at iterator creation.")
 
   (inline)
   (declare new (Void -> Vector :a))
@@ -331,18 +333,20 @@ length of `v` are ignored."
 
   (declare extend! (iter:IntoIterator :container :elt => Vector :elt * :container -> Void))
   (define (extend! vec iter)
-    "Push every element in `iter` to the end of `vec`."
+    "Push every element in `iter` to the end of `vec`. Extending a vector
+with itself appends its original elements once."
     (let iter = (iter:into-iter iter))
-
-    ;; If the iterator is known to require more capacity then vec has,
-    ;; resize before pushing elements
+    (let len = (length vec))
     (let size = (with-default 0 (iter:size-hint iter)))
-    (let remaining-capacity = (- (capacity vec) (length vec)))
-    (when (> size remaining-capacity)
-      (progn
-        ;; Grow to LENGTH + SIZE, retaining spare capacity.
-        (set-capacity! (+ (length vec) size) vec)
-        (values)))
+    (when (> size (- (capacity vec) len))
+      ;; Double for small extensions, without overflowing on a large hint.
+      (let limit = (lisp (:clonable t :flushable t) (-> UFix) ()
+                     (cl:min cl:most-positive-fixnum
+                             (cl:1- cl:array-dimension-limit)
+                             (cl:1- cl:array-total-size-limit))))
+      (let room = (- limit len))
+      (when (<= size room)
+        (set-capacity! (+ len (max size (min len room))) vec)))
 
     (iter:for-each!
      (fn (x)
@@ -453,15 +457,26 @@ length of `v` are ignored."
 
   (define-instance (Iso (Vector :a) (List :a)))
 
+  (declare %iter-range (Vector :a * UFix * UFix -> iter:Iterator :a))
+  (define (%iter-range vec start len)
+    (let end = (+ start len))
+    (let idx = (cell:new start))
+    (iter:with-size
+        (fn ()
+          (let i = (cell:read idx))
+          (cond
+            ((== i end) None)
+            ((>= i (length vec))
+             (cell:write! idx end)
+             None)
+            (True
+             (cell:increment! idx)
+             (Some (index-unsafe i vec)))))
+      len))
+
   (define-instance (iter:IntoIterator (Vector :a) :a)
     (define (iter:into-iter vec)
-      (let idx = (cell:new 0))
-      (iter:with-size
-          (fn ()
-            (let res = (index (cell:read idx) vec))
-            (cell:increment! idx)
-            res)
-        (length vec))))
+      (%iter-range vec 0 (length vec))))
 
   (define-instance (iter:FromIterator (Vector :a) :a)
     (define (iter:collect! iter)
