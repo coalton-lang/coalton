@@ -245,7 +245,8 @@
             "Failed cancellation cannot be retried")))
 
 (defun check-runtime-restart-resets-obsolete-package ()
-  (let ((state (%test-state)))
+  (let ((state (%test-state))
+        (*standard-output* (make-broadcast-stream)))
     (coalton/cell:write! (mine/app/state:get-repl-package-cell state) "vanished-user-package")
     (%call-with-replaced-runtime-function
      'mine/protocol/lifecycle::%runtime-do-stop (lambda (manager) (declare (ignore manager)) nil)
@@ -259,7 +260,8 @@
 
 (defun check-runtime-restart-reports-progress-in-order ()
   (let* ((state (%test-state))
-         (repl (mine/app/state:get-repl-pane state)))
+         (repl (mine/app/state:get-repl-pane state))
+         (*standard-output* (make-broadcast-stream)))
     (repl:repl-pane-clear-output! repl)
     (%call-with-replaced-runtime-function
      'mine/protocol/lifecycle::%runtime-do-stop (lambda (manager) (declare (ignore manager)) nil)
@@ -291,7 +293,8 @@
            (terminal (%test-terminal 100 30 input))
            (handler (app::make-handler state terminal))
            (starts nil)
-           (*standard-output* (make-broadcast-stream)))
+           (progress-visible nil)
+           (*standard-output* (make-string-output-stream)))
       (app::open-loose-file! state (namestring (merge-pathnames "unsaved.ct" directory)))
       (let ((buffer (%test-current-buffer state)))
         (ops:insert-string! buffer (buf:buffer-undo buffer) (mine/app/state:get-cursor-state state) "edits"))
@@ -304,13 +307,18 @@
              (%call-with-replaced-runtime-function
               'lifecycle::%runtime-do-start
               (lambda (mgr)
+                ;; Observe terminal output at the blocking boundary, not after the handler returns.
+                (let ((line (car (last (repl:repl-pane-output-lines (mine/app/state:get-repl-pane state)))))
+                      (frame (get-output-stream-string *standard-output*)))
+                  (setf progress-visible (and line (search line frame))))
                 (push (lifecycle:runtime-mode mgr) starts)
                 (setf (lifecycle::%runtime-manager-connection mgr)
                       (mine/protocol/client::make-%connection :stream (make-broadcast-stream) :active t))
                 t)
               (lambda ()
                 (miser-thread:with-timeout 10
-                  (command "rs")
+                  (key (input:KeyCtrl #\r))
+                  (%check progress-visible "Ctrl+r waited for the runtime before drawing the REPL")
                   (let ((connection (lifecycle::%runtime-manager-connection manager)))
                     (command "lisp")
                     (answer #\n)
@@ -324,6 +332,7 @@
                     (key (input:KeyF 4))
                     (key input:KeyUp)
                     (key input:KeyEnter)
+                    (%check progress-visible "The restart dialog was not replaced by progress before launch")
                     (%check (not (mine/protocol/client::%connection-active connection))
                             "Switching modes kept the previous connection"))
                   (command "coalton")
