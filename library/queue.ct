@@ -52,7 +52,10 @@
 
   (repr :native queue-internal)
   (define-type (Queue :a)
-    "Unbounded FIFO queue implemented with a linked list.")
+    "Unbounded FIFO queue implemented with a linked list.
+
+`into-iter` visits the items present when the iterator was created, in
+FIFO order, without removing them. Use `items!` to drain the queue instead.")
 
   (inline)
   (declare new (Void -> Queue :a))
@@ -260,13 +263,12 @@
 
   (define-instance (iter:IntoIterator (Queue :a) :a)
     (define (iter:into-iter q)
-      (let idx = (cell:new 0))
-      (iter:with-size
-          (fn ()
-            (let res = (index (cell:read idx) q))
-            (cell:increment! idx)
-            res)
-        (length q))))
+      (let elements = (lisp (:clonable t :flushable t) (-> (List :a)) (q)
+                        (queue-internal-elements q)))
+      (let remaining = (cell:new elements))
+      (let n = (length q))
+      ;; PUSH! can extend the last cons while the iterator is in use.
+      (iter:take! n (iter:with-size (fn () (cell:pop! remaining)) n))))
 
   (define-instance (iter:FromIterator (Queue :a) :a)
     (define (iter:collect! iter)
