@@ -244,8 +244,8 @@
   (declare render-diagnostic-popup (MineState * screen:Screen * UFix * UFix -> Void))
   (declare %quick-result-highlight-range (MineState * String -> Optional (Tuple UFix UFix)))
   (declare %track-diagnostic-request! (msg:RequestId -> Void))
-  (declare render-app (MineState * term:Terminal -> Void))
-  (define (render-app st term)
+  (declare render-app (MineState * term:Terminal &key (:starting-mode (Optional lifecycle:CompilerMode)) -> Void))
+  (define (render-app st term &key (starting-mode None))
     "Render the full IDE layout to the terminal screen."
     (let scr = (.terminal-screen term))
     (screen:screen-clear scr)
@@ -306,13 +306,13 @@
     (match (.cg-repl geometry)
       ((Some rect)
        (cond
-         ((cell:read (.ms-debugger-active st))
+         ((and (not (some? starting-mode)) (cell:read (.ms-debugger-active st)))
           (lisp (-> Void) (st scr rect) (debugger:render st scr rect)))
          (True
           (repl:repl-pane-render (.ms-repl st) scr rect))))
       ((None) (values)))
     (match (.cg-repl-status geometry)
-      ((Some rect) (render-repl-status st scr rect))
+      ((Some rect) (render-repl-status st scr rect starting-mode))
       ((None) (values)))
     (match (.cg-repl-strip geometry)
       ((Some rect) (render-repl-focus-strip scr rect))
@@ -745,8 +745,8 @@
             ((cl:zerop s) (cl:format cl:nil "~Dm" m))
             (cl:t (cl:format cl:nil "~Dm ~Ds" m s)))))))
 
-  (declare render-repl-status (MineState * screen:Screen * wt:Rect -> Void))
-  (define (render-repl-status st scr rect)
+  (declare render-repl-status (MineState * screen:Screen * wt:Rect * Optional lifecycle:CompilerMode -> Void))
+  (define (render-repl-status st scr rect starting-mode)
     "Render the REPL status line."
     (let y = (.rect-y rect))
     (let x = (.rect-x rect))
@@ -770,14 +770,18 @@
     (screen:screen-set-string scr y col1 "Lang: " label-style)
     (screen:screen-set-string scr y (+ col1 6) lang val-style)
     (let mode-col = (+ col1 (+ 6 (+ (cellw:string-cell-width lang) 2))))
-    (let mode = (lifecycle:compiler-mode-name (lifecycle:runtime-mode (.ms-runtime st))))
+    (let mode = (lifecycle:compiler-mode-name
+                 (coalton/optional:from-some-or (lifecycle:runtime-mode (.ms-runtime st)) starting-mode)))
     (screen:screen-set-string scr y mode-col "Mode: " label-style)
     (screen:screen-set-string scr y (+ mode-col 6) mode val-style)
     (let col2 = (+ mode-col (+ 6 (+ (cellw:string-cell-width mode) 2))))
     ;; Status
+    (screen:screen-set-string scr y col2 "Status: " label-style)
+    (when (some? starting-mode)
+      (screen:screen-set-string scr y (+ col2 8) "Starting" val-style)
+      (return (values)))
     (let busy = (some? (cell:read (.ms-active-request st))))
     (let io-req = (some? (cell:read (.ms-io-request-data st))))
-    (screen:screen-set-string scr y col2 "Status: " label-style)
     (let has-conn = (some? (lifecycle:runtime-connection (.ms-runtime st))))
     (cond
       ((and (not has-conn) (not (lifecycle:runtime-process-alive? (.ms-runtime st)))
@@ -901,7 +905,7 @@ Otherwise, send it to the runtime for evaluation (non-blocking)."
        (let prompt-str = (<> (cell:read (.ms-repl-package st)) "> "))
        (%append-input-to-output! st prompt-str input-text)
        ;; Send to runtime (non-blocking)
-       (match (ensure-runtime! st)
+       (match (ensure-runtime! st :terminal (Some term))
          ((Some conn)
           (let req-id = (%begin-foreground! st conn None))
           ;; This flag is only the user-selected REPL mode. The runtime
@@ -1469,13 +1473,22 @@ Return False on cancellation or a failed save."
        (Some conn))
       ((None) None)))
 
-  (declare ensure-runtime! (MineState -> Optional client:Connection))
-  (define (ensure-runtime! st)
+  (declare %show-runtime-start! (MineState * term:Terminal * lifecycle:CompilerMode -> Void))
+  (define (%show-runtime-start! st term mode)
+    ;; The input handler blocks until the worker announces its port.
+    (render-app st term :starting-mode (Some mode))
+    (term:terminal-flush term))
+
+  (declare ensure-runtime! (MineState &key (:terminal (Optional term:Terminal)) -> Optional client:Connection))
+  (define (ensure-runtime! st &key (terminal None))
     "Ensure the runtime is connected, starting it if needed."
     (match (lifecycle:runtime-connection (.ms-runtime st))
       ((Some conn) (Some conn))
       ((None)
        (repl:repl-pane-append-system! (.ms-repl st) ";; Starting runtime...")
+       (match terminal
+         ((Some term) (%show-runtime-start! st term (lifecycle:runtime-mode (.ms-runtime st))))
+         ((None) (values)))
        (let connection = (%start-runtime! st))
        (unless (some? connection)
          (repl:repl-pane-append-system! (.ms-repl st) ";; ERROR: Failed to connect to runtime."))
@@ -1498,6 +1511,7 @@ Return False on cancellation or a failed save."
           (return (values))))
       (ensure-repl-visible! st))
     (repl:repl-pane-append-system! (.ms-repl st) ";; Restarting runtime...")
+    (%show-runtime-start! st term mode)
     (%stop-runtime! st)
     (lifecycle:runtime-set-mode! runtime mode)
     (match (%start-runtime! st)
@@ -3041,7 +3055,7 @@ or when the package it names does not exist yet."
          ((input:KeyCtrl #\w) (close-current-file! st term))
          ((input:KeyCtrl #\h) (dispatch-menu-action! st term menubar:ActionHelp))
          ((input:KeyCtrl #\g) (screen:screen-invalidate-all! (.terminal-screen term)))
-         ((input:KeyCtrl #\r) (toggle-repl! st))
+         ((input:KeyCtrl #\r) (toggle-repl! st term))
          ((input:KeyCtrl #\e) (focus-editor! st))
          ((input:KeyCtrl #\p) (toggle-structural! st))
          ((input:KeyCtrl #\t) (toggle-open-files! st))
@@ -3423,8 +3437,8 @@ Return False on cancellation or after reporting a failed save."
     (mini:minibuffer-set-footer-hint! (.ms-minibuffer st)
                                       "Tab to complete, Enter to open, Ctrl+g to cancel"))
 
-  (declare toggle-repl! (MineState -> Void))
-  (define (toggle-repl! st)
+  (declare toggle-repl! (MineState * term:Terminal -> Void))
+  (define (toggle-repl! st term)
     "Ctrl+r: open/focus the REPL, maximize it when already focused."
     (let center = (%center-layout st))
     (cond
@@ -3438,7 +3452,7 @@ Return False on cancellation or after reporting a failed save."
        (values))
       (True
        (%focus-repl! st)
-       (let _conn = (ensure-runtime! st))
+       (let _conn = (ensure-runtime! st :terminal (Some term)))
        (values))))
 
   (declare close-repl! (MineState -> Void))
@@ -3955,7 +3969,7 @@ Enter or Space inserts the matching Unicode character at the cursor."
        (status:statusbar-set-message! (.ms-status st) "Diagnostics cleared"))
       ((menubar:ActionJumpToDefinition) (jump-to-definition! st))
       ((menubar:ActionJumpBack) (jump-back! st))
-      ((menubar:ActionShowRepl) (toggle-repl! st))
+      ((menubar:ActionShowRepl) (toggle-repl! st term))
       ((menubar:ActionFocusEditor) (focus-editor! st))
       ((menubar:ActionHideRepl) (close-repl! st))
       ((menubar:ActionInterruptRepl)
