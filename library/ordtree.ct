@@ -9,10 +9,11 @@
    (#:iter #:coalton/iterator)
    (#:cell #:coalton/cell)
    (#:util #:coalton-impl/runtime))
-  (:shadow #:empty)
+  (:shadow #:empty #:count)
   (:export
    #:OrdTree #:empty
    #:empty?
+   #:count
    #:lookup
    #:insert
    #:adjoin
@@ -49,8 +50,8 @@
     (N1 (OrdTree :elt))
     "unexported; unary node"
 
-    (N2 (OrdTree :elt) :elt (OrdTree :elt))
-    "unexported; binary node"
+    (%N2 (OrdTree :elt) :elt (OrdTree :elt) UFix)
+    "unexported; binary node with its subtree's element count"
 
     (N3 (OrdTree :elt) :elt (OrdTree :elt) :elt (OrdTree :elt))
     "unexported; ternary node - only appear intermediately during balancing"
@@ -76,6 +77,27 @@
     (lisp (:clonable t) (-> :a * :b) ()
       (util:coalton-bug "Encountered ephemeral node during traversal")))
 
+  (declare node-count (OrdTree :elt -> UFix))
+  (define (node-count tree)
+    ;; In a balanced tree a unary node never has a unary child.
+    (match tree
+      ((Empty) 0)
+      ((%N2 _ _ _ n) n)
+      ((N1 (Empty)) 0)
+      ((N1 (%N2 _ _ _ n)) n)
+      (_ (stray-node))))
+
+  (inline)
+  (declare count (OrdTree :elt -> Integer))
+  (define (count tree)
+    "Return the number of distinct elements in `tree` in constant time."
+    (into (node-count tree)))
+
+  (inline)
+  (declare N2 (OrdTree :elt * :elt * OrdTree :elt -> OrdTree :elt))
+  (define (N2 left elt right)
+    (%N2 left elt right (1+ (+ (node-count left) (node-count right)))))
+
   (declare consistent? (OrdTree :elt -> Boolean))
   (define (consistent? t)
     "Check invariance condition of the tree `t`.  If the condition is broken,
@@ -86,11 +108,14 @@ an error is thrown."
                    ((Empty) 0)
                    ((N1 (N1 _)) (error "Unary node has unary child"))
                    ((N1 t) (1+ (dep t)))
-                   ((N2 l _ r) (let ((dl (dep l))
-                                     (dr (dep r)))
-                                 (if (== dl dr)
-                                     (1+ dl)
-                                     (error "Depth inbalance"))))
+                   ((%N2 l _ r n)
+                    (let dl = (dep l))
+                    (let dr = (dep r))
+                    (unless (== dl dr)
+                      (error "Depth imbalance"))
+                    (unless (== n (1+ (+ (node-count l) (node-count r))))
+                      (error "Incorrect subtree count"))
+                    (1+ dl))
                    (_ (error "Ephemeral node"))))))
       (dep t)
       True))
@@ -113,7 +138,7 @@ an error is thrown."
                  (match t
                    ((Empty) None)
                    ((N1 t) (lup t))
-                   ((N2 left elt right)
+                   ((%N2 left elt right _)
                     (match (compare needle elt)
                       ((LT) (lup left))
                       ((EQ) (Some elt))
@@ -156,7 +181,7 @@ an error is thrown."
          ((L2 a2)             (N3 tl a Empty a2 Empty))
          ((N1 t2)             (N1 (N2 t1 a t2)))
          (_                   (N2 tl a tr))))
-      ((N2 _ _ _)
+      ((%N2 _ _ _ _)
        (match tr
          ((N3 t2 a2 t3 a3 t4) (N3 tl a (N1 t2) a2 (N2 t3 a3 t4)))
          ((L2 a2)             (N3 tl a Empty a2 Empty))
@@ -179,40 +204,40 @@ so that it can be directly used for update procedure."
          (_       (N3 (N2 t1 a1 t2) a2 (N1 t3) a tr))))
       ((N1 (N1 t1))
        (match tr
-         ((N2 (N1 t2) a2 (= t3 (N2 _ _ _))) (N1 (N2 (N2 t1 a t2) a2 t3)))
-         ((N2 (N2 t2 a2 t3) a3 (N1 t4))     (N1 (N2 (N2 t1 a t2) a2
-                                                    (N2 t3 a3 t4))))
-         ((N2 (= t2 (N2 _ _ _)) a2 (= t3 (N2 _ _ _)))
-                                            (N2 (N2 (N1 t1) a t2) a2
-                                                (N1 t3)))
-         ((N1 t2)                           (N1 (N2 (N1 t1) a t2)))
-         (_                                 (N2 tl a tr))))
+         ((%N2 (N1 t2) a2 (= t3 (%N2 _ _ _ _)) _)
+          (N1 (N2 (N2 t1 a t2) a2 t3)))
+         ((%N2 (%N2 t2 a2 t3 _) a3 (N1 t4) _)
+          (N1 (N2 (N2 t1 a t2) a2 (N2 t3 a3 t4))))
+         ((%N2 (= t2 (%N2 _ _ _ _)) a2 (= t3 (%N2 _ _ _ _)) _)
+          (N2 (N2 (N1 t1) a t2) a2 (N1 t3)))
+         ((N1 t2) (N1 (N2 (N1 t1) a t2)))
+         (_       (N2 tl a tr))))
       ((N1 t1)
        (match tr
          ((N3 t2 a2 t3 a3 t4) (N2 (N2 t1 a t2) a2 (N2 t3 a3 t4)))
          ((L2 a2)             (N3 tl a Empty a2 Empty))
          ((N1 t2)             (N1 (N2 t1 a t2)))
          (_                   (N2 tl a tr))))
-      ((N2 (N1 t1) a1 (N2 t2 a2 t3))
+      ((%N2 (N1 t1) a1 (%N2 t2 a2 t3 _) _)
        (match tr
          ((N1 (N1 t4))        (N1 (N2 (N2 t1 a1 t2) a2
                                       (N2 t3 a t4))))
          ((N3 t2 a2 t3 a3 t4) (N3 tl a (N1 t2) a2 (N2 t3 a3 t4)))
          ((L2 a2)             (N3 tl a Empty a2 Empty))
          (_                   (N2 tl a tr))))
-      ((N2 (= t1 (N2 _ _ _)) a1 (N1 t2))
+      ((%N2 (= t1 (%N2 _ _ _ _)) a1 (N1 t2) _)
        (match tr
          ((N1 (N1 t3))        (N1 (N2 t1 a1 (N2 t2 a t3))))
          ((N3 t2 a2 t3 a3 t4) (N3 tl a (N1 t2) a2 (N2 t3 a3 t4)))
          ((L2 a2)             (N3 tl a Empty a2 Empty))
          (_                   (N2 tl a tr))))
-      ((N2 (= t1 (N2 _ _ _)) a1 (= t2 (N2 _ _ _)))
+      ((%N2 (= t1 (%N2 _ _ _ _)) a1 (= t2 (%N2 _ _ _ _)) _)
        (match tr
          ((N1 (= t3 (N1 _)))  (N2 (N1 t1) a1 (N2 t2 a t3)))
          ((N3 t2 a2 t3 a3 t4) (N3 tl a (N1 t2) a2 (N2 t3 a3 t4)))
          ((L2 a2)             (N3 tl a Empty a2 Empty))
          (_                   (N2 tl a tr))))
-      ((N2 _ _ _)
+      ((%N2 _ _ _ _)
        (match tr
          ((N3 t2 a2 t3 a3 t4) (N3 tl a (N1 t2) a2 (N2 t3 a3 t4)))
          ((L2 a2)             (N3 tl a Empty a2 Empty))
@@ -232,10 +257,10 @@ existing entry."
                  (match n
                    ((Empty)    (L2 a))
                    ((N1 t1)    (make-n1 (ins t1)))
-                   ((N2 l b r)
+                   ((%N2 l b r size)
                     (match (<=> a b)
                       ((LT)    (make-n2i (ins l) b r))
-                      ((EQ)    (N2 l a r))
+                      ((EQ)    (%N2 l a r size))
                       ((GT)    (make-n2i l b (ins r)))))
                    (_ (stray-node))))))
       (make-root (ins t))))
@@ -249,7 +274,7 @@ which is `==` to `a`, however, the original `t` is returned as is."
                  (match n
                    ((Empty)    (L2 a))
                    ((N1 t1)    (make-n1 (rep t1)))
-                   ((N2 l b r)
+                   ((%N2 l b r _)
                     (match (<=> a b)
                       ((LT)    (make-n2i (rep l) b r))
                       ((EQ)    n)
@@ -267,10 +292,10 @@ entry which is `==` to `a`.  The original entry is replaced with the given
                  (match n
                    ((Empty)    Empty)
                    ((N1 t1)    (make-n1 (rep t1)))
-                   ((N2 l b r)
+                   ((%N2 l b r size)
                     (match (<=> a b)
                       ((LT)    (make-n2i (rep l) b r))
-                      ((EQ)    (N2 l a r))
+                      ((EQ)    (%N2 l a r size))
                       ((GT)    (make-n2i l b (rep r)))))
                    (_ (stray-node))))))
       (make-root (rep t))))
@@ -290,7 +315,7 @@ which is `==` to `a` is removed.  If `t` does not have such an entry,
                  (match n
                    ((Empty) Empty)
                    ((N1 t)  (N1 (del t)))
-                   ((N2 l b r)
+                   ((%N2 l b r _)
                     (match (compare a b)
                       ((LT) (make-n2 (del l) b r))
                       ((EQ) (match (split-min r)
@@ -307,9 +332,9 @@ which is `==` to `a` is removed.  If `t` does not have such an entry,
       ((N1 t)        (match (split-min t)
                        ((None)         None)
                        ((Some #[a t1]) (Some #[a (N1 t1)]))))
-      ((N2 t1 a1 t2) (match (split-min t1)
-                       ((None)          (Some #[a1 (N1 t2)]))
-                       ((Some #[a t11]) (Some #[a (make-n2 t11 a1 t2)]))))
+      ((%N2 t1 a1 t2 _) (match (split-min t1)
+                          ((None)          (Some #[a1 (N1 t2)]))
+                          ((Some #[a t11]) (Some #[a (make-n2 t11 a1 t2)]))))
       (_ (stray-node))))
 
   ;; API
@@ -357,7 +382,7 @@ The replacement must preserve its position in the tree, as for `update`."
                      (if (unchanged? t1 t2)
                          (values n aux)
                          (values (make-n1 t2) aux)))
-                    ((N2 l b r)
+                    ((%N2 l b r size)
                      (match (compare a b)
                        ((LT) (let (values ll aux) = (walk l))
                              (if (unchanged? l ll)
@@ -380,7 +405,7 @@ The replacement must preserve its position in the tree, as for `update`."
                                 ;; development mode, but not in release mode.
                                 (if (unchanged? b b2)
                                     (values n aux)
-                                    (values (N2 l b2 r) aux)))))
+                                    (values (%N2 l b2 r size) aux)))))
                        ((GT) (let (values rr aux) = (walk r))
                              (if (unchanged? r rr)
                                  (values n aux)
@@ -402,7 +427,7 @@ We do not name this `map` because of this restriction."
     (match tre
       ((Empty) Empty)
       ((N1 t) (N1 (transform-elements f t)))
-      ((N2 l e r) (N2 (transform-elements f l) (f e) (transform-elements f r)))
+      ((%N2 l e r n) (%N2 (transform-elements f l) (f e) (transform-elements f r) n))
       (_ (stray-node))))
 
   ;; Note: We repurpose L2 node to keep element in the stack
@@ -416,14 +441,14 @@ This is same as (iter:into-iter tre)."
                      ((None) None)
                      ((Some (Empty)) (next!))
                      ((Some (N1 t)) (cell:push! stack t) (next!))
-                     ((Some (N2 l e r))
+                     ((Some (%N2 l e r _))
                       (cell:push! stack r)
                       (cell:push! stack (L2 e))
                       (cell:push! stack l)
                       (next!))
                      ((Some (L2 e)) (Some e))
                      (_ (stray-node))))))
-      (iter:new next!)))
+      (iter:with-size next! (node-count tre))))
 
   (declare decreasing-order (OrdTree :elt -> iter:Iterator :elt))
   (define (decreasing-order tre)
@@ -434,14 +459,14 @@ This is same as (iter:into-iter tre)."
                      ((None) None)
                      ((Some (Empty)) (next!))
                      ((Some (N1 t)) (cell:push! stack t) (next!))
-                     ((Some (N2 l e r))
+                     ((Some (%N2 l e r _))
                       (cell:push! stack l)
                       (cell:push! stack (L2 e))
                       (cell:push! stack r)
                       (next!))
                      ((Some (L2 e)) (Some e))
                      (_ (stray-node))))))
-      (iter:new next!)))
+      (iter:with-size next! (node-count tre))))
   )
 
 ;;
@@ -460,9 +485,9 @@ This is same as (iter:into-iter tre)."
     (match tre
       ((Empty) None)
       ((N1 t) (%max-element t))
-      ((N2 _ elt r) (match (%max-element r)
-                      ((None) (Some elt))
-                      (e e)))
+      ((%N2 _ elt r _) (match (%max-element r)
+                         ((None) (Some elt))
+                         (e e)))
       (_ (stray-node))))
 
   ;; API
@@ -476,9 +501,9 @@ This is same as (iter:into-iter tre)."
     (match tre
       ((Empty) None)
       ((N1 t) (%min-element t))
-      ((N2 l elt _) (match (%min-element l)
-                      ((None) (Some elt))
-                      (e e)))
+      ((%N2 l elt _ _) (match (%min-element l)
+                         ((None) (Some elt))
+                         (e e)))
       (_ (stray-node))))
 
   ;; API
@@ -504,7 +529,7 @@ if there's no such element."
       (match tree
         ((Empty) #[lo None hi])
         ((N1 t) (lup t lo hi))
-        ((N2 left elt right)
+        ((%N2 left elt right _)
          (match (compare needle elt)
            ((LT) (lup left lo (Some elt)))
            ((EQ) (let ((lo1 (match (%max-element left)

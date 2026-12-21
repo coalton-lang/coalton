@@ -9,11 +9,12 @@
    (#:tree :coalton/ordtree)
    (#:iter :coalton/iterator)
    (#:show :coalton/show))
-  (:shadow #:empty)
+  (:shadow #:empty #:count)
   (:export
    #:OrdMap
    #:empty
    #:empty?
+   #:count
    #:lookup
    #:lookup-neighbors
    #:max-key-entry
@@ -79,6 +80,12 @@
     "Returns True iff the given OrdMap is empty."
     (let (%Map t) = m)
     (tree:empty? t))
+
+  (inline)
+  (declare count (OrdMap :key :value -> Integer))
+  (define (count (%Map tree))
+    "Return the number of keys in the map in constant time."
+    (tree:count tree))
 
   ;; Mapping API
   (declare lookup ((Ord :key) => OrdMap :key :value * :key -> Optional :value))

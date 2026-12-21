@@ -18,6 +18,8 @@
                    (range 0 4096)))
 
   (let c = (fold ordtree:insert a data))
+  (is (== (into (list:length data)) (ordtree:count c)))
+  (is (== (Some (list:length data)) (iter:size-hint (ordtree:decreasing-order c))))
   (is (some? (fold (fn (m k) (>>= (ordtree:lookup c k) Some))
                    (Some 1) data)))
   (is (ordtree::consistent? c))
@@ -39,6 +41,7 @@
                      m1))
                  c data))
   (is (ordtree:empty? d))
+  (is (== 0 (ordtree:count d)))
 
   (let (values bb prev) = (ordtree:update a 1 (fn (z) (values (Some 1) z))))
   (is (== (ordtree:lookup bb 1) (Some 1)))
@@ -291,8 +294,8 @@
                         (fn (_) (values (Some #[1 "ONE"]) Unit))))
   (is (== (cell:read comparisons) search-comparisons))
   (match #[tree replaced]
-    (#[(ordtree::N2 _ _ original-right)
-       (ordtree::N2 _ _ replaced-right)]
+    (#[(ordtree::%N2 _ _ original-right _)
+       (ordtree::%N2 _ _ replaced-right _)]
      (is (lisp (-> Boolean) (original-right replaced-right)
            (cl:eq original-right replaced-right))))
     (_ (is False))))
@@ -304,6 +307,7 @@
                               4
                               (ordtree::N2 ordtree:Empty 5 ordtree:Empty))))
   (is (== (ordtree:min-element subtree) (Some 3)))
+  (is (== 3 (ordtree:count subtree)))
   (let tree = (ordtree::N2
               subtree 6
               (ordtree::N1
