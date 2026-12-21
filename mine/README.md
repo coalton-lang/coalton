@@ -61,8 +61,6 @@ Quit `mine` with **F1:mine > Quit** menu or press **Ctrl+q**.
 
 Everything is clickable with your mouse, or accessible with keyboard shortcuts.
 
-In terminals that support bracketed paste, `mine` inserts pasted text literally. In the editor, a paste replaces the selection in one undo step. In the REPL, pasted newlines stay in the input until you press Enter.
-
 ## Workflows
 
 > [!TIP]

@@ -20,6 +20,8 @@
    #:cursor-move-page-down!
    #:cursor-selection-anchor
    #:cursor-start-selection!
+   #:cursor-extend-shift-selection!
+   #:cursor-release-shift-selection!
    #:cursor-clear-selection!))
 
 (in-package #:mine/edit/cursor)
@@ -28,21 +30,26 @@
 
   ;;; CursorState
 
+  (define-type Selection
+    NoSelection
+    (PersistentSelection UFix)
+    (ShiftSelection UFix))
+
   (define-struct CursorState
     "Cursor position and selection state within a buffer."
     (pos (cell:Cell UFix))
     (target-col (cell:Cell UFix))
-    (selection (cell:Cell (Optional UFix))))
+    (selection (cell:Cell Selection)))
 
   (define-struct CursorSnapshot
     (saved-position UFix)
     (saved-target-col UFix)
-    (saved-selection (Optional UFix)))
+    (saved-selection Selection))
 
   (declare cursor-snapshot (CursorState -> CursorSnapshot))
   (define (cursor-snapshot cs)
     (CursorSnapshot (cursor-position cs) (cell:read (.target-col cs))
-                    (cursor-selection-anchor cs)))
+                    (cell:read (.selection cs))))
 
   (declare cursor-restore! (gap:GapBuffer * CursorState * CursorSnapshot -> Void))
   (define (cursor-restore! gb cs saved)
@@ -51,7 +58,12 @@
     (when (== (cursor-position cs) (.saved-position saved))
       (cell:write! (.target-col cs) (.saved-target-col saved)))
     (cell:write! (.selection cs)
-                 (map (fn (pos) (gap:gap-editor-unit-end-pos gb pos)) (.saved-selection saved)))
+                 (match (.saved-selection saved)
+                   ((NoSelection) NoSelection)
+                   ((PersistentSelection pos) (PersistentSelection (gap:gap-editor-unit-end-pos gb pos)))
+                   ((ShiftSelection pos)
+                    (let anchor = (gap:gap-editor-unit-end-pos gb pos))
+                    (if (== anchor (cursor-position cs)) NoSelection (ShiftSelection anchor)))))
     (values))
 
   ;;; Constructor and accessors
@@ -61,7 +73,7 @@
     "Create a new cursor at position 0 with no selection."
     (CursorState (cell:new 0)
                  (cell:new 0)
-                 (cell:new None)))
+                 (cell:new NoSelection)))
 
   (declare cursor-position (CursorState -> UFix))
   (define (cursor-position cs)
@@ -285,16 +297,41 @@ Note: caller should clamp new-pos to buffer length."
   (declare cursor-selection-anchor (CursorState -> (Optional UFix)))
   (define (cursor-selection-anchor cs)
     "Return the selection anchor position, or None if no selection."
-    (cell:read (.selection cs)))
+    (match (cell:read (.selection cs))
+      ((NoSelection) None)
+      ((PersistentSelection anchor) (Some anchor))
+      ((ShiftSelection anchor) (Some anchor))))
 
   (declare cursor-start-selection! (CursorState -> Void))
   (define (cursor-start-selection! cs)
-    "Begin a selection at the current cursor position."
-    (cell:write! (.selection cs) (Some (cursor-position cs)))
+    "Begin a selection that extends even when moving without Shift."
+    (cell:write! (.selection cs) (PersistentSelection (cursor-position cs)))
     (values))
+
+  (declare cursor-extend-shift-selection! (CursorState * UFix -> Void))
+  (define (cursor-extend-shift-selection! cs previous)
+    "Anchor the first Shift motion at PREVIOUS and keep that anchor until returning to it."
+    (match (cell:read (.selection cs))
+      ((NoSelection)
+       (unless (== previous (cursor-position cs))
+         (cell:write! (.selection cs) (ShiftSelection previous))
+         (values)))
+      ((ShiftSelection anchor)
+       (when (== anchor (cursor-position cs))
+         (cursor-clear-selection! cs)))
+      ((PersistentSelection _) (values))))
+
+  (declare cursor-release-shift-selection! (CursorState -> Optional UFix))
+  (define (cursor-release-shift-selection! cs)
+    "Dismiss only a Shift selection and return its anchor for horizontal motion."
+    (match (cell:read (.selection cs))
+      ((ShiftSelection anchor)
+       (cursor-clear-selection! cs)
+       (Some anchor))
+      (_ None)))
 
   (declare cursor-clear-selection! (CursorState -> Void))
   (define (cursor-clear-selection! cs)
     "Clear any active selection."
-    (cell:write! (.selection cs) None)
+    (cell:write! (.selection cs) NoSelection)
     (values)))

@@ -401,14 +401,10 @@ ordinary input-widget handler."
        (%repl-paredit! rp
                        (fn (buffer cs)
                          (paredit:paredit-delete-enclosing! buffer cs))))
-      ((Tuple (input:KeyBackspace) (input:ModCtrl))
-       (%repl-paredit! rp
-                       (fn (buffer cs)
-                         (paredit:paredit-backspace-word! buffer cs))))
       ((Tuple (input:KeyBackspace) _)
-       (%repl-paredit! rp
-                       (fn (buffer cs)
-                         (paredit:paredit-backspace! buffer cs))))
+       (%repl-paredit! rp (if (input:ctrl-modifier? modifier)
+                              paredit:paredit-backspace-word!
+                              paredit:paredit-backspace!)))
       ((Tuple (input:KeyDelete) _)
        (%repl-paredit! rp
                        (fn (buffer cs)
