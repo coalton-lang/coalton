@@ -21,13 +21,33 @@
           :when (funcall predicate message) :return message
           :when (eq ':debug (first message)) :do (error "Unexpected debugger: ~S" message))))
 
+(defun read-payload (connection id)
+  (let ((reply (read-until connection (lambda (m) (and (eq ':return (first m)) (eql id (second m)))))))
+    (assert (eq ':ok (first (third reply))) () "Request failed: ~S" reply)
+    (second (third reply))))
+
 (defun request (connection request)
   (assert (client:connection-send-checked! connection request))
   (let* ((id (client::%connection-foreground-request-id connection))
-         (reply (read-until connection (lambda (m) (and (eq ':return (first m)) (eql id (second m)))))))
+         (payload (read-payload connection id)))
     (client:connection-finish-request! connection (msg:RequestId id))
-    (assert (eq ':ok (first (third reply))) () "Request failed: ~S" reply)
-    (server::decode-protocol-sexp (second (third reply)))))
+    (server::decode-protocol-sexp payload)))
+
+(defun check-editor-services (connection)
+  (flet ((query (id constructor name)
+           (assert (client:connection-send-checked!
+                    connection (funcall constructor (msg:RequestId id) name "CL-USER")))
+           (read-payload connection id)))
+    ;; Argument hints need the saved lambda lists, not just newly compiled ones.
+    (assert (plusp (length (query 11 #'msg:ReqArglist "mapcar"))))
+    (request connection
+             (msg:ReqCompileString (msg:RequestId 12)
+              "(defun mine-image-doc (x) \"Return X.\" x)" "buffer://doc" "CL-USER" 42 0 coalton:False))
+    (let ((info (query 13 #'msg:ReqTypeOf "mine-image-doc"))
+          (source (first (query 14 #'msg:ReqFindDefinition "mine-image-doc"))))
+      (assert (equal "Return X." (cdr (assoc ':documentation info))))
+      (assert (equal "buffer://doc" (cdr (assoc ':file source))))
+      (assert (eql 42 (cdr (assoc ':offset source)))))))
 
 (defun check-interruption (manager connection)
   (assert (equal '(:values ("42"))
@@ -182,6 +202,7 @@
       (unwind-protect
            (progn
              (check-interruption manager connection)
-             (check-compiler connection (eq mode runtime:Development)))
+             (check-compiler connection (eq mode runtime:Development))
+             (check-editor-services connection))
         (runtime:runtime-stop! manager))
       (format t "~&Saved mine executable: ~A passed.~%" (runtime:compiler-mode-name mode)))))

@@ -145,9 +145,11 @@ COALTON_ENV=release miser tests/image-smoke.lisp ./mine  # exercise its embedded
 make mine-app  # build the desktop application (requires Node.js and Rust)
 ```
 
-The Release editor embeds three compressed worlds: a headless `mine/runtime` for each compiler mode and a smaller `mine-worker/project-reader`. Each is built in a fresh Miser process and has its own tape cache. The editor is stripped of both compilers. The REPL and build worlds retain both; the project reader retains only the Lisp compiler and loads the file classes from `coalton-asdf/classes`. Only `mine` (or the desktop `mine-core` sidecar) needs to be installed.
+The Release editor embeds three compressed worlds: a headless `mine/runtime` for each compiler mode and a smaller `mine-worker/project-reader`. Each is built in a fresh Miser process and has its own tape cache. Only `mine` (or the desktop `mine-core` sidecar) needs to be installed.
 
-REPLs, project readers, and builds run without the editor or its protocol client. A fresh worker decompresses the selected world in parallel with `miser-deflate` and runs it from an open temporary file. This needs temporary space for one uncompressed world per worker, but no persistent copy. The OS reclaims the file when the worker exits.
+The editor omits both compilers. The project reader retains only the Lisp compiler and the file classes from `coalton-asdf/classes`. Neither needs Miser's cold section. Both compiler worlds serve interactive REPLs, so they keep documentation, source locations for jump-to-definition, and debug information for argument hints. Build Executable strips this metadata from the delivered program in either mode.
+
+REPLs, project readers, and builds run without the editor or its protocol client. Each world is stored as a single raw DEFLATE stream. A fresh worker inflates just the selected world directly into an anonymous temporary file on its main thread, then runs it from the open file. This needs temporary space for one uncompressed world per worker, but no persistent copy. The OS reclaims the file when the worker exits.
 
 ## License
 
