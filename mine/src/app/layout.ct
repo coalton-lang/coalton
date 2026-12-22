@@ -85,7 +85,7 @@
     (center-geometry center (wt:Rect x (min 1 rows) (- cols x)
                                      (if (> rows 2) (- rows 2) 0))))
 
-  (declare completion-anchor (MineState * Boolean * String * UFix * UFix -> Optional (Tuple UFix UFix)))
+  (declare completion-anchor (MineState * Boolean * String * UFix * UFix -> Optional #[UFix UFix]))
   (define (completion-anchor st is-repl prefix cols rows)
     "Find the completion origin through the same layout and viewport used to draw."
     (let geometry = (center-screen-geometry (center-layout st)
@@ -94,8 +94,8 @@
         (match (.cg-repl geometry)
           ((Some rect) (repl:repl-pane-completion-anchor (.ms-repl st) rect prefix))
           ((None) None))
-        (match (Tuple (.cg-editor geometry) (mgr:bufmgr-current (.ms-bufmgr st)))
-          ((Tuple (Some rect) (Some buffer))
+        (match #[(.cg-editor geometry) (mgr:bufmgr-current (.ms-bufmgr st))]
+          (#[(Some rect) (Some buffer)]
            (editor:editor-pane-completion-anchor (.ms-editor st) (buf:buffer-gap buffer)
                                                  (.ms-cursor st) rect prefix))
           (_ None))))
@@ -107,7 +107,7 @@
   (declare caret-popup-rect (MineState * UFix * UFix * UFix * UFix -> wt:Rect))
   (define (caret-popup-rect st cols rows w h)
     "Place an editor popup below the caret if it fits above the status bar, otherwise above it."
-    (let (Tuple col row) = (with-default (Tuple 0 0) (completion-anchor st False "" cols rows)))
+    (let #[col row] = (with-default #[0 0] (completion-anchor st False "" cols rows)))
     (let x = (min (+ col 1) (if (> cols w) (- cols w) 0)))
     (let below = (+ row 1))
     (let y = (if (< (+ below h) rows) below

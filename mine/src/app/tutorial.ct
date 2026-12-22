@@ -215,9 +215,7 @@
     "Style the steps in TEXT, drawing the \" --> \" between them as arrows.
 Key presses have their own style. Other steps alternate between STYLE and NEXT-STYLE."
     (let separator = " --> ")
-    (let run =
-      (fn (step)
-        (TextRun step (if (prefix:string-prefix? "press " step) style-key style))))
+    (let run = ƒs.(TextRun s (if (prefix:string-prefix? "press " s) style-key style)))
     (match (str:substring-index separator text)
       ((None) [(run text)])
       ((Some end)

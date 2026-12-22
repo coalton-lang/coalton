@@ -8,13 +8,15 @@
 (defun %check (value control &rest arguments)
   (unless value (error (apply #'format nil control arguments))))
 
+(named-readtables:in-readtable coalton:coalton)
+
 (coalton:coalton-toplevel
   (coalton:declare %range-matches?
-                   ((coalton:Optional (coalton-prelude:Tuple coalton:UFix coalton:UFix))
+                   ((coalton:Optional #[coalton:UFix coalton:UFix])
                     coalton-prelude:* coalton:UFix coalton-prelude:* coalton:UFix coalton:-> coalton:Boolean))
   (coalton:define (%range-matches? range expected-start expected-end)
     (coalton:match range
-      ((coalton:Some (coalton-prelude:Tuple start end))
+      ((coalton:Some #[start end])
        (coalton:and (coalton-prelude:== start expected-start) (coalton-prelude:== end expected-end)))
       ((coalton:None) coalton:False)))
 
@@ -43,6 +45,8 @@
     (coalton:match (%decode-payload raw)
       ((coalton:Some payload) (qr:payload-values payload))
       ((coalton:None) (coalton:make-list "invalid")))))
+
+(named-readtables:in-readtable :standard)
 
 (defun check-transitions-and-expiry ()
   (let* ((pending (qr:quick-result-begin "document-a" 2 9))

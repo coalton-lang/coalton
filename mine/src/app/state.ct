@@ -148,7 +148,7 @@
     (ms-view-buffer (Cell (Optional buf:BufferId)))
     (ms-requests requests:RequestState)
     (ms-initialization-request (Cell (Optional msg:RequestId)))
-    (ms-after-initialization (Cell (Optional (Tuple msg:Request Boolean))))
+    (ms-after-initialization (Cell (Optional #[msg:Request Boolean])))
     (ms-scrollbar-grab (Cell (Optional ScrollbarGrab))))
 
   (declare mine-state-new (cfgt:MineConfig -> MineState))
@@ -156,8 +156,8 @@
     "Create application state without opening a terminal or starting the runtime."
     (let runtime = (lifecycle:runtime-manager-new))
     (let menu = (menubar:menubar-new
-                  (fn () (lifecycle:compiler-mode-name
-                          (lifecycle:other-compiler-mode (lifecycle:runtime-mode runtime))))))
+                  ƒ.(lifecycle:compiler-mode-name
+                     (lifecycle:other-compiler-mode (lifecycle:runtime-mode runtime)))))
     (MineState menu (status:statusbar-new)
                (cell:new None)
                (editor:editor-pane-new) (mgr:bufmgr-new) (cursor:cursor-new)
@@ -199,7 +199,7 @@
       (match (cell:read (.ms-view-buffer st))
         ((Some (buf:BufferId previous))
          (let saved = (editor:editor-pane-save-view (.ms-editor st) (.ms-cursor st)))
-         (cell:update! (fn (views) (hm:insert views previous saved)) (.ms-editor-views st))
+         (cell:update! ƒv.(hm:insert v previous saved) (.ms-editor-views st))
          (values))
         ((None) (values)))
       (match bid
@@ -218,7 +218,7 @@
   (define (forget-buffer-view! st bid)
     (match bid
       ((buf:BufferId id)
-       (cell:update! (fn (views) (hm:remove views id)) (.ms-editor-views st))))
+       (cell:update! ƒv.(hm:remove v id) (.ms-editor-views st))))
     (when (== (cell:read (.ms-view-buffer st)) (Some bid))
       (cell:write! (.ms-view-buffer st) None))
     (values))

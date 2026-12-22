@@ -17,7 +17,7 @@
 (coalton-toplevel
 
   ;; Greek lowercase
-  (declare greek-lowercase-symbols (List (Tuple String String)))
+  (declare greek-lowercase-symbols (List #[String String]))
   (define greek-lowercase-symbols
     ["alpha" => "α"
      "beta" => "β"
@@ -54,7 +54,7 @@
     )
 
   ;; Greek uppercase
-  (declare greek-uppercase-symbols (List (Tuple String String)))
+  (declare greek-uppercase-symbols (List #[String String]))
   (define greek-uppercase-symbols
     ["Alpha" => "Α"
      "Beta" => "Β"
@@ -87,7 +87,7 @@
 (coalton-toplevel
 
   ;; Arrows
-  (declare arrows-symbols (List (Tuple String String)))
+  (declare arrows-symbols (List #[String String]))
   (define arrows-symbols
     ["leftarrow" => "←"
      "rightarrow" => "→"
@@ -140,7 +140,7 @@
     )
 
   ;; Quantifiers, set theory, and binary relations
-  (declare quantifier-set-relation-symbols (List (Tuple String String)))
+  (declare quantifier-set-relation-symbols (List #[String String]))
   (define quantifier-set-relation-symbols
     ["forall" => "∀"
      "exists" => "∃"
@@ -183,7 +183,7 @@
 (coalton-toplevel
 
   ;; Big operators
-  (declare big-operator-symbols (List (Tuple String String)))
+  (declare big-operator-symbols (List #[String String]))
   (define big-operator-symbols
     ["sum" => "∑"
      "prod" => "∏"
@@ -206,7 +206,7 @@
     )
 
   ;; Binary operators
-  (declare binary-operator-symbols (List (Tuple String String)))
+  (declare binary-operator-symbols (List #[String String]))
   (define binary-operator-symbols
     ["pm" => "±"
      "mp" => "∓"
@@ -242,7 +242,7 @@
     )
 
   ;; Comparison and relations
-  (declare comparison-relation-symbols (List (Tuple String String)))
+  (declare comparison-relation-symbols (List #[String String]))
   (define comparison-relation-symbols
     ["le" => "≤"
      "leq" => "≤"
@@ -303,7 +303,7 @@
 (coalton-toplevel
 
   ;; Geometric / misc symbols
-  (declare geometric-misc-symbols (List (Tuple String String)))
+  (declare geometric-misc-symbols (List #[String String]))
   (define geometric-misc-symbols
     ["infty" => "∞"
      "aleph" => "ℵ"
@@ -344,7 +344,7 @@
     )
 
   ;; Brackets and delimiters
-  (declare bracket-delimiter-symbols (List (Tuple String String)))
+  (declare bracket-delimiter-symbols (List #[String String]))
   (define bracket-delimiter-symbols
     ["langle" => "⟨"
      "rangle" => "⟩"
@@ -362,7 +362,7 @@
     )
 
   ;; Roots and miscellaneous math
-  (declare root-symbols (List (Tuple String String)))
+  (declare root-symbols (List #[String String]))
   (define root-symbols
     ["sqrt" => "√"
      "cbrt" => "∛"
@@ -370,7 +370,7 @@
     )
 
   ;; Dashes, spaces, punctuation
-  (declare punctuation-symbols (List (Tuple String String)))
+  (declare punctuation-symbols (List #[String String]))
   (define punctuation-symbols
     ["ndash" => "–"
      "mdash" => "—"
@@ -384,7 +384,7 @@
     )
 
   ;; Subscript digits and signs
-  (declare subscript-symbols (List (Tuple String String)))
+  (declare subscript-symbols (List #[String String]))
   (define subscript-symbols
     ["_0" => "₀"
      "_1" => "₁"
@@ -421,7 +421,7 @@
     )
 
   ;; Superscript digits and signs
-  (declare superscript-symbols (List (Tuple String String)))
+  (declare superscript-symbols (List #[String String]))
   (define superscript-symbols
     ["^0" => "⁰"
      "^1" => "¹"
@@ -466,7 +466,7 @@
     )
 
   ;; Common math fractions and ordinals
-  (declare fraction-ordinal-symbols (List (Tuple String String)))
+  (declare fraction-ordinal-symbols (List #[String String]))
   (define fraction-ordinal-symbols
     ["half" => "½"
      "third" => "⅓"
@@ -484,7 +484,7 @@
 (coalton-toplevel
 
   ;; Geometric shapes
-  (declare geometric-shape-symbols (List (Tuple String String)))
+  (declare geometric-shape-symbols (List #[String String]))
   (define geometric-shape-symbols
     ["square" => "□"
      "blacksquare" => "■"
@@ -499,7 +499,7 @@
     )
 
   ;; Additional comparison and order relations
-  (declare additional-order-relation-symbols (List (Tuple String String)))
+  (declare additional-order-relation-symbols (List #[String String]))
   (define additional-order-relation-symbols
     ["leqslant" => "⩽"
      "geqslant" => "⩾"
@@ -538,7 +538,7 @@
     )
 
   ;; Additional arrows
-  (declare additional-arrow-symbols (List (Tuple String String)))
+  (declare additional-arrow-symbols (List #[String String]))
   (define additional-arrow-symbols
     ["nleftrightarrow" => "↮"
      "leftleftarrows" => "⇇"
@@ -565,7 +565,7 @@
     )
 
   ;; Additional set theory
-  (declare additional-set-symbols (List (Tuple String String)))
+  (declare additional-set-symbols (List #[String String]))
   (define additional-set-symbols
     ["subseteqq" => "⫅"
      "supseteqq" => "⫆"
@@ -580,14 +580,14 @@
     )
 
   ;; Additional logic
-  (declare additional-logic-symbols (List (Tuple String String)))
+  (declare additional-logic-symbols (List #[String String]))
   (define additional-logic-symbols
     ["nVdash" => "⊮"
      "nVDash" => "⊯"]
     )
 
   ;; Triangle relations
-  (declare triangle-relation-symbols (List (Tuple String String)))
+  (declare triangle-relation-symbols (List #[String String]))
   (define triangle-relation-symbols
     ["trianglelefteq" => "⊴"
      "trianglerighteq" => "⊵"
@@ -598,7 +598,7 @@
     )
 
   ;; Additional binary operators and miscellany
-  (declare additional-binary-misc-symbols (List (Tuple String String)))
+  (declare additional-binary-misc-symbols (List #[String String]))
   (define additional-binary-misc-symbols
     ["mid" => "∣"
      "nmid" => "∤"
@@ -624,11 +624,11 @@
 (coalton-toplevel
 
   ;; Coalton shorthand aliases
-  (declare coalton-symbols (List (Tuple String String)))
+  (declare coalton-symbols (List #[String String]))
   (define coalton-symbols
     ["fn" => "ƒ"])
 
-  (declare entries-to-symbol-map (List (Tuple String String) -> hm:HashMap String String))
+  (declare entries-to-symbol-map (List #[String String] -> hm:HashMap String String))
   (define (entries-to-symbol-map entries)
     (iter:collect! (iter:into-iter entries)))
 
@@ -657,7 +657,7 @@
 
   (declare styled-symbols
            (String * UFix * hm:HashMap Char UFix * Optional UFix
-            -> List (Tuple String String)))
+            -> List #[String String]))
   (define (styled-symbols suffix base-cp holes digits-base)
     (let uppercase =
       [(name-with-suffix suffix c)
@@ -682,22 +682,22 @@
     (list:concat [uppercase lowercase digits]))
 
   ;; Bold (A-b..Z-b, a-b..z-b, 0-b..9-b)
-  (declare bold-latin-symbols (List (Tuple String String)))
+  (declare bold-latin-symbols (List #[String String]))
   (define bold-latin-symbols
     (styled-symbols "b" #x1D400 (the (hm:HashMap Char UFix) [=>]) (Some #x1D7CE)))
 
   ;; Italic (…-i); italic h lives at U+210E (the Planck constant).
-  (declare italic-latin-symbols (List (Tuple String String)))
+  (declare italic-latin-symbols (List #[String String]))
   (define italic-latin-symbols
     (styled-symbols "i" #x1D434 [#\h => #x210E ] None))
 
   ;; Bold italic (…-bi)
-  (declare bold-italic-latin-symbols (List (Tuple String String)))
+  (declare bold-italic-latin-symbols (List #[String String]))
   (define bold-italic-latin-symbols
     (styled-symbols "bi" #x1D468 (the (hm:HashMap Char UFix) [=>]) None))
 
   ;; Calligraphic / script (…-cal); many letters live in Letterlike Symbols.
-  (declare calligraphic-latin-symbols (List (Tuple String String)))
+  (declare calligraphic-latin-symbols (List #[String String]))
   (define calligraphic-latin-symbols
     (styled-symbols "cal" #x1D49C
       [#\B => #x212C #\E => #x2130 #\F => #x2131
@@ -707,12 +707,12 @@
       None))
 
   ;; Bold calligraphic / bold script (…-bcal)
-  (declare bold-calligraphic-latin-symbols (List (Tuple String String)))
+  (declare bold-calligraphic-latin-symbols (List #[String String]))
   (define bold-calligraphic-latin-symbols
     (styled-symbols "bcal" #x1D4D0 (the (hm:HashMap Char UFix) [=>]) None))
 
   ;; Fraktur (…-frak); five letters in Letterlike Symbols.
-  (declare fraktur-latin-symbols (List (Tuple String String)))
+  (declare fraktur-latin-symbols (List #[String String]))
   (define fraktur-latin-symbols
     (styled-symbols "frak" #x1D504
       [#\C => #x212D #\H => #x210C #\I => #x2111
@@ -720,12 +720,12 @@
       None))
 
   ;; Bold fraktur (…-bfrak)
-  (declare bold-fraktur-latin-symbols (List (Tuple String String)))
+  (declare bold-fraktur-latin-symbols (List #[String String]))
   (define bold-fraktur-latin-symbols
     (styled-symbols "bfrak" #x1D56C (the (hm:HashMap Char UFix) [=>]) None))
 
   ;; Double-struck / blackboard bold (…-bb); seven letters in Letterlike.
-  (declare double-struck-latin-symbols (List (Tuple String String)))
+  (declare double-struck-latin-symbols (List #[String String]))
   (define double-struck-latin-symbols
     (styled-symbols "bb" #x1D538
       [#\C => #x2102 #\H => #x210D #\N => #x2115
@@ -734,27 +734,27 @@
       (Some #x1D7D8)))
 
   ;; Sans-serif (…-sans)
-  (declare sans-serif-latin-symbols (List (Tuple String String)))
+  (declare sans-serif-latin-symbols (List #[String String]))
   (define sans-serif-latin-symbols
     (styled-symbols "sans" #x1D5A0 (the (hm:HashMap Char UFix) [=>]) (Some #x1D7E2)))
 
   ;; Sans-serif bold (…-bsans)
-  (declare sans-serif-bold-latin-symbols (List (Tuple String String)))
+  (declare sans-serif-bold-latin-symbols (List #[String String]))
   (define sans-serif-bold-latin-symbols
     (styled-symbols "bsans" #x1D5D4 (the (hm:HashMap Char UFix) [=>]) (Some #x1D7EC)))
 
   ;; Sans-serif italic (…-isans)
-  (declare sans-serif-italic-latin-symbols (List (Tuple String String)))
+  (declare sans-serif-italic-latin-symbols (List #[String String]))
   (define sans-serif-italic-latin-symbols
     (styled-symbols "isans" #x1D608 (the (hm:HashMap Char UFix) [=>]) None))
 
   ;; Sans-serif bold italic (…-bisans)
-  (declare sans-serif-bold-italic-latin-symbols (List (Tuple String String)))
+  (declare sans-serif-bold-italic-latin-symbols (List #[String String]))
   (define sans-serif-bold-italic-latin-symbols
     (styled-symbols "bisans" #x1D63C (the (hm:HashMap Char UFix) [=>]) None))
 
   ;; Monospace (…-mono)
-  (declare monospace-latin-symbols (List (Tuple String String)))
+  (declare monospace-latin-symbols (List #[String String]))
   (define monospace-latin-symbols
     (styled-symbols "mono" #x1D670 (the (hm:HashMap Char UFix) [=>]) (Some #x1D7F6)))
 
@@ -767,7 +767,7 @@
   ;;; sans-serif bold italic. Sans-serif (non-bold), italic sans-serif (non-
   ;;; bold), monospace, calligraphic, fraktur, and double-struck do not.
 
-  (declare greek-style-offsets (List (Tuple String UFix)))
+  (declare greek-style-offsets (List #[String UFix]))
   (define greek-style-offsets
     ["Alpha" => 0  "Beta" => 1   "Gamma" => 2   "Delta" => 3
      "Epsilon" => 4 "Zeta" => 5  "Eta" => 6     "Theta" => 7
@@ -786,17 +786,17 @@
      "varepsilon" => 52 "vartheta" => 53 "varkappa" => 54
      "varphi" => 55 "varrho" => 56 "varpi" => 57])
 
-  (declare greek-offset-name ((Tuple String UFix) -> String))
+  (declare greek-offset-name (#[String UFix] -> String))
   (define (greek-offset-name entry)
     (match entry
-      ((Tuple name _) name)))
+      (#[name _] name)))
 
-  (declare greek-offset-value ((Tuple String UFix) -> UFix))
+  (declare greek-offset-value (#[String UFix] -> UFix))
   (define (greek-offset-value entry)
     (match entry
-      ((Tuple _ offset) offset)))
+      (#[_ offset] offset)))
 
-  (declare styled-greek-symbols (String * UFix -> List (Tuple String String)))
+  (declare styled-greek-symbols (String * UFix -> List #[String String]))
   (define (styled-greek-symbols suffix base-cp)
     [(str:concat name (str:concat "-" suffix))
      => (codepoint-string (+ base-cp offset))
@@ -805,27 +805,27 @@
      :with offset = (greek-offset-value entry)])
 
   ;; Bold Greek (Alpha-b, alpha-b, varepsilon-b, partial-b, nabla-b, ...)
-  (declare bold-greek-symbols (List (Tuple String String)))
+  (declare bold-greek-symbols (List #[String String]))
   (define bold-greek-symbols (styled-greek-symbols "b" #x1D6A8))
 
   ;; Italic Greek (…-i)
-  (declare italic-greek-symbols (List (Tuple String String)))
+  (declare italic-greek-symbols (List #[String String]))
   (define italic-greek-symbols (styled-greek-symbols "i" #x1D6E2))
 
   ;; Bold italic Greek (…-bi)
-  (declare bold-italic-greek-symbols (List (Tuple String String)))
+  (declare bold-italic-greek-symbols (List #[String String]))
   (define bold-italic-greek-symbols (styled-greek-symbols "bi" #x1D71C))
 
   ;; Sans-serif bold Greek (…-bsans)
-  (declare sans-serif-bold-greek-symbols (List (Tuple String String)))
+  (declare sans-serif-bold-greek-symbols (List #[String String]))
   (define sans-serif-bold-greek-symbols (styled-greek-symbols "bsans" #x1D756))
 
   ;; Sans-serif bold italic Greek (…-bisans)
-  (declare sans-serif-bold-italic-greek-symbols (List (Tuple String String)))
+  (declare sans-serif-bold-italic-greek-symbols (List #[String String]))
   (define sans-serif-bold-italic-greek-symbols (styled-greek-symbols "bisans" #x1D790))
 
   ;; Bold Digamma (only exists for the bold style).
-  (declare extra-styled-symbols (List (Tuple String String)))
+  (declare extra-styled-symbols (List #[String String]))
   (define extra-styled-symbols
     ["Digamma-b" => (codepoint-string #x1D7CA)
      "digamma-b" => (codepoint-string #x1D7CB)])
@@ -834,7 +834,7 @@
 
 (coalton-toplevel
 
-  (declare latex-symbol-entries (List (Tuple String String)))
+  (declare latex-symbol-entries (List #[String String]))
   (define latex-symbol-entries
     (list:concat
      [
@@ -892,8 +892,8 @@
     "Return the Unicode string registered for NAME, or None if no entry exists."
     (hm:lookup *latex-symbol-map* name))
 
-  (declare latex-symbol-completion (String -> (Tuple String (List String))))
+  (declare latex-symbol-completion (String -> #[String (List String)]))
   (define (latex-symbol-completion text)
     "Tab-complete a LaTeX-style symbol name. Returns the longest unambiguous
 prefix in the first slot, and the matching names in the second if there are several."
-    (with-default (Tuple text Nil) (prefix:complete-prefix text *latex-symbol-names*))))
+    (with-default #[text Nil] (prefix:complete-prefix text *latex-symbol-names*))))

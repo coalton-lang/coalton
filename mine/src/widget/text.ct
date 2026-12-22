@@ -42,8 +42,8 @@
     (tw-flags       (Cell (vec:Vector Boolean)))
     (tw-scroll      (Cell UFix))
     (tw-style       color:Style)
-    (tw-sel-anchor  (Cell (Optional (Tuple UFix UFix))))
-    (tw-sel-end     (Cell (Optional (Tuple UFix UFix))))
+    (tw-sel-anchor  (Cell (Optional #[UFix UFix])))
+    (tw-sel-end     (Cell (Optional #[UFix UFix])))
     (tw-vis-height  (Cell UFix))
     (tw-stream-open (Cell Boolean)))
 
@@ -214,7 +214,7 @@
   (declare text-widget-start-selection! (TextWidget * UFix * UFix -> Void))
   (define (text-widget-start-selection! tw line col)
     "Start a selection at (LINE, COL)."
-    (let pos = (Tuple line col))
+    (let pos = #[line col])
     (cell:write! (.tw-sel-anchor tw) (Some pos))
     (cell:write! (.tw-sel-end tw) (Some pos))
     (values))
@@ -222,7 +222,7 @@
   (declare text-widget-extend-selection! (TextWidget * UFix * UFix -> Void))
   (define (text-widget-extend-selection! tw line col)
     "Extend the selection to (LINE, COL)."
-    (cell:write! (.tw-sel-end tw) (Some (Tuple line col)))
+    (cell:write! (.tw-sel-end tw) (Some #[line col]))
     (values))
 
   (declare text-widget-clear-selection! (TextWidget -> Void))
@@ -240,24 +240,24 @@
       ((None) False)))
 
   (declare %sel-ordered
-    ((Tuple UFix UFix) * (Tuple UFix UFix) -> (Tuple (Tuple UFix UFix) (Tuple UFix UFix))))
+    (#[UFix UFix] * #[UFix UFix] -> #[#[UFix UFix] #[UFix UFix]]))
   (define (%sel-ordered a b)
     "Return (start, end) with start <= end."
-    (match (Tuple a b)
-      ((Tuple (Tuple al ac) (Tuple bl bc))
+    (match #[a b]
+      (#[#[al ac] #[bl bc]]
        (cond
-         ((< al bl) (Tuple a b))
-         ((> al bl) (Tuple b a))
-         ((<= ac bc) (Tuple a b))
-         (True (Tuple b a))))))
+         ((< al bl) #[a b])
+         ((> al bl) #[b a])
+         ((<= ac bc) #[a b])
+         (True #[b a])))))
 
   (declare text-widget-selected-text (TextWidget -> String))
   (define (text-widget-selected-text tw)
     "Return the selected text as a string."
-    (match (Tuple (cell:read (.tw-sel-anchor tw)) (cell:read (.tw-sel-end tw)))
-      ((Tuple (Some anchor) (Some end))
+    (match #[(cell:read (.tw-sel-anchor tw)) (cell:read (.tw-sel-end tw))]
+      (#[(Some anchor) (Some end)]
        (match (%sel-ordered anchor end)
-         ((Tuple (Tuple sl sc) (Tuple el ec))
+         (#[#[sl sc] #[el ec]]
           (let lines = (cell:read (.tw-lines tw)))
           (let count = (vec:length lines))
           (cond
@@ -310,11 +310,11 @@
 
   (declare %render-selection-highlight
     (screen:Screen * wt:Rect * (vec:Vector String) * UFix * UFix *
-     (Tuple UFix UFix) * (Tuple UFix UFix) * color:Style -> Void))
+     #[UFix UFix] * #[UFix UFix] * color:Style -> Void))
   (define (%render-selection-highlight scr rect lines scroll h sel-start sel-end hl-style)
     "Overlay selection highlight on rendered text."
-    (match (Tuple sel-start sel-end)
-      ((Tuple (Tuple sl sc) (Tuple el ec))
+    (match #[sel-start sel-end]
+      (#[#[sl sc] #[el ec]]
        (let rx = (.rect-x rect))
        (let ry = (.rect-y rect))
        (let rw = (.rect-width rect))
@@ -361,10 +361,10 @@
     (let count  = (vec:length lines))
     (%text-render-rows lines flags scr rect scroll h style count 0)
     ;; Overlay selection highlight if active
-    (match (Tuple (cell:read (.tw-sel-anchor tw)) (cell:read (.tw-sel-end tw)))
-      ((Tuple (Some anchor) (Some end))
+    (match #[(cell:read (.tw-sel-anchor tw)) (cell:read (.tw-sel-end tw))]
+      (#[(Some anchor) (Some end)]
        (match (%sel-ordered anchor end)
-         ((Tuple sel-start sel-end)
+         (#[sel-start sel-end]
           (%render-selection-highlight scr rect lines scroll h
                                        sel-start sel-end
                                        color:user-selection-style))))

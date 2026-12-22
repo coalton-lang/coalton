@@ -168,7 +168,7 @@
     (mb-menus          (List MenuDef))
     (mb-open-index     (Cell (Optional UFix)))
     (mb-selected       (Cell UFix))
-    (mb-title-cols     (List (Tuple UFix UFix)))
+    (mb-title-cols     (List #[UFix UFix]))
     (mb-other-mode     (Void -> String))
     (mb-action-enabled (Cell (MenuAction -> Boolean))))
 
@@ -187,7 +187,7 @@
 
   ;;; Precompute title column ranges for hit testing
 
-  (declare %compute-title-cols ((List MenuDef) * UFix * UFix -> (List (Tuple UFix UFix))))
+  (declare %compute-title-cols ((List MenuDef) * UFix * UFix -> (List #[UFix UFix])))
   (define (%compute-title-cols menus col idx)
     (match menus
       ((Nil) Nil)
@@ -195,7 +195,7 @@
        ;; Format: " Fn:Title " = title + 5 (" F" + digit + ":" + title + " ")
        (let fkey-len = (str:length (the String (into (+ idx 1)))))
        (let title-len = (+ (+ (cellw:string-cell-width (.md-title menu)) 3) fkey-len))
-       (Cons (Tuple col (+ col title-len))
+       (Cons #[col (+ col title-len)]
              (%compute-title-cols rest (+ (+ col title-len) 1) (+ idx 1))))))
 
   ;;; State queries
@@ -263,11 +263,11 @@
     "Return the menu index if COL falls on a title, or None."
     (%hit-test-cols (.mb-title-cols mb) col 0))
 
-  (declare %hit-test-cols ((List (Tuple UFix UFix)) * UFix * UFix -> (Optional UFix)))
+  (declare %hit-test-cols ((List #[UFix UFix]) * UFix * UFix -> (Optional UFix)))
   (define (%hit-test-cols ranges col idx)
     (match ranges
       ((Nil) None)
-      ((Cons (Tuple start end) rest)
+      ((Cons #[start end] rest)
        (if (and (>= col start) (< col end))
            (Some idx)
            (%hit-test-cols rest col (+ idx 1))))))
@@ -418,7 +418,7 @@
   (declare %dropdown-rect (MenuBar * UFix * UFix -> wt:Rect))
   (define (%dropdown-rect mb idx cols)
     "Align the dropdown under its title, shifting it left to fit both borders."
-    (let (Tuple start _) = (list:nth idx (.mb-title-cols mb)))
+    (let #[start _] = (list:nth idx (.mb-title-cols mb)))
     (let count = (%menu-item-count mb idx))
     (let w = (%dropdown-width mb idx))
     (let x = (if (> cols (+ w 1)) (min start (- cols (+ w 1))) 1))
@@ -474,14 +474,14 @@
                     brand-style active-brand))
 
   (declare %render-titles
-    ((List MenuDef) * (List (Tuple UFix UFix)) * (Optional UFix) * UFix *
+    ((List MenuDef) * (List #[UFix UFix]) * (Optional UFix) * UFix *
      screen:Screen * UFix * UFix * color:Style * color:Style * color:Style *
      color:Style * color:Style -> Void))
   (define (%render-titles menus cols open-idx idx
                           scr row max-col bar-style title-style active-style
                           brand-style active-brand)
-    (match (Tuple menus cols)
-      ((Tuple (Cons menu mrest) (Cons (Tuple start _end) crest))
+    (match #[menus cols]
+      (#[(Cons menu mrest) (Cons #[start _end] crest)]
        (let is-active = (== open-idx (Some idx)))
        (let fkey = (into (+ idx 1)))
        (let prefix = (<> " F" (<> fkey ":")))

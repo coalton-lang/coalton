@@ -327,13 +327,13 @@ Rejects kitty < 0.21.0 which has broken F1-F4 encoding."
       (%terminal-post-wakeup)
       (cl:values)))
 
-  (declare %terminal-current-size (Void -> (Tuple UFix UFix)))
+  (declare %terminal-current-size (Void -> #[UFix UFix]))
   (define (%terminal-current-size)
     "Return the current terminal size as (cols, rows)."
-    (lisp (-> (Tuple UFix UFix)) ()
+    (lisp (-> #[UFix UFix]) ()
       (cl:multiple-value-bind (rows cols)
           (mine/bindings/terminal:terminal-get-size)
-        (Tuple cols rows))))
+        #[cols rows])))
 
   ;;; Terminal
 
@@ -377,7 +377,7 @@ queries the terminal size, and returns a new Terminal with a fresh Screen."
       (cl:values))
     ;; Get terminal size and create screen
     (match (%terminal-current-size)
-      ((Tuple cols rows)
+      (#[cols rows]
        (let runtime = (%terminal-input-runtime-new))
        (let term = (Terminal (screen:screen-new cols rows)
                              runtime
@@ -426,7 +426,7 @@ cursor, and disables raw mode."
   (define (terminal-update-size! term)
     "Re-query the terminal size and update cached values."
     (match (%terminal-current-size)
-      ((Tuple cols rows)
+      (#[cols rows]
        (cell:write! (.terminal-cols-cell term) cols)
        (cell:write! (.terminal-rows-cell term) rows)
        (values))))
@@ -459,7 +459,7 @@ cursor, and disables raw mode."
       (cl:values)))
 
   (declare terminal-poll-input!
-    (Terminal * Optional UFix -> Tuple (Vector UFix) (List input:InputEvent)))
+    (Terminal * Optional UFix -> #[(Vector UFix) (List input:InputEvent)]))
   (define (terminal-poll-input! term timeout-ms)
     "Read raw bytes and decode them, retaining incomplete input across reads.
 For the input thread or, while that thread is paused, the keyboard debugger."
@@ -467,24 +467,24 @@ For the input thread or, while that thread is paused, the keyboard debugger."
     ;; In legacy mode ESC can also introduce Alt, CSI or SS3. Only time out
     ;; undecided escapes, never an in-progress sequence or paste.
     (let escape? = (and (best-effort?) (or (== pending [27]) (== pending [27 27]))))
-    (match (lisp (-> (Tuple (Vector UFix) Boolean)) (escape? timeout-ms)
+    (match (lisp (-> #[(Vector UFix) Boolean]) (escape? timeout-ms)
              (cl:multiple-value-bind (bytes event)
                  (%read-terminal-bytes (cl:if escape? 30 (%timeout-ms timeout-ms)))
-               (Tuple bytes (cl:if (cl:eq event ':resize) True False))))
-      ((Tuple bytes resize?)
+               #[bytes (cl:if (cl:eq event ':resize) True False)]))
+      (#[bytes resize?]
        (cond
          (resize?
           (match (%terminal-current-size)
-            ((Tuple cols rows)
-             (Tuple bytes [(input:IEvResize cols rows)]))))
+            (#[cols rows]
+             #[bytes [(input:IEvResize cols rows)]])))
          ((and escape? (vec:empty? bytes))
           (cell:write! (.terminal-input-buf term) (vec:new))
-          (Tuple bytes [(input:IEvKey input:KeyEscape input:ModNone) :for _ :in pending]))
+          #[bytes [(input:IEvKey input:KeyEscape input:ModNone) :for _ :in pending]])
          (True
           (match (input:parse-input-chunk! pending bytes)
-            ((Tuple events remainder)
+            (#[events remainder]
              (cell:write! (.terminal-input-buf term) remainder)
-             (Tuple bytes events))))))))
+             #[bytes events])))))))
 
   (declare %poll-raw-input! (Terminal -> (List input:InputEvent)))
   (define (%poll-raw-input! term)

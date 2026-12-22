@@ -96,16 +96,16 @@
       (_ False)))
 
   (declare quick-result-highlight-range
-           (QuickResultState * String * UFix -> Optional (Tuple UFix UFix)))
+           (QuickResultState * String * UFix -> Optional #[UFix UFix]))
   (define (quick-result-highlight-range state document now-ms)
     (match (%highlight (quick-result-expire state now-ms))
       ((Some (SourceHighlight source start end))
-       (if (== source document) (Some (Tuple start end)) None))
+       (if (== source document) (Some #[start end]) None))
       ((None) None)))
 
   (declare quick-result-redraw-delay (QuickResultState * UFix -> Optional UFix))
   (define (quick-result-redraw-delay state now-ms)
-    (map (fn (expiry) (if (> expiry now-ms) (- expiry now-ms) 0)) (%expiry state)))
+    (map ƒt.(if (> t now-ms) (- t now-ms) 0) (%expiry state)))
 
   (declare quick-result-now-ms (Void -> UFix))
   (define (quick-result-now-ms)
@@ -203,27 +203,27 @@
   (define (%value-lines values)
     (match values
       ((Nil) (make-list "No values"))
-      (_ (concatmap (fn (value) (%display-lines value True)) values))))
+      (_ (concatmap ƒv.(%display-lines v True) values))))
 
   (declare %omitted-line (UFix -> String))
   (define (%omitted-line count)
     (<> "… " (<> (into count) (if (== count 1) " line omitted" " lines omitted"))))
 
-  (declare %truncate-lines (List String * UFix * Boolean -> Tuple (List String) Boolean))
+  (declare %truncate-lines (List String * UFix * Boolean -> #[(List String) Boolean]))
   (define (%truncate-lines lines cap preserve-first?)
     (let count = (list:length lines))
     (cond
-      ((== cap 0) (Tuple Nil False))
-      ((<= count cap) (Tuple lines False))
-      ((and (== cap 1) preserve-first?) (Tuple (list:take 1 lines) False))
+      ((== cap 0) #[Nil False])
+      ((<= count cap) #[lines False])
+      ((and (== cap 1) preserve-first?) #[(list:take 1 lines) False])
       (True
        (let kept = (- cap 1))
-       (Tuple (append (list:take kept lines) (make-list (%omitted-line (- count kept)))) True))))
+       #[(append (list:take kept lines) (make-list (%omitted-line (- count kept)))) True])))
 
   (declare %result-layout (String * List String * UFix * Boolean -> QuickResultLayout))
   (define (%result-layout title lines cap no-values?)
     (match (%truncate-lines lines cap True)
-      ((Tuple results omitted?)
+      (#[results omitted?]
        (QuickResultLayout title Nil False False results omitted? False no-values?))))
 
   (declare %pending-layout (Boolean * UFix * String -> QuickResultLayout))
@@ -250,9 +250,9 @@
            (%result-layout "Result" results cap no-values?)
            (let ((result-cap (min (list:length results) (- cap 2)))
                  (output-cap (- (- cap 1) result-cap)))
-             (match (Tuple (%truncate-lines output output-cap False)
-                           (%truncate-lines results result-cap True))
-               ((Tuple (Tuple visible-output output-omitted?) (Tuple visible-results result-omitted?))
+             (match #[(%truncate-lines output output-cap False)
+                      (%truncate-lines results result-cap True)]
+               (#[#[visible-output output-omitted?] #[visible-results result-omitted?]]
                 (QuickResultLayout "Output" visible-output output-omitted? True
                                    visible-results result-omitted? False no-values?))))))))
 

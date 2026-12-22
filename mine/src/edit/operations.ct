@@ -26,10 +26,10 @@ CURSOR-AFTER is an absolute position in the resulting document."
     (let range =
       (if (== start end)
           (let ((p (gap:gap-editor-unit-end-pos gb start)))
-            (Tuple p p))
+            #[p p])
           (gap:gap-expand-range-to-editor-units gb (min start end) (max start end))))
     (match range
-      ((Tuple first last)
+      (#[first last]
        (buf:buffer-replace-range! buffer tree first last text before cursor-after)
        (cursor:cursor-move-to-buffer-position! gb cs cursor-after)
        (cursor:cursor-clear-selection! cs)

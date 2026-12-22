@@ -517,7 +517,7 @@ scroll; any other key closes."
   (define form-field-style (color:Style color:text-fg color:field-bg color:AttrNone))
   (define form-button-style (color:Style color:text-fg color:accent-fg color:AttrBold))
 
-  (define-type-alias PathCompletion (String -> Tuple String (List String)))
+  (define-type-alias PathCompletion (String -> #[String (List String)]))
 
   (define-struct FormField
     (field-label String)
@@ -633,27 +633,27 @@ scroll; any other key closes."
       (let (values box field-area submit-area cancel-area) =
         (%draw-project-form term form focus (choice-name choice)))
       (term:terminal-flush term)
-      (match (Tuple (term:terminal-wait-for-key term) (vec:index focus fields))
-        ((Tuple (input:IEvKey (input:KeyEscape) _) _) None)
-        ((Tuple (input:IEvKey (input:KeyEnter) _) _)
+      (match #[(term:terminal-wait-for-key term) (vec:index focus fields)]
+        (#[(input:IEvKey (input:KeyEscape) _) _] None)
+        (#[(input:IEvKey (input:KeyEnter) _) _]
          (if (== focus cancel) None (Some choice)))
-        ((Tuple (input:IEvKey (input:KeyTab) _) (Some (FormField _ widget (Some complete))))
+        (#[(input:IEvKey (input:KeyTab) _) (Some (FormField _ widget (Some complete)))]
          (let text = (widget-input:input-widget-text widget))
          (widget-input:input-widget-set-text! widget (fst (complete text)))
          (edit focus choice))
-        ((Tuple (input:IEvKey (input:KeyTab) _) _)
+        (#[(input:IEvKey (input:KeyTab) _) _]
          (edit (if (== focus cancel) 0 (+ focus 1)) choice))
-        ((Tuple (input:IEvKey (input:KeyDown) _) _)
+        (#[(input:IEvKey (input:KeyDown) _) _]
          (edit (if (< focus submit) (+ focus 1) focus) choice))
-        ((Tuple (input:IEvKey (input:KeyUp) _) _)
+        (#[(input:IEvKey (input:KeyUp) _) _]
          (edit (if (and (> focus 0) (<= focus submit)) (- focus 1) focus) choice))
-        ((Tuple (input:IEvPaste text) (Some field))
+        (#[(input:IEvPaste text) (Some field)]
          (widget-input:input-widget-insert-string! (.field-widget field) text)
          (edit focus choice))
-        ((Tuple (input:IEvKey key modifier) (Some field))
+        (#[(input:IEvKey key modifier) (Some field)]
          (widget-input:input-widget-handle-key! (.field-widget field) key modifier)
          (edit focus choice))
-        ((Tuple (input:IEvKey key _) (None))
+        (#[(input:IEvKey key _) (None)]
          (cond
            ((== focus selector)
             (edit focus (if (%selector-key? key) (toggle choice) choice)))
@@ -662,7 +662,7 @@ scroll; any other key closes."
               ((input:KeyLeft) (edit submit choice))
               ((input:KeyRight) (edit cancel choice))
               (_ (edit focus choice))))))
-        ((Tuple (input:IEvMouse (input:MousePress) _ col row) _)
+        (#[(input:IEvMouse (input:MousePress) _ col row) _]
          (cond
            ((layout:rect-contains? field-area col row)
             (let index = (- row (.rect-y field-area)))
@@ -671,7 +671,7 @@ scroll; any other key closes."
            ((layout:rect-contains? cancel-area col row) None)
            ((layout:rect-contains? box col row) (edit focus choice))
            (True None)))
-        ((Tuple (input:IEvResize _ _) _)
+        (#[(input:IEvResize _ _) _]
          (handle-dialog-resize! term)
          (edit focus choice))
         (_ (edit focus choice)))))
@@ -690,7 +690,7 @@ scroll; any other key closes."
        (lisp (-> String) () (cl:namestring (cl:truename "."))))))
 
   (declare new-project-dialog
-           (term:Terminal * cfgt:MineConfig -> Optional (Tuple String (Tuple String Boolean))))
+           (term:Terminal * cfgt:MineConfig -> Optional #[String #[String Boolean]]))
   (define (new-project-dialog term config)
     "Show a 3-field form for New Project. Returns (name, (location, is-coalton?)) or None."
     (let name = (%form-field "Project name:" "" None))
@@ -698,9 +698,8 @@ scroll; any other key closes."
     (let form = (ProjectForm "New Project" 60 9 14 [name location]
                              "Language:" color:AttrBold " Create "))
     (let language = (%project-form term form (/= (.config-repl-language config) "lisp")
-                                   (fn (coalton?) (if coalton? "Coalton" "Common Lisp")) not))
-    (map (fn (coalton?) (Tuple (%field-text name) (Tuple (%field-text location) coalton?)))
-         language))
+                                   ƒc.(if c "Coalton" "Common Lisp") not))
+    (map ƒc.#[(%field-text name) #[(%field-text location) c]] language))
 
 ;;; Build Executable dialog
 

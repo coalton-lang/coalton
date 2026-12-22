@@ -71,7 +71,7 @@
   (declare decode-hint (String * Result String wire:SExpr -> String))
   (define (decode-hint symbol result)
     "Prefer a Coalton type over an argument list in older symbol-info replies."
-    (let typed = (fn (text) (<> symbol (<> " :: " text))))
+    (let typed = ƒs.(<> symbol (<> " :: " s)))
     (match result
       ((Ok (wire:SString text)) (typed text))
       ((Ok (wire:SList fields))
@@ -110,8 +110,8 @@
                        ((wire:SNil) (Some 0))
                        ((wire:SInteger n) (tryInto n))
                        (_ None)))
-       (match (Tuple (%field ":FILE" fields) offset)
-         ((Tuple (wire:SString file) (Some pos))
+       (match #[(%field ":FILE" fields) offset]
+         (#[(wire:SString file) (Some pos)]
           (if (== file "") missing (Ok (SourceLocation file pos))))
          (_ missing)))
       (_ missing)))
@@ -119,10 +119,10 @@
   (declare %candidate (wire:SExpr -> Optional complete:Candidate))
   (define (%candidate entry)
     "The runtime supplies qualified names, with optional kind and type annotations."
-    (let (Tuple name annotations) =
+    (let #[name annotations] =
       (match entry
-        ((wire:SString name) (Tuple name Nil))
-        ((wire:SList (Cons (wire:SString name) info)) (Tuple name info))
+        ((wire:SString name) #[name Nil])
+        ((wire:SList (Cons (wire:SString name) info)) #[name info])
         (_ (return None))))
     (when (== name "") (return None))
     (let annotation =
@@ -151,7 +151,7 @@
     "Session-owned request metadata; protocol responses never carry executable callbacks."
     (pending (Cell (hm:HashMap UFix PendingRequest)))
     (hint-text (Cell String))
-    (hint-context (Cell (Optional (Tuple String String))))
+    (hint-context (Cell (Optional #[String String])))
     (hint-id (Cell (Optional UFix)))
     (heap-text (Cell String))
     (heap-time (Cell UFix)))
@@ -173,7 +173,7 @@
 
   (declare request-register! (RequestState * UFix * PendingRequest -> Void))
   (define (request-register! state id request)
-    (cell:update! (fn (pending) (hm:insert pending id request)) (.pending state))
+    (cell:update! ƒp.(hm:insert p id request) (.pending state))
     (values))
 
   (declare request-take! (RequestState * UFix -> Optional PendingRequest))
@@ -187,9 +187,9 @@
   (define (request-hint-text state) (cell:read (.hint-text state)))
   (declare request-set-hint-text! (RequestState * String -> Void))
   (define (request-set-hint-text! state text) (cell:write! (.hint-text state) text) (values))
-  (declare request-hint-context (RequestState -> Optional (Tuple String String)))
+  (declare request-hint-context (RequestState -> Optional #[String String]))
   (define (request-hint-context state) (cell:read (.hint-context state)))
-  (declare request-set-hint-context! (RequestState * Optional (Tuple String String) -> Void))
+  (declare request-set-hint-context! (RequestState * Optional #[String String] -> Void))
   (define (request-set-hint-context! state context) (cell:write! (.hint-context state) context) (values))
   (declare request-hint-id (RequestState -> Optional UFix))
   (define (request-hint-id state) (cell:read (.hint-id state)))
@@ -198,10 +198,10 @@
   (declare request-hint-current? (RequestState * UFix * String * String -> Boolean))
   (define (request-hint-current? state id symbol package)
     (and (== (request-hint-id state) (Some id))
-         (== (request-hint-context state) (Some (Tuple symbol package)))))
+         (== (request-hint-context state) (Some #[symbol package]))))
   (declare request-hint-changed? (RequestState * String * String -> Boolean))
   (define (request-hint-changed? state symbol package)
-    (not (== (request-hint-context state) (Some (Tuple symbol package)))))
+    (not (== (request-hint-context state) (Some #[symbol package]))))
   (declare request-heap-text (RequestState -> String))
   (define (request-heap-text state) (cell:read (.heap-text state)))
   (declare request-set-heap-text! (RequestState * String -> Void))

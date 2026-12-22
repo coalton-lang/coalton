@@ -299,11 +299,11 @@ over both raw characters."
        (- bounded 2))
       (True (- bounded 1))))
 
-  (declare gap-expand-range-to-editor-units (GapBuffer * UFix * UFix -> (Tuple UFix UFix)))
+  (declare gap-expand-range-to-editor-units (GapBuffer * UFix * UFix -> #[UFix UFix]))
   (define (gap-expand-range-to-editor-units gb start end)
     "Expand [START, END) so it never splits a CRLF editor unit."
-    (Tuple (gap-editor-unit-start-pos gb start)
-           (gap-editor-unit-end-pos gb end)))
+    #[(gap-editor-unit-start-pos gb start)
+      (gap-editor-unit-end-pos gb end)])
 
   ;;; Insertion
 
@@ -428,14 +428,14 @@ The snapshot owns its text and stays valid after later edits."
               (%bsearch-line ls pos lo mid)))
          ((None) (%bsearch-line ls pos lo mid))))))
 
-  (declare gap-pos-to-line-col (GapBuffer * UFix -> Tuple UFix UFix))
+  (declare gap-pos-to-line-col (GapBuffer * UFix -> #[UFix UFix]))
   (define (gap-pos-to-line-col gb pos)
     "Return (line, col) for the given logical position."
     (let ls = (cell:read (.line-starts gb)))
     (let num = (vec:length ls))
     (let line = (%bsearch-line ls pos 0 (- num 1)))
     (let col = (- pos (gap-line-to-pos gb line)))
-    (Tuple line col))
+    #[line col])
 
   (declare gap-line-end-pos (GapBuffer * UFix -> UFix))
   (define (gap-line-end-pos gb line)

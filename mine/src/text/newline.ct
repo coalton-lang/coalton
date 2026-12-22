@@ -35,7 +35,7 @@
   (define (normalize-newlines ending text)
     "Replace every LF, CRLF, and bare CR line break in TEXT with ENDING."
     (let len = (str:length text))
-    (let next-cr = (fn (start) (position-or-end #\Return text start len)))
+    (let next-cr = ƒi.(position-or-end #\Return text i len))
     (let separator = (line-ending-string ending))
     (let (values write! finish!) = (show:make-string-builder))
     ;; Only CRLF destinations need to look for bare LFs. Keep the next CR

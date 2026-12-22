@@ -380,7 +380,7 @@
   (declare scan-region (String * UFix * UFix -> List SourceToken * List SourceForm * Completeness * UFix))
   (define (scan-region text start limit)
     (let (values tokens stop) = (scan-tokens text start limit Nil))
-    (let form-tokens = (list:filter (fn (token) (not (comment-token? token))) tokens))
+    (let form-tokens = (list:filter ƒt.(not (comment-token? t)) tokens))
     (let (values forms malformed) = (parse-forms form-tokens (str:length text) Nil False))
     (values tokens forms
             (cond
@@ -409,7 +409,7 @@
     (SourceForm (.form-kind form)
                 (+ to (- (.form-start form) from))
                 (+ to (- (.form-end form) from))
-                (map (fn (child) (shift-form child from to)) (.form-children form))
+                (map ƒc.(shift-form c from to) (.form-children form))
                 (.form-complete form)))
 
   (declare rescan-source (SourceContext * String -> SourceContext))
@@ -460,7 +460,7 @@
                               (.token-complete token)))
                trailing)))
     (let shifted-forms =
-      (if (== from to) after (map (fn (form) (shift-form form from to)) after)))
+      (if (== from to) after (map ƒf.(shift-form f from to) after)))
     (SourceContext text
                    (lisp (-> List SourceToken) (leading changed-tokens shifted-tokens)
                      (cl:revappend leading (cl:append changed-tokens shifted-tokens)))
@@ -507,10 +507,10 @@
        (when (same-text? (.source-text latest) text) (return latest)))
       ((Nil) (values)))
     (let context =
-      (match (list:find (fn (cached) (same-text? (.source-text cached) text)) (list:cdr recent))
+      (match (list:find ƒc.(same-text? (.source-text c) text) (list:cdr recent))
         ((Some cached) cached)
         ((None) (%scan-source text))))
-    (let others = (list:filter (fn (cached) (not (same-snapshot? cached context))) recent))
+    (let others = (list:filter ƒc.(not (same-snapshot? c context)) recent))
     (cell:write! %recent-contexts (Cons context (list:take (- %recent-context-limit 1) others)))
     context)
 
@@ -581,23 +581,22 @@
                (if (== pos (.token-end token)) (scan rest) None))))
            (True (scan rest)))))))
 
-  (declare source-prefix-range (SourceContext * UFix -> Optional (Tuple UFix UFix)))
+  (declare source-prefix-range (SourceContext * UFix -> Optional #[UFix UFix]))
   (define (source-prefix-range context pos)
-    (map (fn (token) (Tuple (.token-start token) (min pos (.token-end token))))
+    (map ƒt.#[(.token-start t) (min pos (.token-end t))]
          (source-symbol-token context pos False)))
 
   (declare source-symbol-prefix (SourceContext * UFix -> String))
   (define (source-symbol-prefix context pos)
     "Return the raw symbol prefix at POS, excluding comments and literals."
     (match (source-prefix-range context pos)
-      ((Some (Tuple start end)) (str:substring (.source-text context) start end))
+      ((Some #[start end]) (str:substring (.source-text context) start end))
       ((None) "")))
 
   (declare source-symbol-at (SourceContext * UFix -> Optional String))
   (define (source-symbol-at context pos)
     "Return a symbol's raw spelling at or immediately before POS."
-    (map (fn (token) (token-text context token))
-         (source-symbol-token context pos True)))
+    (map ƒt.(token-text context t) (source-symbol-token context pos True)))
 
   (declare form-head (SourceContext * SourceForm -> Optional String))
   (define (form-head context form)
@@ -635,11 +634,11 @@
   (define (source-form-at context pos)
     (find-form (.source-forms context) pos))
 
-  (declare form-range (SourceForm -> Tuple UFix UFix))
+  (declare form-range (SourceForm -> #[UFix UFix]))
   (define (form-range form)
-    (Tuple (.form-start form) (.form-end form)))
+    #[(.form-start form) (.form-end form)])
 
-  (declare forward-form-range (List SourceForm * UFix -> Optional (Tuple UFix UFix)))
+  (declare forward-form-range (List SourceForm * UFix -> Optional #[UFix UFix]))
   (define (forward-form-range forms pos)
     (match forms
       ((Nil) None)
@@ -658,12 +657,12 @@
                ((Nil) None)))
             (_ (complete-form-range form))))))))
 
-  (declare source-forward-form-range (SourceContext * UFix -> Optional (Tuple UFix UFix)))
+  (declare source-forward-form-range (SourceContext * UFix -> Optional #[UFix UFix]))
   (define (source-forward-form-range context pos)
     "The next form from POS, descending into the containing list when necessary."
     (forward-form-range (.source-forms context) pos))
 
-  (declare backward-form-range (List SourceForm * UFix -> Optional (Tuple UFix UFix)))
+  (declare backward-form-range (List SourceForm * UFix -> Optional #[UFix UFix]))
   (define (backward-form-range reversed pos)
     (match reversed
       ((Nil) None)
@@ -677,7 +676,7 @@
             ((PrefixedForm _) (backward-form-range (list:reverse (.form-children form)) pos))
             (_ (complete-form-range form))))))))
 
-  (declare source-backward-form-range (SourceContext * UFix -> Optional (Tuple UFix UFix)))
+  (declare source-backward-form-range (SourceContext * UFix -> Optional #[UFix UFix]))
   (define (source-backward-form-range context pos)
     "The preceding form from POS, preserving its reader prefixes."
     (backward-form-range (list:reverse (.source-forms context)) pos))
@@ -711,7 +710,7 @@
       ((Some form) (matching-form-delimiter context form pos))
       ((None) None)))
 
-  (declare smallest-list-range (SourceForm * UFix -> Optional (Tuple UFix UFix)))
+  (declare smallest-list-range (SourceForm * UFix -> Optional #[UFix UFix]))
   (declare prefixed-list? (SourceForm -> Boolean))
   (define (prefixed-list? form)
     (match (.form-kind form)
@@ -727,8 +726,8 @@
       ((PrefixedForm _)
        ;; Preserve a prefix when the selected list is its immediate operand.
        (match inner
-         ((Some (Tuple start _))
-          (if (list:any (fn (child) (== start (.form-start child))) (.form-children form))
+         ((Some #[start _])
+          (if (list:any ƒc.(== start (.form-start c)) (.form-children form))
               (complete-form-range form) inner))
          ((None)
           (if (and (.form-complete form) (list:any prefixed-list? (.form-children form)))
@@ -739,7 +738,7 @@
          ((None) (if (.form-complete form) (Some (form-range form)) None))))
       (_ None)))
 
-  (declare source-smallest-list-range (SourceContext * UFix -> Optional (Tuple UFix UFix)))
+  (declare source-smallest-list-range (SourceContext * UFix -> Optional #[UFix UFix]))
   (define (source-smallest-list-range context pos)
     (match (source-form-at context pos)
       ((Some form) (smallest-list-range form pos))
@@ -778,7 +777,7 @@
         ((Some ch)
          (scan (+ pos 1) bars (<> acc (into (if bars ch (uppercase-char ch)))))))))
 
-  (declare source-symbol-parts (String -> Tuple (Optional String) String))
+  (declare source-symbol-parts (String -> #[(Optional String) String]))
   (define (source-symbol-parts text)
     "Split only unescaped package markers; preserve the reader's symbol case."
     (let colon =
@@ -790,16 +789,16 @@
           ((Some #\:) (if bars (scan (+ pos 1) bars) (Some pos)))
           (_ (scan (+ pos 1) bars)))))
     (match colon
-      ((None) (Tuple None (source-symbol-name text)))
+      ((None) #[None (source-symbol-name text)])
       ((Some pos)
        (let start = (if (char-at? text (+ pos 1) #\:) (+ pos 2) (+ pos 1)))
-       (Tuple (Some (source-symbol-name (str:substring text 0 pos)))
-              (source-symbol-name (str:substring text start (str:length text)))))))
+       #[(Some (source-symbol-name (str:substring text 0 pos)))
+         (source-symbol-name (str:substring text start (str:length text)))])))
 
   (declare named-head? (String * String * List String -> Boolean))
   (define (named-head? head name packages)
     (match (source-symbol-parts head)
-      ((Tuple package symbol)
+      (#[package symbol]
        (and (== symbol name)
             (match package
               ((None) True)
@@ -872,11 +871,11 @@
            (named-head? head "COALTON" ["COALTON"])))
       ((None) False)))
 
-  (declare complete-form-range (SourceForm -> Optional (Tuple UFix UFix)))
+  (declare complete-form-range (SourceForm -> Optional #[UFix UFix]))
   (define (complete-form-range form)
     (if (.form-complete form) (Some (form-range form)) None))
 
-  (declare compile-form-range (SourceContext * SourceForm * UFix -> Optional (Tuple UFix UFix)))
+  (declare compile-form-range (SourceContext * SourceForm * UFix -> Optional #[UFix UFix]))
   (define (compile-form-range context form pos)
     (if (compile-wrapper? context form)
         (match (find-form (.form-children form) pos)
@@ -888,7 +887,7 @@
           ((None) (complete-form-range form)))
         (complete-form-range form)))
 
-  (declare source-compile-form-range (SourceContext * UFix -> Optional (Tuple UFix UFix)))
+  (declare source-compile-form-range (SourceContext * UFix -> Optional #[UFix UFix]))
   (define (source-compile-form-range context pos)
     (match (source-form-at context pos)
       ((Some form) (compile-form-range context form pos))

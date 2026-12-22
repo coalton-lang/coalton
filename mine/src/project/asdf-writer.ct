@@ -56,7 +56,7 @@
   (define (system-dependencies dependencies has-coalton?)
     "Include Coalton once when the system contains Coalton source files."
     (if (and has-coalton?
-             (not (any (fn (name) (== (str:downcase name) "coalton")) dependencies)))
+             (not (any ƒn.(== (str:downcase n) "coalton") dependencies)))
         (Cons "coalton" dependencies)
         dependencies))
 

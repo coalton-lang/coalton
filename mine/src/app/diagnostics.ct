@@ -131,8 +131,8 @@
   (define (decode-diagnostic payload)
     (do
       (fields <- (diagnostic-fields payload))
-      (let field = (fn (name) (with-default wire:SNil (hm:lookup fields name))))
-      (let tag = (fn (name) (match (field name) ((wire:SAtom s) (str:upcase s)) (_ ""))))
+      (let field = ƒk.(with-default wire:SNil (hm:lookup fields k)))
+      (let tag = ƒk.(match (field k) ((wire:SAtom s) (str:upcase s)) (_ "")))
       (let request = (integer-field (field ":REQUEST")))
       (let file = (match (field ":FILE")
                     ((wire:SString path)
@@ -188,18 +188,18 @@
     "Prefer the first summary at point, then the first on the line, in arrival order."
     (let notes = (store:store-for-file *diagnostic-store* key))
     (let first-summary =
-      (fn (matches?) (with-default "" (map store:diagnostic-summary (find matches? notes)))))
+      ƒp.(with-default "" (map store:diagnostic-summary (find p notes))))
     (let message =
-      (first-summary (fn (d) (store:contains-position? (.diagnostic-start d) (.diagnostic-end d) position))))
+      (first-summary ƒd.(store:contains-position? (.diagnostic-start d) (.diagnostic-end d) position)))
     (if (== message "")
-        (first-summary (fn (d) (store:overlaps-range? (.diagnostic-start d) (.diagnostic-end d)
-                                                      line-start line-end)))
+        (first-summary ƒd.(store:overlaps-range? (.diagnostic-start d) (.diagnostic-end d)
+                                                 line-start line-end))
         message))
 
   (declare render-spans (String * UFix -> List editor:RenderSpan))
   (define (render-spans key end)
-    (map (fn (d) (editor:RenderSpan (.diagnostic-start d) (.diagnostic-end d)
-                                    (store:severity-rank (.diagnostic-severity d))))
+    (map ƒd.(editor:RenderSpan (.diagnostic-start d) (.diagnostic-end d)
+                               (store:severity-rank (.diagnostic-severity d)))
          (store:store-for-range *diagnostic-store* key 0 end)))
 
   ;;; Navigation
@@ -218,7 +218,7 @@
     (let tree-files = (match (cell:read (.root (.ms-tree st)))
                         ((Some root) (add-tree-files ord:empty root))
                         ((None) ord:empty)))
-    (let files = (fold (fn (files (Tuple _ path)) (ord:adjoin files (buf:normalize-document-key path)))
+    (let files = (fold (fn (files #[_ path]) (ord:adjoin files (buf:normalize-document-key path)))
                        tree-files (tree:tree-pane-open-files (.ms-tree st))))
     (match (mgr:bufmgr-current (.ms-bufmgr st))
       ((Some buffer) (ord:adjoin files (buf:buffer-document-key buffer)))
@@ -245,10 +245,10 @@
   (define (jump-adjacent! st direction scope)
     "Visit distinct spans in document order, wrapping once and skipping unreachable targets."
     (let in-scope? = (match scope
-                       ((Global) (fn (_) True))
+                       ((Global) ƒ_.True)
                        ((Project)
                         (let files = (project-documents st))
-                        (fn (key) (some? (ord:lookup files key))))))
+                        ƒk.(some? (ord:lookup files k)))))
     (let locations =
       (fold (fn (locations note)
               (if (in-scope? (.diagnostic-file note))
@@ -293,8 +293,8 @@
                   ((== summary "") label)
                   ((or (== label "") (== label summary)) summary)
                   (True (<> summary (<> (into #\Newline) label)))))
-    (let lines = (concatmap (fn (line) (wrap-popup-line width line)) (str:split #\Newline text)))
-    (let (Tuple kept rest) = (split-at (- limit 1) lines))
+    (let lines = (concatmap ƒs.(wrap-popup-line width s) (str:split #\Newline text)))
+    (let #[kept rest] = (split-at (- limit 1) lines))
     (match rest
       ((Cons line (Cons _ _)) (append kept [(<> (str:substring line 0 (- width 3)) "...")]))
       (_ (match lines ((Nil) [""]) (_ lines)))))
@@ -317,7 +317,7 @@
        (let (values _ title fg) = (severity-display (.diagnostic-severity note)))
        (let lines = (popup-lines note (layout:popup-content-width cols)
                                       (max 2 (min 6 (available rows 6)))))
-       (let content-w = (fold (fn (w line) (max w (width:string-cell-width line)))
+       (let content-w = (fold ƒws.(max w (width:string-cell-width s))
                               (width:string-cell-width title) lines))
        (let box-w = (min (+ content-w 2) (max 10 (available cols 2))))
        (let box-h = (+ (length lines) 3))

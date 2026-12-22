@@ -185,7 +185,7 @@ automatically based on each item's height."
   (define (layout-help cols)
     "Lay out the leading blank and all content rows once per terminal width."
     (let width = (if (> cols 7) (- cols 7) 1))
-    (into (Cons Nil (list:concatMap (fn (item) (help-item-lines width item)) (help-content)))))
+    (into (Cons Nil (list:concatMap ƒi.(help-item-lines width i) (help-content)))))
 
   (declare draw-help (screen:Screen * UFix * UFix * Vector (List HelpRun) * UFix -> Void))
   (define (draw-help scr cols viewport lines scroll)

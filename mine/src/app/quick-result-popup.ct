@@ -58,7 +58,7 @@
     (let separator = " Result ")
     (let label-w = (max (width:string-cell-width title)
                         (if separator? (width:string-cell-width separator) 0)))
-    (let widest = (fn (w line) (max w (width:string-cell-width line))))
+    (let widest = ƒws.(max w (width:string-cell-width s)))
     (let content-w = (fold widest (fold widest (+ label-w 2) output) results))
     (let output-h = (list:length output))
     (let body-h = (+ output-h (+ (if separator? 1 0) (list:length results))))
@@ -88,7 +88,7 @@
   (define (render st scr cols rows spinner)
     "Draw the transient Quick Result next to the editor caret."
     (let now = (qr:quick-result-now-ms))
-    (let state = (cell:update! (fn (s) (qr:quick-result-expire s now)) (.ms-quick-result-state st)))
+    (let state = (cell:update! ƒs.(qr:quick-result-expire s now) (.ms-quick-result-state st)))
     (when (qr:quick-result-visible? state now)
       (let layout = (qr:quick-result-layout state (qr:quick-result-max-body-lines rows) (into spinner)))
       (draw-popup st scr cols rows layout (qr:quick-result-error? state)))))

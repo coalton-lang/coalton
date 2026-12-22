@@ -34,16 +34,16 @@
       ((Nil) "")
       ((Cons first rest)
        (str:substring first 0
-                      (fold (fn (limit other) (shared-prefix-length first limit other))
+                      (fold ƒns.(shared-prefix-length first n s)
                             (str:length first)
                             rest)))))
 
-  (declare complete-prefix (String * List String -> Optional (Tuple String (List String))))
+  (declare complete-prefix (String * List String -> Optional #[String (List String)]))
   (define (complete-prefix prefix names)
     "Extend PREFIX as far as the NAMES that start with it agree, or return None without a match.
 The second value lists the matching names, in order, when there are several to choose from."
-    (let matches = (filter (fn (name) (string-prefix? prefix name)) names))
+    (let matches = (filter ƒn.(string-prefix? prefix n) names))
     (match matches
       ((Nil) None)
-      ((Cons name (Nil)) (Some (Tuple name Nil)))
-      (_ (Some (Tuple (common-prefix matches) matches))))))
+      ((Cons name (Nil)) (Some #[name Nil]))
+      (_ (Some #[(common-prefix matches) matches])))))

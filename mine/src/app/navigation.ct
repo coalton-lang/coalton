@@ -23,7 +23,7 @@
       (if (buf:unnamed-document-key? key)
           (result:opt->result "Jump skipped: buffer is no longer open"
                               (mgr:bufmgr-find-by-document-key manager key))
-          (result:map-err (fn (message) (<> "Jump failed: " message))
+          (result:map-err ƒm.(<> "Jump failed: " m)
                           (mgr:bufmgr-open-file! manager key))))
     (match target
       ((Ok buffer)
@@ -37,8 +37,8 @@
        (when report-error? (user-error! st message))
        False)))
 
-  (declare completion-anchor (MineState * Boolean * String -> Tuple UFix UFix))
+  (declare completion-anchor (MineState * Boolean * String -> #[UFix UFix]))
   (define (completion-anchor st is-repl prefix)
-    (let (Tuple cols rows) = (term::%terminal-current-size))
-    (coalton/optional:from-some-or (Tuple 0 0)
+    (let #[cols rows] = (term::%terminal-current-size))
+    (coalton/optional:from-some-or #[0 0]
       (layout:completion-anchor st is-repl prefix cols rows))))

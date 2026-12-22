@@ -37,7 +37,7 @@
     ;; A different dot, uniformly among the other seven.
     (let b = (math:mod (+ a (+ 1 (rand:draw! source (rand:uniform 0 7)))) 8))
     (let flips = (bits:or (bits:shift (into a) 1) (bits:shift (into b) 1)))
-    (cell:update! (fn (state) (bits:xor state flips)) (.state sp))
+    (cell:update! ƒs.(bits:xor s flips) (.state sp))
     (values))
 
   (declare spinner-char (Spinner -> Char))
