@@ -74,11 +74,6 @@
                  (:ct-file "screen")
                  (:ct-file "terminal")))
 
-   ;; Event system
-   (:module "event"
-    :serial t
-    :components ((:ct-file "types")))
-
    ;; Utilities and bindings
    (:module "utils"
     :serial t

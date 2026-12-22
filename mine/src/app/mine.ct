@@ -10,7 +10,6 @@
    (#:input #:mine/term/input)
    (#:color #:mine/term/color)
    (#:esc #:mine/term/escape)
-   (#:ev #:mine/event/types)
    (#:gap #:mine/buffer/gap)
    (#:buf #:mine/buffer/buffer)
    (#:mgr #:mine/buffer/manager)
@@ -118,16 +117,6 @@
   (define (%repl-visible? st)
     (%layout-repl-visible? (cell:read (.ms-layout st))))
 
-  (declare %center-layout (MineState -> CenterLayout))
-  (define (%center-layout st)
-    (.ml-center (cell:read (.ms-layout st))))
-
-  (declare %set-center-layout! (MineState * CenterLayout -> Void))
-  (define (%set-center-layout! st center)
-    (let layout = (cell:read (.ms-layout st)))
-    (cell:write! (.ms-layout st) (MineLayout (.ml-tree layout) center))
-    (values))
-
   (declare %set-tree-layout! (MineState * TreeLayout -> Void))
   (define (%set-tree-layout! st tree-layout)
     (let layout = (cell:read (.ms-layout st)))
@@ -170,7 +159,7 @@
 
   (declare %focus-repl! (MineState -> Void))
   (define (%focus-repl! st)
-    (%set-center-layout! st (%center-focus-repl (%center-layout st)))
+    (layout:set-center-layout! st (%center-focus-repl (layout:center-layout st)))
     (cursor:cursor-clear-selection! (.ms-cursor st))
     (focus:focus-switch! (.ms-focus st) focus:FocusRepl)
     (values))
@@ -439,8 +428,7 @@
       (menubar:menubar-render-dropdown (.ms-menu st) scr cols rows)
       (screen:screen-hide-cursor scr))
     ;; Render minibuffer overlay
-    (when (mini:minibuffer-active? (.ms-minibuffer st))
-      (render-minibuffer-overlay st scr cols rows)))
+    (mini:minibuffer-render (.ms-minibuffer st) scr cols rows))
 
   (declare show-pending-error! (MineState * term:Terminal -> Boolean))
   (define (show-pending-error! st term)
@@ -454,64 +442,6 @@
        (render-app st term)
        (term:terminal-flush term)
        True)))
-
-  (declare render-minibuffer-overlay (MineState * screen:Screen * UFix * UFix -> Void))
-  (define (render-minibuffer-overlay st scr cols rows)
-    "Render the minibuffer as a centered dialog box with completions."
-    (let w = (min 60 (- cols 4)))
-    (let candidates = (mini:minibuffer-completions (.ms-minibuffer st)))
-    (let footer = (mini:minibuffer-footer-hint (.ms-minibuffer st)))
-    (let footer-rows = (if (> (str:length footer) 0) 1 0))
-    (let n-cands = (list:length candidates))
-    ;; Compute completion rows needed (columnar layout, matching render logic).
-    ;; No row is reserved when there are no candidates yet — the italic footer
-    ;; hint provides the only "before you type" affordance.
-    (let max-item-len = (fold (fn (acc s) (max acc (cellw:string-cell-width s))) 0 candidates))
-    (let comp-rows = (if (== n-cands 0) 0
-                         (lisp (-> UFix) (n-cands max-item-len w)
-                           (cl:let* ((render-w (cl:- w 1))
-                                     (col-width (cl:min (cl:+ max-item-len 2) render-w))
-                                     (cols-per-row (cl:max 1 (cl:floor render-w col-width))))
-                             (cl:ceiling n-cands cols-per-row)))))
-    (let x = (the UFix (lisp (-> UFix) (cols w) (cl:floor (cl:- cols w) 2))))
-    (let y = (the UFix (lisp (-> UFix) (rows) (cl:floor rows 3))))
-    (let h = (min (+ (+ 3 comp-rows) footer-rows) (- rows y)))
-    (let border-style = (color:Style color:text-dim-fg
-                                     color:panel-bg
-                                     color:AttrNone))
-    (let input-style = (color:Style color:text-fg
-                                    color:panel-bg
-                                    color:AttrNone))
-    (let comp-style = (color:Style color:text-dim-fg
-                                   color:panel-bg
-                                   color:AttrNone))
-    (let footer-style = (color:Style color:text-dimmer-fg
-                                     color:panel-bg
-                                     color:AttrItalic))
-    ;; Draw box
-    (render:draw-box scr (wt:Rect x y (+ w 2) h) border-style)
-    ;; Fill interior
-    (render:fill-rect scr (wt:Rect (+ x 1) (+ y 1) w (- h 2)) #\Space input-style)
-    ;; Render input inside the box
-    (let input-rect = (wt:Rect (+ x 1) (+ y 1) w 1))
-    (mini:minibuffer-render (.ms-minibuffer st) scr input-rect)
-    ;; Render completions or hint below input
-    (when (> comp-rows 0)
-      (mini:minibuffer-render-completions (.ms-minibuffer st) scr
-                                          (+ x 2) (+ y 2) (- w 1)
-                                          (if (> footer-rows 0)
-                                              (- (+ y h) 3)
-                                              (- (+ y h) 2))
-                                          comp-style))
-    (when (> footer-rows 0)
-      (render:draw-text-clipped scr
-                                (wt:Rect (+ x 2) (+ y (- h 2)) (- w 1) 1)
-                                footer
-                                (+ y (- h 2))
-                                (+ x 2)
-                                footer-style))
-    ;; Cursor is already positioned by input-widget-render
-    (values))
 
 ;;; Welcome screen
 
@@ -635,7 +565,7 @@
   (declare render-editor-cursor (MineState * screen:Screen -> Void))
   (define (render-editor-cursor st scr)
     "Restore the editor cursor using the exact rectangle used for drawing."
-    (let geometry = (layout:center-screen-geometry (.ml-center (cell:read (.ms-layout st)))
+    (let geometry = (layout:center-screen-geometry (layout:center-layout st)
                                                   (cell:read (.ms-content-x st))
                                                   (cell:read (.screen-width scr))
                                                   (cell:read (.screen-height scr))))
@@ -1487,7 +1417,7 @@ Return False on cancellation or a failed save."
   (declare ensure-repl-visible! (MineState -> Void))
   (define (ensure-repl-visible! st)
     "Make sure the REPL pane is visible."
-    (%set-center-layout! st (%center-open-repl (%center-layout st))))
+    (layout:set-center-layout! st (%center-open-repl (layout:center-layout st))))
 
   (declare %show-quick-result-error! (MineState * String * String -> Void))
   (define (%show-quick-result-error! st title text)
@@ -3243,16 +3173,14 @@ Return False on cancellation or after reporting a failed save."
   (declare toggle-repl! (MineState * term:Terminal -> Void))
   (define (toggle-repl! st term)
     "Ctrl+r: open/focus the REPL, maximize it when already focused."
-    (let center = (%center-layout st))
+    (let center = (layout:center-layout st))
     (cond
       ((and (== center CenterReplFull)
             (== (focus:focus-current (.ms-focus st)) focus:FocusRepl))
-       (%set-center-layout! st CenterEditorReplSplit)
-       (values))
+       (layout:set-center-layout! st CenterEditorReplSplit))
       ((and (== center CenterEditorReplSplit)
             (== (focus:focus-current (.ms-focus st)) focus:FocusRepl))
-       (%set-center-layout! st CenterReplFull)
-       (values))
+       (layout:set-center-layout! st CenterReplFull))
       (True
        (%focus-repl! st)
        (let _conn = (ensure-runtime! st :terminal (Some term)))
@@ -3262,7 +3190,7 @@ Return False on cancellation or after reporting a failed save."
   (define (close-repl! st)
     "Close the REPL pane."
     (when (%repl-visible? st)
-      (%set-center-layout! st (%center-hide-repl (%center-layout st)))
+      (layout:set-center-layout! st (%center-hide-repl (layout:center-layout st)))
       (when (== (focus:focus-current (.ms-focus st)) focus:FocusRepl)
         (%show-editor! st)))
     (values))
@@ -3273,7 +3201,7 @@ Return False on cancellation or after reporting a failed save."
     (let cur = (focus:focus-current (.ms-focus st)))
     (cond
       ((== cur focus:FocusEditor)
-       (%set-center-layout! st (%center-toggle-editor-full (%center-layout st))))
+       (layout:set-center-layout! st (%center-toggle-editor-full (layout:center-layout st))))
       (True
        (%show-editor! st)))
     (values))
@@ -3817,7 +3745,7 @@ Enter or Space inserts the matching Unicode character at the cursor."
 
 ;;; Top-level event dispatch
 
-  (declare make-handler (MineState * term:Terminal -> (ev:Event -> Void)))
+  (declare make-handler (MineState * term:Terminal -> (input:InputEvent -> Void)))
   (define (make-handler st term)
     "Create the event handler function for the main loop."
     (fn (event)
@@ -3825,77 +3753,68 @@ Enter or Space inserts the matching Unicode character at the cursor."
       (when (cell:read (.ms-quit st))
         (return (values)))
       (match event
-        ((ev:EvQuit)
-         (try-quit! st term)
-         (return (values)))
+        ((input:IEvNone) (return (values)))
         ;; Always handle resize regardless of UI state.
-        ((ev:EvResize _cols _rows)
+        ((input:IEvResize _cols _rows)
          (term:terminal-update-size! term)
          (screen:screen-resize (.terminal-screen term)
                                (term:terminal-cols term)
                                (term:terminal-rows term))
          (term:terminal-clear-screen term))
         ;; Releasing the button ends any scrollbar drag, whatever else is shown.
-        ((ev:EvMouse (input:MouseRelease) _ _ _)
+        ((input:IEvMouse (input:MouseRelease) _ _ _)
          (cell:write! (.ms-scrollbar-grab st) None)
          (values))
         ;; A REPL input selection lasts until the next click or key other than
         ;; Ctrl+c, so no key can edit the input while it is selected.
-        ((ev:EvMouse (input:MousePress) button _ _)
+        ((input:IEvMouse (input:MousePress) button _ _)
          (match button
            ((input:MouseScrollUp) (values))
            ((input:MouseScrollDown) (values))
            (_ (repl:repl-pane-clear-input-selection! (.ms-repl st)))))
-        ((ev:EvKey key _mod)
+        ((input:IEvKey key _mod)
          (match key
            ((input:KeyCtrl #\c) (values))
            (_ (repl:repl-pane-clear-input-selection! (.ms-repl st)))))
-        ((ev:EvPaste _)
+        ((input:IEvPaste _)
          (repl:repl-pane-clear-input-selection! (.ms-repl st))
          (complete:completion-dismiss! (.ms-completion st)))
         (_ (values)))
+      (let mb = (.ms-minibuffer st))
       (cond
         ;; Escape / Ctrl+g cancel a pending Quick Result or dismiss a completed popup.
         ((match event
-           ((ev:EvKey key _mod)
+           ((input:IEvKey key _mod)
             (and (or (%quick-result-popup-visible? st)
                      (%quick-result-pending? st))
                  (%quick-result-cancel-key? key)))
            (_ False))
          (%cancel-quick-result! st))
         ;; If minibuffer is active, route text and keys to it
-        ((mini:minibuffer-active? (.ms-minibuffer st))
+        ((mini:minibuffer-active? mb)
          (match event
-           ((ev:EvPaste text)
-            (mini:minibuffer-paste! (.ms-minibuffer st) text))
-           ((ev:EvKey key mod)
-            (mini:minibuffer-handle-key! (.ms-minibuffer st) key mod)
+           ((input:IEvPaste text)
+            (mini:minibuffer-paste! mb text))
+           ((input:IEvKey key mod)
+            (mini:minibuffer-handle-key! mb key mod)
             (values))
-           ((ev:EvMouse (input:MousePress) _btn click-col click-row)
-            ;; Click outside the minibuffer box -> cancel
-            (let tcols = (term:terminal-cols term))
-            (let trows = (term:terminal-rows term))
-            (let mb-w = (min 60 (- tcols 4)))
-            (let mb-x = (the UFix (lisp (-> UFix) (tcols mb-w) (cl:floor (cl:- tcols mb-w) 2))))
-            (let mb-y = (the UFix (lisp (-> UFix) (trows) (cl:floor trows 3))))
-            (cond
-              ((or (< click-col mb-x) (>= click-col (+ mb-x (+ mb-w 2))))
-               (mini:minibuffer-cancel! (.ms-minibuffer st)))
-              ((or (< click-row mb-y) (>= click-row (+ mb-y 3)))
-               (mini:minibuffer-cancel! (.ms-minibuffer st)))
-              (True (values))))
+           ((input:IEvMouse (input:MousePress) _btn click-col click-row)
+            (let geometry = (mini:minibuffer-geometry mb (term:terminal-cols term)
+                                                       (term:terminal-rows term)))
+            (unless (layout:rect-contains? (.mg-box geometry) click-col click-row)
+              (mini:minibuffer-cancel! mb)))
            (_ (values))))
         ;; If menu is open, route all input to the menu
         ((menubar:menubar-open? (.ms-menu st))
          (match event
-           ((ev:EvKey key mod)
+           ((input:IEvKey key mod)
             (let action = (menubar:menubar-handle-key! (.ms-menu st) key mod))
             (unless (menubar:menubar-open? (.ms-menu st))
               (focus:focus-return! (.ms-focus st)))
             (match action
               ((Some a) (dispatch-menu-action! st term a))
               ((None) (values))))
-           ((ev:EvMouse maction _button col row)
+           ((input:IEvMouse maction _button col row)
             (match maction
               ((input:MousePress)
                (let tcols = (term:terminal-cols term))
@@ -3911,21 +3830,21 @@ Enter or Space inserts the matching Unicode character at the cursor."
         ;; Completion popup active: intercept keys
         ((complete:completion-active? (.ms-completion st))
          (match event
-           ((ev:EvKey key mod)
+           ((input:IEvKey key mod)
             (handle-completion-key! st term key mod))
            (_ (complete:completion-dismiss! (.ms-completion st)))))
         ;; Normal dispatch
         (True
          (match event
-           ((ev:EvPaste text)
+           ((input:IEvPaste text)
             (match (focus:focus-current (.ms-focus st))
               ((focus:FocusEditor) (paste-editor-text! st text))
               ((focus:FocusRepl)
                (unless (cell:read (.ms-debugger-active st))
                  (repl:repl-pane-paste-to-input! (.ms-repl st) text)))
               (_ (values))))
-           ((ev:EvKey key mod) (handle-key st term key mod))
-           ((ev:EvMouse maction button col row)
+           ((input:IEvKey key mod) (handle-key st term key mod))
+           ((input:IEvMouse maction button col row)
             (match maction
               ((input:MousePress)
                (match button
@@ -4206,7 +4125,7 @@ TreeFile other than an .asd file, which the tree lists before the sources."
       (status:statusbar-redraw-delay-ms (.ms-status st))
       (%quick-result-redraw-delay-ms st))))
 
-  (declare main-loop (MineState * term:Terminal * (ev:Event -> Void) -> Void))
+  (declare main-loop (MineState * term:Terminal * (input:InputEvent -> Void) -> Void))
   (define (main-loop st term handler)
     "Wait for input/protocol activity, dispatch events, process async protocol messages, render."
     (cond
@@ -4214,7 +4133,7 @@ TreeFile other than an .asd file, which the tree lists before the sources."
       (True
        ;; Redraw on the next visible UI deadline (spinner tick, elapsed time,
        ;; transient message expiry), otherwise block until input or wakeup.
-       (dispatch-input-events term (%timed-redraw-delay-ms st) handler)
+       (term:terminal-dispatch-input! term (%timed-redraw-delay-ms st) handler)
        ;; Process any pending protocol messages (async responses, debugger, etc.)
        (process-protocol-messages! st)
        ;; Update menu enabled state before rendering
@@ -4225,31 +4144,7 @@ TreeFile other than an .asd file, which the tree lists before the sources."
          (render-app st term)
          (term:terminal-flush term))
        ;; Loop
-       (main-loop st term handler))))
-
-  (declare dispatch-input-events (term:Terminal * Optional UFix * (ev:Event -> Void) -> Void))
-  (define (dispatch-input-events term timeout-ms handler)
-    (term:terminal-dispatch-input! term timeout-ms
-      (fn (iev)
-        (match (input-event-to-event iev)
-          ((Some ev) (handler ev))
-          ((None) (values))))))
-
-;;; Input event conversion
-
-  (declare input-event-to-event (input:InputEvent -> (Optional ev:Event)))
-  (define (input-event-to-event iev)
-    "Convert an InputEvent to an Event, if applicable."
-    (match iev
-      ((input:IEvKey key modifier)
-       (Some (ev:EvKey key modifier)))
-      ((input:IEvMouse action button col row)
-       (Some (ev:EvMouse action button col row)))
-      ((input:IEvPaste text)
-       (Some (ev:EvPaste text)))
-      ((input:IEvResize cols rows)
-       (Some (ev:EvResize cols rows)))
-      ((input:IEvNone) None))))
+       (main-loop st term handler)))))
 
 ;;; Runtime replies
 

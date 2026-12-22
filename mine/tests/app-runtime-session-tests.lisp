@@ -301,7 +301,7 @@
       (flet ((answer (char)
                (miser-concurrency:send-message (term::%terminal-input-runtime-mailbox input)
                                                (input:IEvKey (input:KeyChar char) input:ModNone)))
-             (key (key) (funcall handler (mine/event/types:EvKey key input:ModNone)))
+             (key (key) (funcall handler (input:IEvKey key input:ModNone)))
              (command (text) (app::repl-command! state terminal text)))
         (unwind-protect
              (%call-with-replaced-runtime-function

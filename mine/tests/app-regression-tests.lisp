@@ -106,9 +106,12 @@
            (handler (app::make-handler state (%test-terminal 80 24)))
            (path (namestring (merge-pathnames "new.txt" directory))))
       (app::open-loose-file! state path)
-      (funcall handler (mine/event/types:EvKey (input:KeyChar #\a) input:ModNone))
+      (funcall handler (input:IEvKey (input:KeyChar #\a) input:ModNone))
       (mine/app/completion:completion-open! (mine/app/state:get-completion state) "a" nil 0 0)
-      (funcall handler (mine/event/types:EvKey (input:KeyF 2) input:ModNone))
+      (funcall handler input:IEvNone)
+      (%check (mine/app/completion:completion-active? (mine/app/state:get-completion state))
+              "Incomplete input dismissed the completion popup")
+      (funcall handler (input:IEvKey (input:KeyF 2) input:ModNone))
       (%check (and (eq mine/widget/focus:FocusMenu
                        (mine/widget/focus:focus-current (mine/app/state:get-focus-mgr state)))
                    (not (probe-file path)))
@@ -196,8 +199,7 @@
         (flet ((press (csi point anchor)
                  (let* ((bytes (map 'vector #'char-code (format nil "~C[~A" (code-char 27) csi)))
                         (event (first (coalton-prelude:fst (input:parse-input bytes)))))
-                   (funcall handler (coalton-impl/runtime/optional:unwrap-cl-some
-                                     (app::input-event-to-event event))))
+                   (funcall handler event))
                  (%check (and (= point (cursor:cursor-position cs))
                               (eql anchor (app::%coalton-optional-value-or-nil
                                            (cursor:cursor-selection-anchor cs))))
@@ -345,7 +347,7 @@
                                            #(27 91 50 48 49 126))))
                    (dolist (event (coalton-prelude:fst (input:parse-input bytes)))
                      (miser-concurrency:send-message (term::%terminal-input-runtime-mailbox runtime) event)))
-                 (app::dispatch-input-events terminal (coalton:Some 0) handler)))
+                 (term:terminal-dispatch-input! terminal (coalton:Some 0) handler)))
           (ops:insert-string! buffer (buf:buffer-undo buffer) cs "old")
           (cursor:cursor-start-selection! cs)
           (cursor:cursor-move-to-position! cs 0)
@@ -361,7 +363,7 @@
           (paste "ld")
           (%check (and (= 1 (cursor:cursor-position cs)) (string= "old" (gap:gap-to-string gb)))
                   "Pasting a search term did not update the incremental search")
-          (funcall handler (mine/event/types:EvKey input:KeyEscape input:ModNone))
+          (funcall handler (input:IEvKey input:KeyEscape input:ModNone))
           (app::%focus-repl! state)
           (%call-with-replaced-runtime-function
            'app::repl-eval! (lambda (st term) (declare (ignore st term)) (error "Paste submitted REPL input"))
@@ -407,7 +409,7 @@
           ;; More input arrives after the first batch starts but before the dialog reads.
           (let ((first t))
             (miser-thread:with-timeout 5
-              (app::dispatch-input-events
+              (term:terminal-dispatch-input!
                terminal coalton:None
                (lambda (event)
                  (when first
@@ -415,7 +417,7 @@
                    (send (input:KeyChar #\x))
                    (send input:KeyEscape))
                  (funcall handler event)))))
-          (app::dispatch-input-events terminal (coalton:Some 0) handler)
+          (term:terminal-dispatch-input! terminal (coalton:Some 0) handler)
           (%check (and (eq buffer (%test-current-buffer state))
                        (string= "draftx" (gap:gap-to-string (buf:buffer-gap buffer))))
                   "The dialog did not consume n ahead of the later x and Escape"))))))
@@ -525,9 +527,9 @@
            (app::*restart-into-setup* nil)
            (*standard-output* (make-broadcast-stream)))
       (app::open-loose-file! state (namestring (merge-pathnames "a.txt" directory)))
-      (funcall handler (mine/event/types:EvKey (input:KeyChar #\a) input:ModNone))
+      (funcall handler (input:IEvKey (input:KeyChar #\a) input:ModNone))
       (app::open-loose-file! state (namestring (merge-pathnames "b.txt" directory)))
-      (funcall handler (mine/event/types:EvKey (input:KeyCtrl #\w) input:ModCtrl))
+      (funcall handler (input:IEvKey (input:KeyCtrl #\w) input:ModCtrl))
       (%check (null (%test-current-buffer state)) "Closing B should leave no current buffer")
       ;; Cancel Setup, cancel Quit, then explicitly accept Setup.
       (dolist (key '(#\n #\n #\y))
@@ -535,12 +537,15 @@
                                         (input:IEvKey (input:KeyChar key) input:ModNone)))
       (app::dispatch-menu-action! state term mine/pane/menubar:ActionSetupWizard)
       (%check (not app::*restart-into-setup*) "Setup discarded background edits")
-      (funcall handler mine/event/types:EvQuit)
-      (funcall handler (mine/event/types:EvKey (input:KeyChar #\1) input:ModCtrl))
+      (funcall handler (input:IEvKey (input:KeyCtrl #\q) input:ModCtrl))
+      (funcall handler (input:IEvKey (input:KeyChar #\1) input:ModCtrl))
       (%check (and (%test-current-buffer state) (buf:buffer-dirty? (%test-current-buffer state)))
               "Cancelling Quit did not leave the edited document accessible")
       (app::dispatch-menu-action! state term mine/pane/menubar:ActionSetupWizard)
-      (%check app::*restart-into-setup* "Setup did not restart after confirmation"))))
+      (%check app::*restart-into-setup* "Setup did not restart after confirmation")
+      (funcall handler (input:IEvKey (input:KeyChar #\b) input:ModNone))
+      (%check (string= "a" (gap:gap-to-string (buf:buffer-gap (%test-current-buffer state))))
+              "Input after confirming the end of the session changed the document"))))
 
 (defun check-save-offers-to-create-parent-folders ()
   (with-test-directory (directory)

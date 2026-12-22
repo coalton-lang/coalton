@@ -10,8 +10,7 @@
    (#:gap #:mine/buffer/gap)
    (#:cellw #:mine/text/width)
    (#:newline #:mine/text/newline)
-   (#:input #:mine/term/input)
-   (#:ev #:mine/event/types))
+   (#:input #:mine/term/input))
   (:export
    #:InputWidget #:InputWidget
    #:input-widget-new
