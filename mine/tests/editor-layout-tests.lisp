@@ -184,10 +184,81 @@
       (mine/term/screen:screen-invalidate-all! scr)
       (%check (= 13 (count #\X (frame))) "Invalidation must repaint even shared tiles"))))
 
+(defun check-quick-result-popup-rows ()
+  (let* ((state (%test-state))
+         (result (mine/app/state:get-quick-result-state state))
+         (scr (mine/term/screen:screen-new 32 9)))
+    ;; Four body rows: omitted output, separator, an empty value and a value.
+    (coalton/cell:write! result (mine/app/quick-result:QuickResultSuccess
+                                 '("one" "two") '("" "V") most-positive-fixnum coalton:None))
+    (mine/app/quick-result-popup:render state scr 32 9 #\*)
+    (%check (and (equalp mine/term/color:text-dimmer-fg
+                         (mine-tests/editor-layout::screen-cell-foreground scr 2 2))
+                 (char= #\V (mine-tests/editor-layout::screen-cell-character scr 2 5)))
+            "Omitted output should be dim and an empty value should still occupy a row")
+    (mine/term/screen:screen-clear scr)
+    (coalton/cell:write! result (mine/app/quick-result:QuickResultError "Error" "expired" 0 coalton:None))
+    (mine/app/quick-result-popup:render state scr 32 9 #\*)
+    (%check (and (eq mine/app/quick-result:QuickResultHidden (coalton/cell:read result))
+                 (char= #\Space (mine-tests/editor-layout::screen-cell-character scr 1 1)))
+            "Rendering should retire an expired Quick Result without drawing it")))
+
+(defun check-debugger-viewport ()
+  (let* ((state (%test-state))
+         (scr (mine/term/screen:screen-new 12 5))
+         (rect (wt:Rect 1 0 10 5))
+         (scroll (mine/app/state:get-debugger-scroll-cell state))
+         (snapshot (mine/protocol/messages:DebuggerSnapshot
+                    (mine/protocol/messages:RequestId 1) (format nil "123456界z~%~%")
+                    (list (mine/protocol/messages:Restart 7 "ABORT" "Abort"))
+                    (list (mine/protocol/messages:StackFrame 23 "Frame")))))
+    (coalton/cell:write! (mine/app/state:get-debugger-snapshot-cell state) (coalton:Some snapshot))
+    (mine/term/screen:screen-set-cell scr 4 11 #\X mine/term/color:default-style)
+    (flet ((draw () (mine/app/debugger-view:render state scr rect))
+           (at (x y) (mine-tests/editor-layout::screen-cell-character scr x y)))
+      (draw)
+      (%check (and (= 4 (coalton/cell:read scroll)) (char= #\→ (at 2 3)) (char= #\7 (at 5 3)))
+              "Wrapped and trailing empty lines should precede the selected restart")
+      (app::dbg-move-selection! state 1)
+      (draw)
+      (%check (and (= 7 (coalton/cell:read scroll)) (char= #\→ (at 2 3)) (char= #\F (at 4 3)))
+              "Moving past the last restart should follow the first frame, skipping headers")
+      (app::dbg-set-scroll! state 0)
+      (draw)
+      (%check (and (char= #\z (at 2 2)) (char= #\X (at 11 4)))
+              "Manual scrolling should reveal the wrapped condition without painting outside the pane")
+      (app::dbg-set-scroll! state 6)
+      (mine/app/debugger-view:render state scr (wt:Rect 1 0 3 5))
+      (%check (and (char= #\Space (at 2 1)) (char= #\z (at 2 2)))
+              "A one-cell viewport must advance past a wide glyph without splitting it"))))
+
+(defun check-completion-popup-placement ()
+  (let* ((cs (mine/app/completion:completion-new))
+         (scr (mine/term/screen:screen-new 16 15))
+         (items (append (loop :for ch :across "abcdefgh"
+                              :collect (mine/app/completion:Candidate (string ch) "K" ""))
+                        (list (mine/app/completion:Candidate "界z" "K" "TT")))))
+    (flet ((at (x y) (mine-tests/editor-layout::screen-cell-character scr x y)))
+      (mine/app/completion:completion-open! cs "" items 3 1)
+      (mine/app/completion:completion-render cs scr 16 15)
+      (%check (and (char= #\a (at 4 3)) (char= #\K (at 9 3)))
+              "Completion should open below the prefix and size both columns using offscreen items")
+      (mine/term/screen:screen-clear scr)
+      (mine/app/completion:completion-open! cs "" items 15 14)
+      (mine/app/completion:completion-cycle-up! cs)
+      (mine/app/completion:completion-render cs scr 16 15)
+      (%check (and (char= #\b (at 9 5)) (char= #\z (at 11 12)) (char= #\T (at 13 12))
+                   (equalp mine/term/color:selection-bg
+                           (mine-tests/editor-layout::screen-cell-background scr 12 12)))
+              "Completion should flip above, shift left, and scroll to the selected wide name and signature"))))
+
 (defun run-editor-layout-tests ()
   (dolist (test '(check-editor-center-layout-table
                   check-editor-input-viewport-matches-rendering
                   check-screen-bulk-drawing
+                  check-quick-result-popup-rows
+                  check-debugger-viewport
+                  check-completion-popup-placement
                   check-editor-view-round-trip))
     (funcall test))
   t)

@@ -200,8 +200,7 @@
   (define (text-widget-char-for-column tw line column)
     "Convert a rendered column to a character boundary, including zero-width suffixes."
     (match (vec:index line (cell:read (.tw-lines tw)))
-      ((Some text)
-       (lisp (-> UFix) (text column) (cellw:string-chars-fitting-cl text 0 column)))
+      ((Some text) (cellw:string-chars-fitting text 0 column))
       ((None) 0)))
 
   (declare text-widget-start-selection-at-column! (TextWidget * UFix * UFix -> Void))

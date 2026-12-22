@@ -349,7 +349,7 @@
       ((Some rect)
        (cond
          ((and (not (some? starting-mode)) (cell:read (.ms-debugger-active st)))
-          (lisp (-> Void) (st scr rect) (debugger:render st scr rect)))
+          (debugger:render st scr rect))
          (True
           (repl:repl-pane-render (.ms-repl st) scr rect))))
       ((None) (values)))
@@ -451,9 +451,7 @@
                  ((None) False)))
       (render-diagnostic-popup st scr cols rows))
     ;; Render transient Quick Result popup.
-    (let spin-char = (spinner:spinner-char (.ms-spinner st)))
-    (lisp (-> Void) (st scr cols rows spin-char)
-      (popup:render st scr cols rows spin-char))
+    (popup:render st scr cols rows (spinner:spinner-char (.ms-spinner st)))
     ;; Render completion popup overlay
     (when (complete:completion-active? (.ms-completion st))
       (complete:completion-render (.ms-completion st) scr cols rows))

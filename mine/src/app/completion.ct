@@ -3,7 +3,6 @@
   (:local-nicknames
    (#:cell #:coalton/cell)
    (#:str #:coalton/string)
-   (#:vec #:coalton/vector)
    (#:list #:coalton/list)
    (#:screen #:mine/term/screen)
    (#:color #:mine/term/color)
@@ -17,7 +16,6 @@
    #:complete-directory-path
    #:complete-project-path
    #:Candidate
-   #:cand-name #:cand-kind #:cand-type-sig
    #:CompletionState
    #:completion-new
    #:completion-active?
@@ -43,15 +41,6 @@
     (cand-name     String)
     (cand-kind     String)
     (cand-type-sig String))
-
-  (declare cand-name (Candidate -> String))
-  (define (cand-name c) (.cand-name c))
-
-  (declare cand-kind (Candidate -> String))
-  (define (cand-kind c) (.cand-kind c))
-
-  (declare cand-type-sig (Candidate -> String))
-  (define (cand-type-sig c) (.cand-type-sig c))
 
 ;;; CompletionState
 
@@ -194,16 +183,63 @@ Comments, literals, and escaped symbols use the shared source context."
 
 ;;; Rendering
 
+  (declare %candidate-detail (Candidate -> String))
+  (define (%candidate-detail item)
+    (if (== (.cand-type-sig item) "") (.cand-kind item) (.cand-type-sig item)))
+
+  (declare %measure-candidates (List Candidate -> UFix * UFix))
+  (define (%measure-candidates items)
+    "Count candidates and size both columns across the entire list so scrolling keeps the box stable."
+    (rec measure ((rest items) (n 0) (name-w 0) (detail-w 0))
+      (match rest
+        ((Nil) (values n (+ name-w (+ 1 detail-w))))
+        ((Cons item more)
+         (measure more (+ n 1)
+                  (max name-w (cellw:string-cell-width (.cand-name item)))
+                  (max detail-w (cellw:string-cell-width (%candidate-detail item))))))))
+
+  (declare %draw-candidate (screen:Screen * wt:Rect * Candidate * Boolean -> Void))
+  (define (%draw-candidate scr rect item selected?)
+    (let (wt:Rect x row w _) = rect)
+    (let bg = (if selected? color:selection-bg color:panel-bg))
+    (let name-style = (color:Style color:text-fg bg color:AttrNone))
+    (let detail-style = (color:Style color:text-dim-fg bg color:AttrNone))
+    ;; Reserve a name cell and a gap before right-aligning the visible detail.
+    (let detail = (%candidate-detail item))
+    (let end = (cellw:string-chars-fitting detail 0 (if (> w 2) (- w 2) 0)))
+    (let shown = (if (== end (str:length detail)) detail (str:substring detail 0 end)))
+    (let remaining = (- w (cellw:string-cell-width shown)))
+    (let name-w = (if (> remaining 1) (- remaining 1) remaining))
+    (render:fill-rect scr rect #\Space name-style)
+    (screen:screen-set-string-clipped scr row x (.cand-name item) name-style x (+ x name-w))
+    (render:draw-text-clipped scr rect shown row (+ x remaining) detail-style))
+
   (declare completion-render (CompletionState * screen:Screen * UFix * UFix -> Void))
   (define (completion-render cs scr screen-w screen-h)
-    "Render the completion popup as an overlay."
-    (when (completion-active? cs)
-      (let items = (cell:read (.cs-filtered cs)))
-      (let sel = (cell:read (.cs-selected cs)))
-      (let anchor-col = (cell:read (.cs-anchor-col cs)))
-      (let anchor-row = (cell:read (.cs-anchor-row cs)))
-      (lisp (-> Void) (items sel anchor-col anchor-row scr screen-w screen-h)
-        (%render-popup items sel anchor-col anchor-row scr screen-w screen-h))))
+    "Show up to eight candidates below the prefix, flipping above it when necessary."
+    (unless (completion-active? cs) (return (values)))
+    (let items = (cell:read (.cs-filtered cs)))
+    (let (values count content-w) = (%measure-candidates items))
+    (when (== count 0) (return (values)))
+    (let selected = (cell:read (.cs-selected cs)))
+    (let visible = (min count 8))
+    (let scroll = (if (< selected visible) 0
+                      (min (- selected (coalton/math:div visible 2)) (- count visible))))
+    (let anchor-col = (cell:read (.cs-anchor-col cs)))
+    (let anchor-row = (cell:read (.cs-anchor-row cs)))
+    (let max-w = (max 10 (if (> screen-w 2) (- screen-w 2) 0)))
+    (let w = (min (+ content-w 2) max-w))
+    (let h = (+ visible 2))
+    (let x = (min anchor-col (if (> screen-w w) (- screen-w w) 0)))
+    (let below = (+ anchor-row 1))
+    (let y = (if (<= (+ below h) screen-h) below
+                 (if (> anchor-row h) (- anchor-row h) 0)))
+    (render:draw-box scr (wt:Rect x y w h) (color:Style color:border-fg color:panel-bg color:AttrNone))
+    (for ((rest (list:drop scroll items) (list:cdr rest))
+          (i 0 (+ i 1)))
+      :repeat visible
+      (let rect = (wt:Rect (+ x 1) (+ (+ y 1) i) (- w 2) 1))
+      (%draw-candidate scr rect (list:car rest) (== (+ scroll i) selected))))
 
 ;;; Path completion
 
@@ -228,126 +264,6 @@ Comments, literals, and escaped symbols use the shared source context."
 ) ;; coalton-toplevel
 
 ;;; CL implementations
-
-;;; Popup rendering
-
-(cl:defparameter *max-visible* 8
-  "Maximum number of completion items shown at once.")
-
-(cl:defun %render-popup (items sel anchor-col anchor-row scr screen-w screen-h)
-  "Render a bordered completion popup on SCR."
-  (cl:let* ((n (%coalton-list-length items))
-            (visible (cl:min n *max-visible*))
-            ;; Compute scroll offset to keep selected item visible
-            (scroll (cl:cond
-                      ((cl:< sel visible) 0)
-                      (cl:t (cl:min (cl:- sel (cl:floor visible 2))
-                                    (cl:- n visible)))))
-            ;; Measure widths
-            (max-name 0)
-            (max-kind 0))
-    (cl:when (cl:zerop n) (cl:return-from %render-popup))
-    ;; Measure
-    (cl:loop :for cell = items :then (cl:cdr cell)
-             :while (cl:consp cell)
-             :do (cl:let ((c (cl:car cell)))
-                   (cl:setf max-name
-                            (cl:max max-name
-                                    (cl:length (cand-name c))))
-                   ;; Right column: type-sig if available, otherwise kind
-                   (cl:let ((right (cand-type-sig c)))
-                     (cl:when (cl:zerop (cl:length right))
-                       (cl:setf right (cand-kind c)))
-                     (cl:setf max-kind (cl:max max-kind (cl:length right))))))
-    ;; Box dimensions: border(1) + space + name + space + right-col + space + border(1)
-    (cl:let* ((inner-w (cl:+ max-name 1 max-kind))
-              (box-w (cl:min (cl:+ inner-w 2) (cl:max 10 (cl:- screen-w 2))))
-              (box-h (cl:+ visible 2))
-              ;; Position: prefer below cursor, flip above if no room
-              (below-row (cl:1+ anchor-row))
-              (fits-below (cl:<= (cl:+ below-row box-h) screen-h))
-              (box-y (cl:if fits-below
-                            below-row
-                            (cl:max 0 (cl:- anchor-row box-h))))
-              ;; Horizontal: anchor at prefix start, clamp to screen
-              (box-x (cl:min anchor-col
-                             (cl:max 0 (cl:- screen-w box-w))))
-              ;; Styles
-              (border-style (mine/term/color:Style
-                              mine/term/color:border-fg
-                              mine/term/color:panel-bg
-                              mine/term/color:AttrNone))
-              (normal-style (mine/term/color:Style
-                              mine/term/color:text-fg
-                              mine/term/color:panel-bg
-                              mine/term/color:AttrNone))
-              (selected-style (mine/term/color:Style
-                                mine/term/color:text-fg
-                                mine/term/color:selection-bg
-                                mine/term/color:AttrNone))
-              (kind-style (mine/term/color:Style
-                            mine/term/color:text-dim-fg
-                            mine/term/color:panel-bg
-                            mine/term/color:AttrNone))
-              (kind-sel-style (mine/term/color:Style
-                                mine/term/color:text-dim-fg
-                                mine/term/color:selection-bg
-                                mine/term/color:AttrNone))
-              (content-w (cl:- box-w 2)))
-      ;; Draw border
-      (mine/widget/render:draw-box scr
-        (mine/widget/types:Rect box-x box-y box-w box-h)
-        border-style)
-      ;; Fill interior
-      (cl:loop :for vi :from 0 :below visible
-               :do (cl:let* ((idx (cl:+ scroll vi))
-                             (row (cl:+ box-y 1 vi))
-                             (x-inner (cl:1+ box-x))
-                             (is-sel (cl:= idx sel))
-                             (bg-style (cl:if is-sel selected-style normal-style))
-                             (k-style (cl:if is-sel kind-sel-style kind-style)))
-                    ;; Clear row
-                    (mine/widget/render:fill-rect scr
-                      (mine/widget/types:Rect x-inner row content-w 1)
-                      #\Space bg-style)
-                    ;; Get candidate at index
-                    (cl:let ((cand (%coalton-list-nth idx items)))
-                      (cl:when cand
-                        (cl:let* ((name (cand-name cand))
-                                  (type-sig (cand-type-sig cand))
-                                  (kind (cand-kind cand))
-                                  ;; Right column: prefer type-sig, fall back to kind
-                                  (right-text (cl:if (cl:plusp (cl:length type-sig))
-                                                     type-sig kind))
-                                  ;; Truncate right-text to fit
-                                  (max-right (cl:max 0 (cl:- content-w 2)))
-                                  (right-text (cl:if (cl:> (cl:length right-text) max-right)
-                                                     (cl:subseq right-text 0 max-right)
-                                                     right-text))
-                                  ;; Truncate name if needed
-                                  (name-space (cl:max 1 (cl:- content-w (cl:length right-text) 1)))
-                                  (display-name (cl:if (cl:> (cl:length name) name-space)
-                                                       (cl:subseq name 0 name-space)
-                                                       name)))
-                          ;; Draw name
-                          (mine/term/screen:screen-set-string scr row x-inner
-                            display-name bg-style)
-                          ;; Draw right column, right-aligned
-                          (cl:let ((right-x (cl:+ x-inner (cl:- content-w (cl:length right-text)))))
-                            (mine/term/screen:screen-set-string scr row right-x
-                              right-text k-style))))))))))
-
-(cl:defun %coalton-list-length (lst)
-  "Length of a Coalton list."
-  (cl:length lst))
-
-(cl:defun %coalton-list-nth (n lst)
-  "Nth element of a Coalton list (0-based), or NIL."
-  (cl:loop :for cell = lst :then (cl:cdr cell)
-           :for i :from 0
-           :while (cl:consp cell)
-           :when (cl:= i n) :return (cl:car cell)
-           :finally (cl:return cl:nil)))
 
 ;;; Path completion
 

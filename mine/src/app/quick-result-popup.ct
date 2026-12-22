@@ -1,0 +1,105 @@
+(cl:defpackage #:mine/app/quick-result-popup
+  (:use #:coalton #:coalton-prelude)
+  (:local-nicknames
+   (#:cell #:coalton/cell)
+   (#:list #:coalton/list)
+   (#:str #:coalton/string)
+   (#:layout #:mine/app/layout)
+   (#:qr #:mine/app/quick-result)
+   (#:state #:mine/app/state)
+   (#:color #:mine/term/color)
+   (#:screen #:mine/term/screen)
+   (#:width #:mine/text/width)
+   (#:widget #:mine/widget/render)
+   (#:wt #:mine/widget/types))
+  (:export #:render))
+
+(in-package #:mine/app/quick-result-popup)
+
+(coalton-toplevel
+
+  (define body-style (color:Style color:text-fg color:panel-bg color:AttrNone))
+  (define dim-style (color:Style color:text-dimmer-fg color:panel-bg color:AttrItalic))
+
+  (declare ellipsize (String * UFix -> String))
+  (define (ellipsize text columns)
+    "Clip TEXT to COLUMNS terminal cells, reserving room for the ellipsis."
+    (cond
+      ((<= (width:string-cell-width text) columns) text)
+      ((== columns 0) "")
+      (True
+       (let ellipsis-w = (width:string-cell-width "…"))
+       (let available = (if (> columns ellipsis-w) (- columns ellipsis-w) 0))
+       (let end = (width:string-chars-fitting text 0 available))
+       (<> (str:substring text 0 end) "…"))))
+
+  (declare draw-line (screen:Screen * wt:Rect * UFix * String * color:Style -> Void))
+  (define (draw-line scr rect row text style)
+    (widget:draw-text-clipped scr rect (ellipsize text (.rect-width rect))
+                              row (.rect-x rect) style))
+
+  (declare draw-lines (screen:Screen * wt:Rect * UFix * List String * Boolean
+                       &key (:no-values? Boolean) (:pending? Boolean) -> Void))
+  (define (draw-lines scr inner start lines omitted? &key (no-values? False) (pending? False))
+    (for ((rest lines (list:cdr rest))
+          (row start (+ row 1)))
+      :until (list:null? rest)
+      (let dim? = (or no-values?
+                      (or (and pending? (> row start))
+                          (and omitted? (list:singleton? rest)))))
+      (draw-line scr inner row (list:car rest) (if dim? dim-style body-style))))
+
+  (declare popup-rect (UFix * UFix * Tuple UFix UFix * UFix * UFix -> wt:Rect))
+  (define (popup-rect cols rows (Tuple anchor-x anchor-y) content-w body-h)
+    (let max-content-w = (max 18 (min 72 (if (> cols 6) (- cols 6) 0))))
+    (let max-box-w = (if (> cols 6) (- cols 2) 4))
+    (let w = (min (+ 2 (min content-w max-content-w)) max-box-w))
+    (let h = (+ 2 body-h))
+    (let x = (min (+ anchor-x 1) (if (> cols w) (- cols w) 0)))
+    ;; Leave the menu and status rows free when placing the popup.
+    (let below = (+ anchor-y 1))
+    (let y = (if (< (+ below h) rows) below
+                 (if (> anchor-y h) (- anchor-y h) 1)))
+    (wt:Rect x y w h))
+
+  (declare draw-popup (screen:Screen * UFix * UFix * Tuple UFix UFix * qr:QuickResultLayout * Boolean -> Void))
+  (define (draw-popup scr cols rows anchor layout error?)
+    (let title = (<> " " (<> (qr:layout-title layout) " ")))
+    (let output = (qr:layout-output-lines layout))
+    (let results = (qr:layout-result-lines layout))
+    (let separator? = (qr:layout-separator? layout))
+    (let separator = " Result ")
+    (let label-w = (max (width:string-cell-width title)
+                        (if separator? (width:string-cell-width separator) 0)))
+    (let widest = (fn (w line) (max w (width:string-cell-width line))))
+    (let content-w = (fold widest (fold widest (+ label-w 2) output) results))
+    (let output-h = (list:length output))
+    (let body-h = (+ output-h (+ (if separator? 1 0) (list:length results))))
+    (let box = (popup-rect cols rows anchor content-w body-h))
+    (let (wt:Rect x y w h) = box)
+    (let inner = (wt:Rect (+ x 1) (+ y 1) (- w 2) body-h))
+    (let labels = (wt:Rect (+ x 2) y (- w 4) h))
+    (let border-fg = (if error? color:error-fg color:info-fg))
+    (let border-style = (color:Style border-fg color:panel-bg color:AttrNone))
+    (let title-style = (color:with-attr border-style color:AttrBold))
+    (widget:draw-box scr box border-style)
+    (widget:fill-rect scr inner #\Space body-style)
+    (draw-line scr labels y title title-style)
+    (draw-lines scr inner (.rect-y inner) output (qr:layout-output-omitted? layout))
+    (let row = (+ (.rect-y inner) output-h))
+    (when separator?
+      (widget:draw-hline scr row (.rect-x inner) (.rect-width inner) #\─ title-style)
+      (draw-line scr labels row separator title-style))
+    (draw-lines scr inner (if separator? (+ row 1) row) results (qr:layout-result-omitted? layout)
+                :no-values? (qr:layout-no-values? layout) :pending? (qr:layout-pending? layout)))
+
+  (declare render (state:MineState * screen:Screen * UFix * UFix * Char -> Void))
+  (define (render st scr cols rows spinner)
+    "Draw the transient Quick Result next to the editor caret."
+    (let now = (qr:quick-result-now-ms))
+    (let state = (cell:update! (fn (s) (qr:quick-result-expire s now)) (.ms-quick-result-state st)))
+    (when (qr:quick-result-visible? state now)
+      (let anchor = (coalton/optional:from-some-or
+                     (Tuple 0 0) (layout:completion-anchor st False "" cols rows)))
+      (let layout = (qr:quick-result-layout state (qr:quick-result-max-body-lines rows) (into spinner)))
+      (draw-popup scr cols rows anchor layout (qr:quick-result-error? state)))))
