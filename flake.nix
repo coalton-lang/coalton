@@ -6,6 +6,7 @@
     treefmt-nix.url = "github:numtide/treefmt-nix";
     treefmt-nix.inputs.nixpkgs.follows = "nixpkgs";
     cl-nix-lite = {
+      # XXX: Wait for #108 in cl-nix-lite.
       url = "github:judah-sotomayor/cl-nix-lite/feat-better-overrides";
       inputs = {
         nixpkgs.follows = "nixpkgs";
@@ -35,7 +36,7 @@
           # Lisp must either be a lisp known to cl-nix-lite (SBCL, ECL, CLISP, Clasp, ABCL)
           # or a function that takes a lisp script and runs it.
           coaltonFor =
-            lisp: with pkgs.lispPackagesLiteFor lisp; rec {
+            lpl: with lpl; rec {
               coalton = lispDerivation (self: {
                 version = (builtins.replaceStrings [ ''"'' ] [ "" ] (builtins.readFile ./VERSION.txt));
                 src = pkgs.lib.cleanSource ./.;
@@ -121,7 +122,7 @@
               ;
           };
 
-          packages = suffixed "sbcl" (coaltonFor pkgs.sbcl) // suffixed "ccl" (coaltonFor pkgs.ccl);
+          packages = suffixed "sbcl" (coaltonFor (pkgs.lispPackagesLiteFor pkgs.sbcl)) // suffixed "ccl" (coaltonFor (pkgs.lispPackagesLiteFor pkgs.ccl));
         };
     };
 }
