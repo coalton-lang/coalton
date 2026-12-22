@@ -20,6 +20,7 @@
    (#:server #:mine/protocol/server)
    (#:source #:coalton-impl/source)
    (#:symbols #:mine/app/symbols)
+   (#:update #:mine/app/check-update)
    (#:wt #:mine/widget/types))
   (:export #:run-mine-tests
            #:run-mine-tests-in-subprocess))
@@ -44,9 +45,9 @@
         (error "mine-tests failed with exit code ~S" exit-code)))))
 
 (defun run-mine-tests ()
-  (dolist (test '(check-current-release-tag-prefixes-bare-version
-                  check-current-release-tag-keeps-prefixed-version
-                  check-current-release-tag-accepts-v-prefixed-version
+  (dolist (test '(check-release-tag-accepts-version-spellings
+                  check-update-check-compares-latest-mine-release
+                  check-update-check-runs-in-background
                   check-diagnostics-locate-style-warning-spans
                   check-diagnostics-use-character-offsets-for-unicode-files
                   check-coalton-source-conditions-expand-to-grouped-diagnostics
