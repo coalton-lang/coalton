@@ -41,6 +41,7 @@
    (#:cfg #:mine/config/parser)
    (#:cfgt #:mine/config/types)
    (#:setup #:mine/app/setup)
+   (#:update #:mine/app/check-update)
    (#:layout #:mine/app/layout)
    (#:nav #:mine/app/navigation)
    (#:help #:mine/app/help)
@@ -549,18 +550,6 @@
 
 ;;; Welcome screen
 
-  (declare update-check-message (MineState -> String))
-  (define (update-check-message st)
-    "Return the welcome-screen update status line, or empty string."
-    (lisp (-> String) (st)
-      (update-check-message-cl st)))
-
-  (declare update-check-available? (MineState -> Boolean))
-  (define (update-check-available? st)
-    "True when the background update check found a newer release."
-    (lisp (-> Boolean) (st)
-      (cl:if (update-check-available-p-cl st) cl:t cl:nil)))
-
   (declare render-welcome (MineState * screen:Screen * wt:Rect -> Void))
   (define (render-welcome st scr rect)
     "Render the welcome screen when no file is open."
@@ -571,10 +560,11 @@
     (let bold-blue = (color:Style color:baby-blue color:black color:AttrBold))
     (let bold = (color:Style color:text-fg color:black color:AttrBold))
     (let dim = (color:Style color:text-dim-fg color:black color:AttrNone))
-    (let update = (update-check-message st))
+    (let update-state = (cell:read (.ms-update-check-state st)))
+    (let update = (update:update-check-message update-state))
     (let has-update = (> (str:length update) 0))
     (let update-offset = (if has-update 1 0))
-    (let update-style = (if (update-check-available? st)
+    (let update-style = (if (update:update-available? update-state)
                             (color:Style color:warning-fg color:black color:AttrBold)
                             dim))
     ;; Check if ~/.mine exists
@@ -4318,9 +4308,7 @@ TreeFile other than an .asd file, which the tree lists before the sources."
   (define (start-update-check! st)
     "Start the opt-in background update check."
     (when (.config-check-for-updates (.ms-config st))
-      (lisp (-> Void) (st)
-        (start-update-check-thread-cl st)
-        (cl:values))))
+      (update:start-update-check! (.ms-update-check-state st))))
 
   (declare %draw-config-error (term:Terminal * String -> Void))
   (define (%draw-config-error term msg)
@@ -4482,28 +4470,6 @@ TreeFile other than an .asd file, which the tree lists before the sources."
       ((input:IEvResize cols rows)
        (Some (ev:EvResize cols rows)))
       ((input:IEvNone) None))))
-
-;;; Update check
-
-(cl:defun start-update-check-thread-cl (st)
-  "Start the opt-in update check thread for ST."
-  (cl:let ((box (mine/app/state:get-update-check-state st)))
-    (mine/app/check-update:start-update-check-thread
-     (cl:lambda (state)
-       (cl:setf (mine/app/state::%native-box-value box) state)
-       (mine/term/terminal:terminal-post-wakeup))))
-  (cl:values))
-
-(cl:defun update-check-message-cl (st)
-  "Return a user-facing update-check line for the welcome screen."
-  (cl:let* ((box (mine/app/state:get-update-check-state st))
-            (state (mine/app/state::%native-box-value box)))
-    (mine/app/check-update:update-check-message state)))
-
-(cl:defun update-check-available-p-cl (st)
-  (cl:let* ((box (mine/app/state:get-update-check-state st))
-            (state (mine/app/state::%native-box-value box)))
-    (mine/app/check-update:update-check-available-p state)))
 
 ;;; Runtime replies
 

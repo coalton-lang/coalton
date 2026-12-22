@@ -1,0 +1,138 @@
+(cl:defpackage #:mine/app/check-update
+  (:use #:coalton #:coalton-prelude)
+  (:local-nicknames
+   (#:cell #:coalton/cell)
+   (#:char #:coalton/char)
+   (#:str #:coalton/string)
+   (#:term #:mine/term/terminal)
+   (#:thread #:mine/bindings/thread))
+  (:export
+   #:UpdateCheckState
+   #:UpdateNotChecked #:UpdateChecking #:UpdateAvailable #:UpdateCurrent #:UpdateCheckFailed
+   #:update-check-message #:update-available?
+   #:start-update-check!))
+
+(in-package #:mine/app/check-update)
+
+(cl:defun %fetch-releases ()
+  "Return the JSON text of GitHub's release list, or None if the request fails."
+  (cl:handler-case
+      (cl:let* ((output (cl:make-string-output-stream))
+                (process (miser-sys:run-program
+                          (cl:list #+win32 "curl.exe" #-win32 "curl"
+                                   "-fsSL"
+                                   "--max-time" "5"
+                                   "--connect-timeout" "3"
+                                   "-H" "Accept: application/vnd.github+json"
+                                   "-H" "User-Agent: mine-update-check"
+                                   "https://api.github.com/repos/coalton-lang/coalton/releases?per_page=100")
+                          :search cl:t
+                          :output output
+                          :error cl:nil
+                          :wait cl:t)))
+        (cl:if (cl:eql 0 (miser-sys:process-exit-code process))
+               (Some (cl:get-output-stream-string output))
+               None))
+    (cl:error () None)))
+
+(coalton-toplevel
+
+  (define-type UpdateCheckState
+    "What the startup check knows about newer releases of mine."
+    UpdateNotChecked "The check is disabled or has not started."
+    UpdateChecking
+    (UpdateAvailable String) "The tag of the latest release, which is not the running version."
+    UpdateCurrent
+    UpdateCheckFailed "The request failed or listed no release of mine.")
+
+  ;;; Release tags
+
+  (declare %mine-tag? (String -> Boolean))
+  (define (%mine-tag? tag)
+    (some? (str:strip-prefix "mine-v" (str:downcase tag))))
+
+  (declare %v-number? (String -> Boolean))
+  (define (%v-number? version)
+    "True if VERSION starts with v and a digit."
+    (match (Tuple (str:ref version 0) (str:ref version 1))
+      ((Tuple (Some v) (Some digit))
+       (and (== #\v (char:downcase v)) (char:digit? digit)))
+      (_ False)))
+
+  (declare release-tag (String -> String))
+  (define (release-tag version)
+    "The GitHub tag for a release of VERSION, which may be written 1.2.0, v1.2.0 or mine-v1.2.0."
+    (let trimmed = (lisp (-> String) (version)
+                     (cl:string-trim '(#\Space #\Tab #\Newline #\Return) version)))
+    (cond
+      ((%mine-tag? trimmed) trimmed)
+      ((%v-number? trimmed) (<> "mine-" trimmed))
+      (True (<> "mine-v" trimmed))))
+
+  (declare %index-after (String * String * UFix -> Optional UFix))
+  (define (%index-after needle text start)
+    "Find NEEDLE in TEXT from START on, and return the index just past it."
+    (lisp (-> (Optional UFix)) (needle text start)
+      (cl:let ((index (cl:search needle text :start2 start)))
+        (cl:if index (Some (cl:+ index (cl:length needle))) None))))
+
+  (declare latest-release-tag (String -> Optional String))
+  (define (latest-release-tag releases)
+    "Return the first tag of mine in RELEASES, the JSON text of GitHub's release list.
+The list also has the releases of Coalton itself, so skip their tags."
+    (rec scan ((start 0))
+      (let key-end = (need (%index-after "\"tag_name\"" releases start)))
+      (let colon-end = (need (%index-after ":" releases key-end)))
+      (let tag-start = (need (%index-after "\"" releases colon-end)))
+      (let tag-end = (need (%index-after "\"" releases tag-start)))
+      (let tag = (str:substring releases tag-start (- tag-end 1)))
+      (if (%mine-tag? tag)
+          (Some tag)
+          (scan tag-end))))
+
+  (declare update-check-result (String * Optional String -> UpdateCheckState))
+  (define (update-check-result version releases)
+    "Compare VERSION with the latest of RELEASES, which is None if the request failed."
+    (match (>>= releases latest-release-tag)
+      ((Some latest)
+       (if (== (str:downcase latest) (str:downcase (release-tag version)))
+           UpdateCurrent
+           (UpdateAvailable latest)))
+      ((None) UpdateCheckFailed)))
+
+  ;;; Welcome screen
+
+  (declare update-check-message (UpdateCheckState -> String))
+  (define (update-check-message state)
+    "Return the welcome-screen update status line, or empty string."
+    (match state
+      ((UpdateChecking) "Checking for mine updates...")
+      ((UpdateAvailable tag) (<> "Update on GitHub: " (<> tag ".")))
+      (_ "")))
+
+  (declare update-available? (UpdateCheckState -> Boolean))
+  (define (update-available? state)
+    (match state
+      ((UpdateAvailable _) True)
+      (_ False)))
+
+  ;;; Background check
+
+  (declare %set-state! (Cell UpdateCheckState * UpdateCheckState -> Void))
+  (define (%set-state! cell state)
+    "Store STATE before waking the UI loop to draw it."
+    (cell:write! cell state)
+    (term:terminal-post-wakeup))
+
+  (declare start-update-check! (Cell UpdateCheckState -> Void))
+  (define (start-update-check! cell)
+    "Look for a newer release on another thread, keeping CELL up to date."
+    (let version = (lisp (-> String) () mine/version:*mine-version*))
+    (let check! =
+      (fn ()
+        (let releases = (lisp (-> (Optional String)) () (%fetch-releases)))
+        (%set-state! cell (update-check-result version releases))))
+    (%set-state! cell UpdateChecking)
+    (lisp (-> Void) (check!)
+      (thread:make-thread "mine-update-check" (cl:lambda () (call-coalton-function check!)))
+      (cl:values))))

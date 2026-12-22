@@ -19,6 +19,7 @@
    (#:cfgt #:mine/config/types)
    (#:complete #:mine/app/completion)
    (#:qr #:mine/app/quick-result)
+   (#:update #:mine/app/check-update)
    (#:spinner #:mine/widget/spinner))
   (:export
    #:NativeBox
@@ -159,7 +160,7 @@
     (ms-beam-request-id   (Cell (Optional msg:RequestId)))
     (ms-quick-result-state (Cell qr:QuickResultState))
     (ms-quick-result-request-id (Cell (Optional msg:RequestId)))
-    (ms-update-check-state NativeBox) ;; CL plist for update-check status
+    (ms-update-check-state (Cell update:UpdateCheckState))
     (ms-editor-views (Cell (hm:HashMap UFix editor:EditorView)))
     (ms-view-buffer (Cell (Optional buf:BufferId)))
     (ms-requests requests:RequestState)
@@ -196,7 +197,7 @@
                (cell:new None) (spinner:spinner-new)
                (cell:new 0) (cell:new 0) (cell:new 0) (cell:new True)
                (cell:new None) (cell:new qr:QuickResultHidden) (cell:new None)
-               (native-box-new)
+               (cell:new update:UpdateNotChecked)
                (cell:new hm:empty) (cell:new None) (requests:request-state-new)
                (cell:new None) (cell:new None) (cell:new None)))
 
@@ -303,5 +304,5 @@
   (declare get-tree-pane (MineState -> tree:TreePane))
   (define (get-tree-pane st) (.ms-tree st))
 
-  (declare get-update-check-state (MineState -> NativeBox))
+  (declare get-update-check-state (MineState -> Cell update:UpdateCheckState))
   (define (get-update-check-state st) (.ms-update-check-state st)))
