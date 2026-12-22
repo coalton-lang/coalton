@@ -5,8 +5,8 @@
   (:export
    #:Severity #:DiagnosticError #:DiagnosticWarning #:DiagnosticStyleWarning #:DiagnosticNote #:DiagnosticUnknown
    #:LabelKind #:PrimaryLabel #:SecondaryLabel #:HelpLabel #:UnknownLabel
-   #:Diagnostic #:diagnostic-file #:diagnostic-start #:diagnostic-end #:diagnostic-severity
-   #:diagnostic-summary #:diagnostic-label #:diagnostic-label-kind #:diagnostic-request #:diagnostic-group
+   #:Diagnostic #:diagnostic-start #:diagnostic-end
+   #:diagnostic-summary #:diagnostic-label #:diagnostic-label-kind
    #:DiagnosticStore #:diagnostic-store-new #:store-clear-file! #:store-clear-all!
    #:store-track-request! #:store-forget-request! #:store-stale? #:store-add! #:store-announcement!
    #:store-for-file #:store-all #:store-for-range #:store-at-position #:store-rank-for-file
@@ -37,24 +37,16 @@
     (diagnostic-request (Optional Integer))
     (diagnostic-group (Optional Integer)))
 
-  (declare diagnostic-file (Diagnostic -> String))
-  (define (diagnostic-file d) (.diagnostic-file d))
   (declare diagnostic-start (Diagnostic -> UFix))
   (define (diagnostic-start d) (.diagnostic-start d))
   (declare diagnostic-end (Diagnostic -> UFix))
   (define (diagnostic-end d) (.diagnostic-end d))
-  (declare diagnostic-severity (Diagnostic -> Severity))
-  (define (diagnostic-severity d) (.diagnostic-severity d))
   (declare diagnostic-summary (Diagnostic -> String))
   (define (diagnostic-summary d) (.diagnostic-summary d))
   (declare diagnostic-label (Diagnostic -> String))
   (define (diagnostic-label d) (.diagnostic-label d))
   (declare diagnostic-label-kind (Diagnostic -> LabelKind))
   (define (diagnostic-label-kind d) (.diagnostic-label-kind d))
-  (declare diagnostic-request (Diagnostic -> Optional Integer))
-  (define (diagnostic-request d) (.diagnostic-request d))
-  (declare diagnostic-group (Diagnostic -> Optional Integer))
-  (define (diagnostic-group d) (.diagnostic-group d))
 
   (define-struct DiagnosticRequest
     (request-generation Integer)

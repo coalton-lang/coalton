@@ -2,6 +2,8 @@
   (:use #:cl)
   (:local-nicknames
    (#:diag #:mine/protocol/diagnostics)
+   (#:diagnostics #:mine/app/diagnostics)
+   (#:store #:mine/app/diagnostic-store)
    (#:app #:mine/app/mine)
    (#:lifecycle #:mine/protocol/lifecycle)
    (#:session #:mine/app/runtime-session)
@@ -138,8 +140,7 @@
                   run-runtime-regression-tests
                   run-quick-result-model-tests
                   run-diagnostic-store-tests
-                  run-diagnostic-adapter-tests
-                  run-diagnostic-cleanup-tests
+                  run-app-diagnostic-tests
                   run-editor-regression-tests
                   run-editor-layout-tests
                   run-editor-render-context-tests
@@ -179,9 +180,3 @@
 
 (defun run-diagnostic-store-tests ()
   (uiop:symbol-call ':mine-tests/diagnostic-store ':run-diagnostic-store-tests))
-
-(defun run-diagnostic-adapter-tests ()
-  (uiop:symbol-call ':mine-tests/diagnostic-adapter ':run-diagnostic-adapter-tests))
-
-(defun run-diagnostic-cleanup-tests ()
-  (uiop:symbol-call ':mine-tests/diagnostic-adapter ':run-diagnostic-cleanup-tests))

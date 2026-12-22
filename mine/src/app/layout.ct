@@ -14,6 +14,7 @@
    #:center-geometry #:center-screen-geometry
    #:rect-contains? #:optional-rect-contains?
    #:completion-anchor
+   #:popup-content-width #:caret-popup-rect
    #:show-editor!))
 
 (in-package #:mine/app/layout)
@@ -98,6 +99,20 @@
            (editor:editor-pane-completion-anchor (.ms-editor st) (buf:buffer-gap buffer)
                                                  (.ms-cursor st) rect prefix))
           (_ None))))
+
+  (declare popup-content-width (UFix -> UFix))
+  (define (popup-content-width cols)
+    (max 18 (min 72 (if (> cols 6) (- cols 6) 0))))
+
+  (declare caret-popup-rect (MineState * UFix * UFix * UFix * UFix -> wt:Rect))
+  (define (caret-popup-rect st cols rows w h)
+    "Place an editor popup below the caret if it fits above the status bar, otherwise above it."
+    (let (Tuple col row) = (with-default (Tuple 0 0) (completion-anchor st False "" cols rows)))
+    (let x = (min (+ col 1) (if (> cols w) (- cols w) 0)))
+    (let below = (+ row 1))
+    (let y = (if (< (+ below h) rows) below
+                 (if (> row h) (- row h) 1)))
+    (wt:Rect x y w h))
 
   (declare layout-repl-full? (MineLayout -> Boolean))
   (define (layout-repl-full? layout)

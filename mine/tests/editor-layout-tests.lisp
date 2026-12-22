@@ -304,7 +304,8 @@
          (rect (wt:Rect 1 1 18 2))
          (scr (mine/term/screen:screen-new 24 5))
          (text-x (+ 1 (mine/pane/editor:editor-pane-gutter-width ep gb)))
-         (spans (mine/pane/editor:render-spans-from-triples '((1 2 :error) (3 3 :warning))))
+         (spans (list (mine/pane/editor:RenderSpan 1 2 (store:severity-rank store:DiagnosticError))
+                      (mine/pane/editor:RenderSpan 3 3 (store:severity-rank store:DiagnosticWarning))))
          (context (mine/pane/editor:EditorRenderContext
                    buf:ModePlainText spans (coalton:Some (coalton-prelude:Tuple 2 3))
                    (mine/app/find:select-match coalton:None buffer "a" 0 mine/app/find:FromCursor))))
@@ -478,7 +479,7 @@
         (mine/term/screen:screen-set-cell scr 1 x #\! mine/term/color:default-style)
         (render)
         (%check (eq original (glyph)) "An overlay should not corrupt a cached row")
-        (render (mine/pane/editor:render-spans-from-triples '((2 7 :error))))
+        (render (list (mine/pane/editor:RenderSpan 2 7 (store:severity-rank store:DiagnosticError))))
         (%check (equalp mine/term/color:dark-red
                         (mine-tests/editor-layout::screen-cell-background scr x 1))
                 "A diagnostic must override a cached row")
