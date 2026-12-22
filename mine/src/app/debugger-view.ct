@@ -1,0 +1,135 @@
+(cl:defpackage #:mine/app/debugger-view
+  (:use #:coalton #:coalton-prelude)
+  (:local-nicknames
+   (#:cell #:coalton/cell)
+   (#:iter #:coalton/iterator)
+   (#:list #:coalton/list)
+   (#:str #:coalton/string)
+   (#:state #:mine/app/state)
+   (#:msg #:mine/protocol/messages)
+   (#:color #:mine/term/color)
+   (#:screen #:mine/term/screen)
+   (#:width #:mine/text/width)
+   (#:widget #:mine/widget/render)
+   (#:wt #:mine/widget/types))
+  (:export #:render))
+
+(in-package #:mine/app/debugger-view)
+
+(coalton-toplevel
+
+  (define bg (color:ColorRGB 40 42 48))
+  (define title-style (color:Style (color:ColorRGB 255 80 80) bg color:AttrBold))
+  (define text-style (color:Style color:light-grey bg color:AttrNone))
+  (define restart-style (color:Style (color:ColorRGB 120 220 120) bg color:AttrNone))
+  (define frame-style (color:Style (color:ColorRGB 100 100 100) bg color:AttrNone))
+  (define selected-style (color:Style color:light-grey (color:ColorRGB 50 60 90) color:AttrNone))
+  (define header-style (color:Style (color:ColorRGB 255 255 95) bg color:AttrBold))
+
+  (define-type DebuggerRow
+    "Only restarts and frames have selection indices, independent of wrapping."
+    (TextRow String color:Style)
+    (ChoiceRow UFix String color:Style))
+
+  (declare wrap-line (String * UFix -> List DebuggerRow))
+  (define (wrap-line line columns)
+    "Emit at least one row, even for an empty condition line."
+    (let len = (str:length line))
+    (rec wrap ((start 0) (rows Nil))
+      (let end = (+ start (width:string-chars-fitting line start columns)))
+      (let row = (TextRow (str:substring line start end) text-style))
+      ;; Skip a glyph wider than the pane without painting half of it.
+      (let next = (if (== start end) (+ start 1) end))
+      (if (< next len)
+          (wrap next (Cons row rows))
+          (list:reverse (Cons row rows)))))
+
+  (declare restart-label (msg:Restart -> String))
+  (define (restart-label restart)
+    (<> "[" (<> (into (msg:restart-index restart)) (<> "] " (msg:restart-report restart)))))
+
+  (declare choice-rows (List :a * UFix * (:a -> String) * color:Style -> List DebuggerRow))
+  (define (choice-rows items start label style)
+    [(ChoiceRow (+ start (fst item)) (label (snd item)) style)
+     :for item :in (iter:enumerate! (iter:into-iter items))])
+
+  (declare body-rows (msg:DebuggerSnapshot * UFix -> List DebuggerRow))
+  (define (body-rows snapshot columns)
+    (let restarts = (msg:debugger-restarts snapshot))
+    (let lines = (str:split #\Newline (msg:debugger-condition snapshot)))
+    (list:concat
+     [(list:concatMap (fn (line) (wrap-line line columns)) lines)
+      [(TextRow "" text-style) (TextRow "  Restarts:" header-style)]
+      (choice-rows restarts 0 restart-label restart-style)
+      [(TextRow "  " header-style) (TextRow "  Backtrace:" header-style)]
+      (choice-rows (msg:debugger-frames snapshot) (list:length restarts)
+                   msg:frame-description frame-style)]))
+
+  (declare find-selected-row (UFix * List DebuggerRow -> Optional UFix))
+  (define (find-selected-row selected rows)
+    (list:findIndex (fn (row)
+                      (match row
+                        ((ChoiceRow index _ _) (== index selected))
+                        ((TextRow _ _) False)))
+                    rows))
+
+  (declare scroll-offset (UFix * UFix * UFix * Optional UFix -> UFix))
+  (define (scroll-offset offset total height selected-row)
+    (let scroll = (min offset (if (> total height) (- total height) 0)))
+    (match selected-row
+      ((None) scroll)
+      ((Some row)
+       (cond
+         ((== height 0) scroll)
+         ((< row scroll) row)
+         ((>= row (+ scroll height)) (+ 1 (- row height)))
+         (True scroll)))))
+
+  (declare draw-row (screen:Screen * wt:Rect * UFix * UFix * DebuggerRow -> Void))
+  (define (draw-row scr rect row selected line)
+    (let col = (+ (.rect-x rect) 1))
+    (match line
+      ((TextRow text style)
+       (widget:draw-text-clipped scr rect text row col style))
+      ((ChoiceRow index text normal-style)
+       (let w = (.rect-width rect))
+       (let area = (wt:Rect (.rect-x rect) row (if (> w 1) (- w 1) w) 1))
+       (let selected? = (== index selected))
+       (let style = (if selected? selected-style normal-style))
+       (when selected?
+         (widget:fill-rect scr area #\Space style))
+       (widget:draw-text-clipped scr rect (if selected? "→ " "  ") row col style)
+       (widget:draw-text-clipped scr area text row (+ col 2) style))))
+
+  (declare render (state:MineState * screen:Screen * wt:Rect -> Void))
+  (define (render st scr rect)
+    "Render the debugger in the REPL pane and retain its viewport for scrolling."
+    (let (wt:Rect x y w h) = rect)
+    (let snapshot = (coalton/optional:from-some
+                     "Active debugger without a snapshot" (cell:read (.ms-debugger-snapshot st))))
+    (let selected = (cell:read (.ms-debugger-selected st)))
+    ;; Reserve the first column for padding and the last for the scrollbar.
+    (let rows = (body-rows snapshot (if (> w 2) (- w 2) 1)))
+    (let total = (list:length rows))
+    (let body-start = (+ y 1))
+    (let body-h = (if (> h 2) (- h 2) 0))
+    (let follow = (if (cell:read (.ms-debugger-follow st)) (find-selected-row selected rows) None))
+    (let scroll = (scroll-offset (cell:read (.ms-debugger-scroll st)) total body-h follow))
+    (widget:fill-rect scr rect #\Space text-style)
+    (widget:draw-text-clipped scr rect "DEBUGGER" y (+ x 1) title-style)
+    (for ((rest (list:drop scroll rows) (list:cdr rest))
+          (row body-start (+ row 1)))
+      :repeat (min body-h (- total scroll))
+      (draw-row scr rect row selected (list:car rest)))
+    (when (and (> w 1) (and (> body-h 0) (> total body-h)))
+      (widget:draw-scrollbar scr (- (+ x w) 1) body-start body-h total scroll
+                             (color:Style (color:ColorRGB 90 90 90) bg color:AttrNone)
+                             (color:Style (color:ColorRGB 180 180 180) bg color:AttrNone)))
+    (when (> h 1)
+      (widget:draw-text-clipped scr rect "Up/Down: navigate  Enter/0-9: restart  q: abort"
+                                (- (+ y h) 1) (+ x 1) header-style))
+    (cell:write! (.ms-debugger-follow st) False)
+    (cell:write! (.ms-debugger-scroll st) scroll)
+    (cell:write! (.ms-debugger-body-h st) body-h)
+    (cell:write! (.ms-debugger-total st) total)
+    (values)))

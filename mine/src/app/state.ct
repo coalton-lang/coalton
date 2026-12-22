@@ -55,11 +55,7 @@
    #:get-runtime-mgr
    #:get-protocol-readers
    #:get-debugger-snapshot-cell
-   #:get-debugger-selected-cell
    #:get-debugger-scroll-cell
-   #:get-debugger-body-h-cell
-   #:get-debugger-total-cell
-   #:get-debugger-follow-cell
    #:get-jump-stack
    #:get-io-request-data
    #:get-completion
@@ -279,20 +275,8 @@
   (declare get-debugger-snapshot-cell (MineState -> Cell (Optional msg:DebuggerSnapshot)))
   (define (get-debugger-snapshot-cell st) (.ms-debugger-snapshot st))
 
-  (declare get-debugger-selected-cell (MineState -> (Cell UFix)))
-  (define (get-debugger-selected-cell st) (.ms-debugger-selected st))
-
   (declare get-debugger-scroll-cell (MineState -> (Cell UFix)))
   (define (get-debugger-scroll-cell st) (.ms-debugger-scroll st))
-
-  (declare get-debugger-body-h-cell (MineState -> (Cell UFix)))
-  (define (get-debugger-body-h-cell st) (.ms-debugger-body-h st))
-
-  (declare get-debugger-total-cell (MineState -> (Cell UFix)))
-  (define (get-debugger-total-cell st) (.ms-debugger-total st))
-
-  (declare get-debugger-follow-cell (MineState -> (Cell Boolean)))
-  (define (get-debugger-follow-cell st) (.ms-debugger-follow st))
 
   (declare get-jump-stack (MineState -> Cell (List requests:SourceLocation)))
   (define (get-jump-stack st) (.ms-jump-stack st))

@@ -7,13 +7,13 @@
   (:export
    #:char-cell-width
    #:string-cell-width
+   #:string-chars-fitting
    #:char-cell-width-cl
    #:string-cell-width-cl
    #:editor-char-cell-width
    #:editor-control-char-representation
    #:editor-char-cell-width-cl
-   #:editor-control-char-representation-cl
-   #:string-chars-fitting-cl))
+   #:editor-control-char-representation-cl))
 
 (in-package #:mine/text/width)
 
@@ -36,19 +36,6 @@
   "Return the display width of TEXT in terminal cells."
   (cl:declare (cl:type cl:string text))
   (miser-term:string-display-width text))
-
-(cl:defun string-chars-fitting-cl (s start columns)
-  "Return the number of chars from S[START..] that fit in COLUMNS terminal columns."
-  (cl:declare (cl:type cl:string s)
-              (cl:type cl:fixnum start columns))
-  (cl:let ((len (cl:length s))
-           (cols 0)
-           (count 0))
-    (cl:loop :for i :from start :below len
-             :for cw := (char-cell-width-cl (cl:char s i))
-             :while (cl:<= (cl:+ cols cw) columns)
-             :do (cl:incf cols cw) (cl:incf count))
-    count))
 
 (coalton-toplevel
 
@@ -147,7 +134,19 @@
   (define (string-cell-width text)
     "Return the display width of TEXT in terminal cells."
     (lisp (-> UFix) (text)
-      (string-cell-width-cl text))))
+      (string-cell-width-cl text)))
+
+  (declare string-chars-fitting (String * UFix * UFix -> UFix))
+  (define (string-chars-fitting text start columns)
+    "Count the characters from START that fit in COLUMNS terminal cells."
+    (rec fit ((pos start) (remaining columns))
+      (match (str:ref text pos)
+        ((None) (- pos start))
+        ((Some ch)
+         (let width = (char-cell-width ch))
+         (if (> width remaining)
+             (- pos start)
+             (fit (+ pos 1) (- remaining width))))))))
 
 (cl:defun editor-control-char-representation-cl (ch)
   "Return a visible editor representation for non-printing CH, or NIL."
