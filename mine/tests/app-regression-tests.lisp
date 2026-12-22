@@ -693,23 +693,33 @@
                  (miser-concurrency:send-message (term::%terminal-input-runtime-mailbox runtime) event))
                (key (key) (send (input:IEvKey key input:ModNone))))
         (miser-thread:with-timeout 5
-          (send (input:IEvPaste "demo"))
-          (key input:KeyTab)
-          (key input:KeyTab)
-          (key (input:KeyChar #\Space))
-          (key input:KeyUp)
-          (send (input:IEvResize 80 24))
-          (send (input:IEvPaste "work/"))
-          ;; Click Create in the resized form.
-          (send (input:IEvMouse input:MousePress input:MouseLeft 36 14))
-          (let* ((project (app::%coalton-optional-value-or-nil
-                           (mine/app/dialogs:new-project-dialog terminal config)))
-                 (options (and project (coalton-prelude:snd project))))
-            (%check (and project
-                         (string= "demo" (coalton-prelude:fst project))
-                         (string= (concatenate 'string root "work/") (coalton-prelude:fst options))
-                         (eq coalton:True (coalton-prelude:snd options)))
-                    "New Project lost the edits, language or focus on resize: ~S" project))
+          (let ((mine/bindings/terminal::*pipe-cols* 20)
+                (mine/bindings/terminal::*pipe-rows* 12))
+            (send (input:IEvPaste (format nil "demo~C" #\Return)))
+            (key input:KeyBackspace)
+            (key input:KeyTab)
+            (key input:KeyTab)
+            (key (input:KeyChar #\Space))
+            (key input:KeyUp)
+            ;; Scroll events outside or over buttons must not cancel or submit, and
+            ;; batched resizes must use each event's own dimensions.
+            (send (input:IEvMouse input:MousePress input:MouseScrollDown 0 0))
+            (send (input:IEvResize 80 24))
+            (send (input:IEvPaste "work/"))
+            (send (input:IEvMouse input:MousePress input:MouseLeft 36 14))
+            (send (input:IEvResize 20 12))
+            (let* ((project (app::%coalton-optional-value-or-nil
+                             (mine/app/dialogs:new-project-dialog terminal config)))
+                   (options (and project (coalton-prelude:snd project))))
+              (%check (and project
+                           (string= "demo" (coalton-prelude:fst project))
+                           (string= (concatenate 'string root "work/") (coalton-prelude:fst options))
+                           (eq coalton:True (coalton-prelude:snd options)))
+                      "New Project lost the edits, language or focus on resize: ~S" project)))
+          ;; Restore 80x24 after the trailing resize left in the mailbox.
+          (miser-concurrency:receive-message-no-hang (term::%terminal-input-runtime-mailbox runtime))
+          (term:terminal-set-size! terminal 80 24)
+          (mine/term/screen:screen-resize (%test-screen terminal) 80 24)
           ;; Tab completes each path in place but advances from Entry point to Coalton mode.
           (ensure-directories-exist "app/")
           (dolist (name '("app/demo.asd" "app/demo.txt" "app/out.bin" "app/build.log"))

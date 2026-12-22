@@ -2,10 +2,10 @@
   (:use #:coalton #:coalton-prelude)
   (:local-nicknames
    (#:buf #:mine/buffer/buffer)
+   (#:prefix #:mine/text/prefix)
    (#:cell #:coalton/cell)
    (#:hm #:coalton/hashmap)
-   (#:iter #:coalton/iterator)
-   (#:str #:coalton/string))
+   (#:iter #:coalton/iterator))
   (:export
    #:BufferManager
    #:bufmgr-new
@@ -117,25 +117,23 @@ Returns True if closed successfully."
   (declare bufmgr-buffers-under-path (BufferManager * String -> List buf:Buffer))
   (define (bufmgr-buffers-under-path mgr directory)
     "Snapshot documents within DIRECTORY using canonical identities and a directory boundary."
-    (let prefix =
+    (let dir-prefix =
       (lisp (-> (Optional String)) (directory)
         (cl:handler-case
             (cl:cond
               ((cl:zerop (cl:length directory)) None)
               (cl:t
-               (Some (mine/buffer/buffer::%normalize-file-document-key
+               (Some (buf:normalize-document-key
                       (cl:namestring (uiop:ensure-directory-pathname directory))))))
           (cl:error () None))))
-    (match prefix
+    (match dir-prefix
       ((None) Nil)
       ((Some key)
        (rec collect ((entries (hm:entries (cell:read (.buffers mgr)))) (found Nil))
          (match (iter:next! entries)
            ((None) found)
            ((Some #[_ buffer])
-            (let document = (buf:buffer-document-key buffer))
-            (let inside? = (and (<= (str:length key) (str:length document))
-                                (== key (str:substring document 0 (str:length key)))))
+            (let inside? = (prefix:string-prefix? key (buf:buffer-document-key buffer)))
             (collect entries (if inside? (Cons buffer found) found))))))))
 
   ;;; Lookup
@@ -157,9 +155,7 @@ Returns True if closed successfully."
   (declare bufmgr-find-by-path (BufferManager * String -> Optional buf:Buffer))
   (define (bufmgr-find-by-path mgr fpath)
     "Find an open buffer by canonical document identity."
-    (let key = (lisp (-> String) (fpath)
-                 (cl:or (mine/buffer/buffer::%normalize-file-document-key fpath) "")))
-    (bufmgr-find-by-document-key mgr key))
+    (bufmgr-find-by-document-key mgr (buf:normalize-document-key fpath)))
 
   (declare bufmgr-find-by-document-key (BufferManager * String -> Optional buf:Buffer))
   (define (bufmgr-find-by-document-key mgr document-key)
@@ -196,6 +192,7 @@ Returns True if closed successfully."
   (declare bufmgr-path-dirty? (BufferManager * String -> Boolean))
   (define (bufmgr-path-dirty? mgr fpath)
     "Return True if any open buffer with path FPATH is dirty."
-    (match (bufmgr-find-by-path mgr fpath)
-      ((Some buffer) (buf:buffer-dirty? buffer))
-      ((None) False))))
+    (and (bufmgr-any-dirty? mgr)
+         (match (bufmgr-find-by-path mgr fpath)
+           ((Some buffer) (buf:buffer-dirty? buffer))
+           ((None) False)))))

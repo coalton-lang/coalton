@@ -28,17 +28,11 @@
    #:input-widget-index-at
    #:input-widget-place-cursor! #:input-widget-drag-cursor!
    #:input-widget-selecting? #:input-widget-selected-text
-   #:input-widget-clear-selection!
-   #:normalize-newlines-to-lf))
+   #:input-widget-clear-selection!))
 
 (in-package #:mine/widget/input)
 
 (coalton-toplevel
-
-  (declare normalize-newlines-to-lf (String -> String))
-  (define (normalize-newlines-to-lf s)
-    "Convert CRLF and bare CR line breaks in S to LF."
-    (newline:normalize-newlines newline:LF s))
 
   ;;; InputWidget
 
@@ -153,14 +147,15 @@
 
   (declare input-widget-insert-string! (InputWidget * String -> Void))
   (define (input-widget-insert-string! iw s)
-    "Insert a string at the cursor position."
+    "Insert a string at the cursor position, normalizing line breaks to LF."
+    (let normalized = (newline:normalize-newlines newline:LF s))
     (let text = (cell:read (.iw-text iw)))
     (let cursor = (cell:read (.iw-cursor iw)))
     (let len = (str:length text))
     (let before = (str:substring text 0 (min cursor len)))
     (let after = (str:substring text (min cursor len) len))
-    (cell:write! (.iw-text iw) (<> before (<> s after)))
-    (cell:write! (.iw-cursor iw) (+ cursor (str:length s)))
+    (cell:write! (.iw-text iw) (<> before (<> normalized after)))
+    (cell:write! (.iw-cursor iw) (+ cursor (str:length normalized)))
     (values))
 
   ;;; Rendering
@@ -348,59 +343,63 @@ Prompt is shown on the first visible line; continuation lines are indented."
   (define (%render-lines _iw scr x0 y0 _w h scroll nlines text prompt plen text-w crow cursor-line-scroll ps ts
                          sel-start sel-end sel-style)
     "Render visible lines of the input widget, drawing [SEL-START, SEL-END) in SEL-STYLE."
+    (let first-start = (%line-start text scroll))
     (lisp (-> Void) (scr x0 y0 h scroll nlines text prompt plen text-w crow cursor-line-scroll ps ts
-                     sel-start sel-end sel-style)
-      (cl:dotimes (vi h)
-        (cl:let* ((line-idx (cl:+ scroll vi))
-                  (row (cl:+ y0 vi)))
-          (cl:when (cl:< line-idx nlines)
-            ;; Draw prompt on first line, spaces on continuation lines
-            (cl:cond
-              ((cl:zerop line-idx)
-               (render:draw-text-clipped scr (wt:Rect x0 row plen 1) prompt row x0 ps))
-              (cl:t
-               (screen:screen-set-string scr row x0
-                 (cl:make-string plen :initial-element #\Space) ts)))
-            ;; Get line text
-            (cl:let* ((line-text (mine/widget/input::%get-line text line-idx))
-                      (line-start (mine/widget/input::%line-start text line-idx))
-                      (line-len (gap:visual-col line-text (cl:length line-text) mine/buffer/gap::*tab-width*))
-                      ;; Use cursor-aware scroll for the cursor's line
-                      (line-scroll (cl:if (cl:= line-idx crow)
-                                          cursor-line-scroll
-                                          (cl:if (cl:> line-len text-w)
-                                                 (cl:max 0 (cl:- line-len text-w))
-                                                 0)))
-                      (text-x (cl:+ x0 plen))
-                      (max-col (cl:+ text-x text-w))
-                      (vcol 0))
-              (cl:loop :for ch :across line-text
-                       :for index :from line-start :do
-                (cl:let* ((tab-p (cl:char= ch #\Tab))
-                          (style (cl:if (cl:and (cl:<= sel-start index) (cl:< index sel-end))
-                                        sel-style
-                                        ts))
-                          (span (cl:if tab-p
-                                       (cl:- mine/buffer/gap::*tab-width*
-                                             (cl:mod vcol mine/buffer/gap::*tab-width*))
-                                       (mine/text/width:editor-char-cell-width-cl ch)))
-                          (draw-col (cl:+ text-x (cl:- vcol line-scroll)))
-                          (end-col (cl:+ draw-col span))
-                          (marker (mine/text/width:editor-control-char-representation-cl ch)))
-                  (cl:cond
-                    (tab-p
-                     (cl:loop :for col :from (cl:max text-x draw-col) :below (cl:min max-col end-col)
-                              :do (screen:screen-set-cell scr row col #\Space style)))
-                    (marker
-                     (cl:loop :for index :from 0 :below (cl:length marker)
-                              :for col = (cl:+ draw-col index)
-                              :when (cl:and (cl:>= col text-x) (cl:< col max-col))
-                                :do (screen:screen-set-cell scr row col (cl:char marker index) style)))
-                    ((cl:and (cl:plusp span) (cl:>= draw-col text-x) (cl:<= end-col max-col))
-                     (screen:screen-set-cell scr row draw-col ch style)))
-                  (cl:incf vcol span)
-                  (cl:when (cl:>= vcol (cl:+ line-scroll text-w))
-                    (cl:return))))))))
+                     sel-start sel-end sel-style first-start)
+      (cl:let ((line-start first-start)
+               (len (cl:length text)))
+        (cl:dotimes (vi h)
+          (cl:let* ((line-idx (cl:+ scroll vi))
+                    (row (cl:+ y0 vi)))
+            (cl:when (cl:< line-idx nlines)
+              ;; Draw prompt on first line, spaces on continuation lines
+              (cl:cond
+                ((cl:zerop line-idx)
+                 (render:draw-text-clipped scr (wt:Rect x0 row plen 1) prompt row x0 ps))
+                (cl:t
+                 (screen:screen-set-string scr row x0
+                   (cl:make-string plen :initial-element #\Space) ts)))
+              ;; Advance once per visible line rather than rescanning from zero.
+              (cl:let* ((line-end (newline:line-end text line-start))
+                        (line-text (cl:subseq text line-start line-end))
+                        (line-len (gap:visual-col line-text (cl:length line-text) mine/buffer/gap::*tab-width*))
+                        ;; Use cursor-aware scroll for the cursor's line
+                        (line-scroll (cl:if (cl:= line-idx crow)
+                                            cursor-line-scroll
+                                            (cl:if (cl:> line-len text-w)
+                                                   (cl:max 0 (cl:- line-len text-w))
+                                                   0)))
+                        (text-x (cl:+ x0 plen))
+                        (max-col (cl:+ text-x text-w))
+                        (vcol 0))
+                (cl:loop :for ch :across line-text
+                         :for index :from line-start :do
+                  (cl:let* ((tab-p (cl:char= ch #\Tab))
+                            (style (cl:if (cl:and (cl:<= sel-start index) (cl:< index sel-end))
+                                          sel-style
+                                          ts))
+                            (span (cl:if tab-p
+                                         (cl:- mine/buffer/gap::*tab-width*
+                                               (cl:mod vcol mine/buffer/gap::*tab-width*))
+                                         (mine/text/width:editor-char-cell-width-cl ch)))
+                            (draw-col (cl:+ text-x (cl:- vcol line-scroll)))
+                            (end-col (cl:+ draw-col span))
+                            (marker (mine/text/width:editor-control-char-representation-cl ch)))
+                    (cl:cond
+                      (tab-p
+                       (cl:loop :for col :from (cl:max text-x draw-col) :below (cl:min max-col end-col)
+                                :do (screen:screen-set-cell scr row col #\Space style)))
+                      (marker
+                       (cl:loop :for index :from 0 :below (cl:length marker)
+                                :for col = (cl:+ draw-col index)
+                                :when (cl:and (cl:>= col text-x) (cl:< col max-col))
+                                  :do (screen:screen-set-cell scr row col (cl:char marker index) style)))
+                      ((cl:and (cl:plusp span) (cl:>= draw-col text-x) (cl:<= end-col max-col))
+                       (screen:screen-set-cell scr row draw-col ch style)))
+                    (cl:incf vcol span)
+                    (cl:when (cl:>= vcol (cl:+ line-scroll text-w))
+                      (cl:return))))
+                (cl:setf line-start (cl:min len (cl:1+ line-end))))))))
       (cl:values)))
 
   ;;; Key handling

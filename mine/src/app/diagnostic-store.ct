@@ -9,7 +9,7 @@
    #:diagnostic-summary #:diagnostic-label #:diagnostic-label-kind
    #:DiagnosticStore #:diagnostic-store-new #:store-clear-file! #:store-clear-all!
    #:store-track-request! #:store-forget-request! #:store-stale? #:store-add! #:store-announcement!
-   #:store-for-file #:store-all #:store-for-range #:store-at-position #:store-rank-for-file
+   #:store-for-file #:store-all #:store-empty? #:store-for-range #:store-at-position #:store-rank-for-file
    #:severity-rank #:label-kind-rank #:overlaps-range? #:contains-position? #:better-at-position?
    #:store-request-count #:store-request-ids #:store-announcement-count
    #:store-add-remap! #:store-clear-pending-remaps! #:store-remap-file
@@ -234,6 +234,10 @@
     (match (hm:lookup (cell:read (.store-notes store)) file)
       ((Some notes) (list:reverse notes))
       ((None) Nil)))
+
+  (declare store-empty? (DiagnosticStore -> Boolean))
+  (define (store-empty? store)
+    (hm:empty? (cell:read (.store-notes store))))
 
   (declare store-all (DiagnosticStore -> List Diagnostic))
   (define (store-all store)

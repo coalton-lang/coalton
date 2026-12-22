@@ -81,14 +81,15 @@ for missing files keeps a document's identity when its file is created or delete
 
   (define-struct Buffer
     "An open text buffer backed by a gap buffer."
-    (id       BufferId)
-    (name     (Cell String))
-    (path     (Cell (Optional String)))
-    (baseline (Cell (Optional String)))
-    (gap      gap:GapBuffer)
-    (undo     undo:UndoTree)
-    (dirty    (Cell Boolean))
-    (mode     (Cell BufferMode)))
+    (id           BufferId)
+    (name         (Cell String))
+    (path         (Cell (Optional String)))
+    (document-key (Cell (Optional #[String String])))
+    (baseline     (Cell (Optional String)))
+    (gap          gap:GapBuffer)
+    (undo         undo:UndoTree)
+    (dirty        (Cell Boolean))
+    (mode         (Cell BufferMode)))
 
   ;;; Constructors
 
@@ -97,6 +98,7 @@ for missing files keeps a document's identity when its file is created or delete
     "Create a new empty buffer with the given id and name."
     (Buffer bid
             (cell:new bname)
+            (cell:new None)
             (cell:new None)
             (cell:new None)
             (gap:gap-new)
@@ -117,6 +119,7 @@ for missing files keeps a document's identity when its file is created or delete
     (Buffer bid
             (cell:new bname)
             (cell:new (Some fpath))
+            (cell:new None)
             (cell:new contents)
             (gap:gap-from-string (coalton/optional:from-some-or "" contents))
             (undo:undo-tree-new)
@@ -188,6 +191,7 @@ for missing files keeps a document's identity when its file is created or delete
 
   (declare record-disk-text! (Buffer * String -> Void))
   (define (record-disk-text! buffer text)
+    (cell:write! (.document-key buffer) None)
     (cell:write! (.baseline buffer) (Some text))
     (buffer-mark-clean! buffer))
 
@@ -274,7 +278,18 @@ for missing files keeps a document's identity when its file is created or delete
   (define (buffer-document-key buf)
     "Return the stable document key for BUF."
     (match (buffer-path buf)
-      ((Some fpath) (normalize-document-key fpath))
+      ((Some fpath)
+       (match (cell:read (.document-key buf))
+         ((Some #[cached-path key])
+          (if (== cached-path fpath)
+              key
+              (let ((normalized (normalize-document-key fpath)))
+                (cell:write! (.document-key buf) (Some #[fpath normalized]))
+                normalized)))
+         ((None)
+          (let normalized = (normalize-document-key fpath))
+          (cell:write! (.document-key buf) (Some #[fpath normalized]))
+          normalized)))
       ((None)
        (match (buffer-id buf)
          ((BufferId n)

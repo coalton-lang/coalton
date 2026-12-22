@@ -180,7 +180,9 @@
 
   (declare rank-for-file (String -> UFix))
   (define (rank-for-file path)
-    (store:store-rank-for-file *diagnostic-store* (buf:normalize-document-key path)))
+    (if (store:store-empty? *diagnostic-store*)
+        0
+        (store:store-rank-for-file *diagnostic-store* (buf:normalize-document-key path))))
 
   (declare status-message (String * UFix * UFix * UFix -> String))
   (define (status-message key position line-start line-end)

@@ -597,15 +597,7 @@
   (declare render-tree-separator (MineState * screen:Screen * UFix * UFix * UFix -> Void))
   (define (render-tree-separator _st scr x start-y height)
     "Draw a vertical separator line at column X."
-    (let sep-style = (color:with-attr color:default-style color:AttrDim))
-    (%draw-vsep scr x start-y height sep-style))
-
-  (declare %draw-vsep (screen:Screen * UFix * UFix * UFix * color:Style -> Void))
-  (define (%draw-vsep scr x y remaining style)
-    "Draw vertical bar characters in a column."
-    (when (> remaining 0)
-      (screen:screen-set-cell scr y x #\│ style)
-      (%draw-vsep scr x (+ y 1) (- remaining 1) style)))
+    (render:draw-vline scr x start-y height #\│ (color:with-attr color:default-style color:AttrDim)))
 
 ;;; REPL status line
 
@@ -1581,10 +1573,9 @@ coalton-toplevel wrapper, descends to find the sub-form containing POS."
     "Find the smallest enclosing list form around POS for Quick Result."
     (source:source-smallest-list-range (source:scan-source (gap:gap-to-string gb)) pos))
 
-  (declare %find-buffer-package (gap:GapBuffer * UFix -> Optional String))
-  (define (%find-buffer-package gb pos)
-    "Find the package from the nearest preceding (in-package ...) form."
-    (source:source-package-before (source:scan-source (gap:gap-to-string gb)) pos))
+  (declare %buffer-package (gap:GapBuffer * UFix * String -> String))
+  (define (%buffer-package gb pos fallback)
+    (%source-package (source:scan-source (gap:gap-to-string gb)) pos fallback))
 
   (declare %active-selection-range (gap:GapBuffer * cursor:CursorState -> Optional #[UFix UFix]))
   (define (%active-selection-range gb cs)
@@ -1623,10 +1614,7 @@ Uses the preceding (in-package ...) form to determine the compilation package."
          ((Some #[form-start form-end])
           (let form-text = (gap:gap-substring gb form-start form-end))
           (let preview = (%truncate-line form-text 60))
-          ;; Determine package: use preceding in-package, fall back to REPL package
-          (let pkg = (match (%find-buffer-package gb form-start)
-                       ((Some p) p)
-                       ((None) (cell:read (.ms-repl-package st)))))
+          (let pkg = (%buffer-package gb form-start (cell:read (.ms-repl-package st))))
           (let nlines = (lisp (-> UFix) (form-text)
                           (cl:1+ (cl:count #\Newline form-text))))
           (let suffix = (if (> nlines 1)
@@ -1670,9 +1658,7 @@ Uses the preceding (in-package ...) form to determine the compilation package."
           (%show-quick-result-error! st "Error" "No enclosing form found"))
          ((Some #[target-start target-end])
           (let target-text = (gap:gap-substring gb target-start target-end))
-          (let pkg = (match (%find-buffer-package gb target-start)
-                       ((Some p) p)
-                       ((None) (cell:read (.ms-repl-package st)))))
+          (let pkg = (%buffer-package gb target-start (cell:read (.ms-repl-package st))))
           (let document-key = (buf:buffer-document-key buf))
           (%clear-quick-result! st)
           (match (ensure-runtime! st)
@@ -1937,9 +1923,8 @@ or when the package it names does not exist yet."
   (declare %indent-rules-for-prepared! (MineState * buf:Buffer * indent:PreparedIndent -> List indent:IndentRuleEntry))
   (declare %prepared-indent-package (MineState * buf:Buffer * indent:PreparedIndent -> String))
   (define (%prepared-indent-package st buffer prepared)
-    (match (source:source-package-before (indent:prepared-source prepared) (indent:prepared-position prepared))
-      ((Some package) package)
-      ((None) (%indent-default-package st buffer))))
+    (%source-package (indent:prepared-source prepared) (indent:prepared-position prepared)
+                     (%indent-default-package st buffer)))
 
   (define (%indent-rules-for-prepared! st buffer prepared)
     "Resolve metadata against the same source snapshot used to calculate indentation."
@@ -3728,8 +3713,8 @@ Enter or Space inserts the matching Unicode character at the cursor."
       (match event
         ((input:IEvNone) (return (values)))
         ;; Always handle resize regardless of UI state.
-        ((input:IEvResize _cols _rows)
-         (term:terminal-update-size! term)
+        ((input:IEvResize cols rows)
+         (term:terminal-set-size! term cols rows)
          (screen:screen-resize (.terminal-screen term)
                                (term:terminal-cols term)
                                (term:terminal-rows term))
@@ -3771,7 +3756,7 @@ Enter or Space inserts the matching Unicode character at the cursor."
            ((input:IEvKey key mod)
             (mini:minibuffer-handle-key! mb key mod)
             (values))
-           ((input:IEvMouse (input:MousePress) _btn click-col click-row)
+           ((input:IEvMouse (input:MousePress) (input:MouseLeft) click-col click-row)
             (let geometry = (mini:minibuffer-geometry mb (term:terminal-cols term)
                                                        (term:terminal-rows term)))
             (unless (layout:rect-contains? (.mg-box geometry) click-col click-row)

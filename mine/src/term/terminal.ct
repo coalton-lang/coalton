@@ -13,7 +13,7 @@
    #:best-effort? #:set-best-effort!
    #:probe-kitty-keyboard
    #:terminal-init #:terminal-shutdown
-   #:terminal-cols #:terminal-rows #:terminal-update-size!
+   #:terminal-cols #:terminal-rows #:terminal-update-size! #:terminal-set-size!
    #:terminal-flush
    #:terminal-clear-screen
    #:terminal-dispatch-input!
@@ -156,8 +156,8 @@ Returns (VALUES byte-vector event) where BYTE-VECTOR is a Coalton (Vector UFix).
   (cl:multiple-value-bind (byte-vec count event)
       (mine/bindings/terminal:terminal-read-bytes timeout-ms)
     (cl:declare (cl:ignore count))
-    (cl:when (cl:and *terminal-stop-on-eof* (cl:eq event ':eof))
-      (cl:error '%terminal-input-eof))
+    (cl:when (cl:eq event ':eof)
+      (cl:error (cl:if *terminal-stop-on-eof* '%terminal-input-eof 'terminal-eof)))
     (cl:values
      (cl:if (cl:and byte-vec (cl:plusp (cl:length byte-vec)))
             ;; Convert (unsigned-byte 8) vector to Coalton (Vector UFix)
@@ -430,6 +430,16 @@ cursor, and disables raw mode."
        (cell:write! (.terminal-cols-cell term) cols)
        (cell:write! (.terminal-rows-cell term) rows)
        (values))))
+
+  (declare terminal-set-size! (Terminal * UFix * UFix -> Void))
+  (define (terminal-set-size! term cols rows)
+    "Apply resize event dimensions when present; otherwise query the terminal."
+    (cond
+      ((and (> cols 0) (> rows 0))
+       (cell:write! (.terminal-cols-cell term) cols)
+       (cell:write! (.terminal-rows-cell term) rows)
+       (values))
+      (True (terminal-update-size! term))))
 
   ;;; Flush
 
