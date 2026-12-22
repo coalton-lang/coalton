@@ -651,6 +651,55 @@
              (mine/app/dialogs:build-form-dialog terminal "demo.asd" "demo" "log" "demo::main"))
             "A narrow build form could not be cancelled")))
 
+(defun check-project-form-navigation ()
+  (with-test-directory (directory)
+    (let* ((*default-pathname-defaults* directory)
+           (root (namestring (merge-pathnames "projects/" directory)))
+           (mine/bindings/terminal::*pipe-cols* 80)
+           (mine/bindings/terminal::*pipe-rows* 24)
+           (runtime (term::make-%terminal-input-runtime))
+           (terminal (%test-terminal 20 12 runtime))
+           (config (mine/config/parser::%make-config (list ':project-roots root ':repl-language "lisp")))
+           (*standard-output* (make-broadcast-stream)))
+      (labels ((send (event)
+                 (miser-concurrency:send-message (term::%terminal-input-runtime-mailbox runtime) event))
+               (key (key) (send (input:IEvKey key input:ModNone))))
+        (miser-thread:with-timeout 5
+          (send (input:IEvPaste "demo"))
+          (key input:KeyTab)
+          (key input:KeyTab)
+          (key (input:KeyChar #\Space))
+          (key input:KeyUp)
+          (send (input:IEvResize 80 24))
+          (send (input:IEvPaste "work/"))
+          ;; Click Create in the resized form.
+          (send (input:IEvMouse input:MousePress input:MouseLeft 36 14))
+          (let* ((project (app::%coalton-optional-value-or-nil
+                           (mine/app/dialogs:new-project-dialog terminal config)))
+                 (options (and project (coalton-prelude:snd project))))
+            (%check (and project
+                         (string= "demo" (coalton-prelude:fst project))
+                         (string= (concatenate 'string root "work/") (coalton-prelude:fst options))
+                         (eq coalton:True (coalton-prelude:snd options)))
+                    "New Project lost the edits, language or focus on resize: ~S" project))
+          ;; Tab completes each path in place but advances from Entry point to Coalton mode.
+          (ensure-directories-exist "app/")
+          (dolist (name '("app/demo.asd" "app/demo.txt" "app/out.bin" "app/build.log"))
+            (%write-utf8-file name ""))
+          (dotimes (i 3) (key input:KeyTab) (key input:KeyDown))
+          (key input:KeyTab)
+          (key input:KeyRight)
+          (key input:KeyEnter)
+          (let ((result (mine/app/dialogs:build-form-dialog terminal "app/d" "app/o" "app/b" "demo::main")))
+            (%check
+             (coalton:coalton
+               (coalton:match (coalton:lisp (coalton:-> coalton:Optional mine/app/dialogs:BuildForm) () result)
+                 ((coalton:Some (mine/app/dialogs:BuildForm
+                                 "app/demo.asd" "app/out.bin" "app/build.log" "demo::main" (lifecycle:Development)))
+                  coalton:True)
+                 (coalton:_ coalton:False)))
+             "Build did not distinguish project completion, file completion and navigation: ~S" result)))))))
+
 (defun check-build-saves-the-confirmed-project ()
   (with-test-directory (directory)
     (let* ((mine/bindings/terminal::*pipe-cols* 100)
@@ -1058,6 +1107,7 @@
                   check-session-end-protects-background-edits
                   check-beam-project-offers-to-save-project-files
                   check-compact-compiler-selectors
+                  check-project-form-navigation
                   check-build-saves-the-confirmed-project
                   check-runtime-inflation-failure
                   check-build-drains-worker-output
