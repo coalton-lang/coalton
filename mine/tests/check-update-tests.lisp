@@ -28,7 +28,7 @@
         (previous-mailbox term::*terminal-input-mailbox*)
         (state-while-fetching nil))
     (flet ((update-state (state)
-             (coalton/cell:read (mine/app/state:get-update-check-state state))))
+             (coalton/cell:read (get-update-check-state state))))
       ;; Assign rather than bind, because the check wakes the UI from another thread.
       (setf term::*terminal-input-mailbox* mailbox)
       (unwind-protect

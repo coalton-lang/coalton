@@ -74,7 +74,7 @@
       (%write-utf8-file file "keep")
       (app::create-new-project! state "new-project" (namestring file) coalton:False)
       (%check (and (app::%coalton-optional-value-or-nil
-                    (coalton/cell:read (mine/app/state:get-pending-error-cell state)))
+                    (coalton/cell:read (get-pending-error-cell state)))
                    (null (%test-current-buffer state))
                    (string= "keep" (%read-utf8-file file)))
               "A failed project write should report the error without opening a project"))))
@@ -125,7 +125,8 @@
     (flet ((render (height)
              (mine/pane/tree:tree-pane-render tp scr (wt:Rect 0 0 30 height) coalton:True
                                               (lambda (path) (declare (ignore path)) coalton:False)
-                                              (lambda (path) (declare (ignore path)) 0))
+                                              (lambda (path) (declare (ignore path)) 0)
+                                              coalton:None)
              (loop :for y :below height
                    :collect (string-trim " " (coerce (loop :for x :below 29
                                                            :collect (uiop:symbol-call
@@ -178,7 +179,8 @@
                (mine/pane/tree:tree-pane-set-root! tp tree)
                (mine/pane/tree:tree-pane-render tp scr (wt:Rect 0 0 40 16) coalton:True
                                                 (lambda (path) (declare (ignore path)) coalton:False)
-                                                (lambda (path) (declare (ignore path)) 0))
+                                                (lambda (path) (declare (ignore path)) 0)
+                                                coalton:None)
                (let* ((rows (loop :for y :below 16
                                   :collect (string-trim
                                             " "

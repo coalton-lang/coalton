@@ -14,7 +14,6 @@
    #:PreparedIndent #:prepare-indent-for-line #:prepare-blank-indent-at-position
    #:prepare-indent-from-source #:prepared-indent-heads #:compute-prepared-indent
    #:prepared-source #:prepared-position
-   #:indent-heads-for-line
    #:compute-indent-with-rules
    #:compute-blank-indent-at-position-with-rules))
 
@@ -399,11 +398,6 @@ The optional indices identify binding and branch lists."
         (match (context-head context-value)
           ((Some head) (Cons head acc))
           ((None) acc))))))
-
-  (declare indent-heads-for-line (gap:GapBuffer * UFix -> List String))
-  (define (indent-heads-for-line gb line)
-    "Return raw form-head tokens whose rules may affect LINE indentation."
-    (prepared-indent-heads (prepare-indent-for-line gb 0 line)))
 
   (declare prepared-indent-heads (PreparedIndent -> List String))
   (define (prepared-indent-heads prepared)

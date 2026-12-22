@@ -25,9 +25,7 @@
    #:tree-pane-selected-is-dir?
    #:tree-pane-add-open-file!
    #:tree-pane-remove-open-file!
-   #:tree-pane-remove-open-files-under!
    #:tree-pane-open-files
-   #:tree-pane-set-preview-path!
    #:tree-pane-in-open-section?
    #:tree-pane-switch-to-open-section!
    #:tree-pane-click-at!
@@ -56,7 +54,6 @@
     (selected      (Cell UFix))                          ; tree section selection
     (scroll        (Cell UFix))                          ; tree section scroll
     (open-files    (Cell (List (Tuple String String))))   ; (display-name, path)
-    (preview-path  (Cell (Optional String)))
     (open-selected (Cell UFix))                          ; open files section selection
     (open-scroll   (Cell UFix))                          ; open files section scroll
     (in-open-sec   (Cell Boolean)))                      ; True = focus in open files
@@ -68,7 +65,6 @@
               (cell:new 0)
               (cell:new 0)
               (cell:new Nil)
-              (cell:new None)
               (cell:new 0)
               (cell:new 0)
               (cell:new False)))
@@ -161,31 +157,6 @@ When a project tree exists, returns a fixed height so the tree never shifts."
     ;; If open files empty and in open section, switch to tree
     (when (and (cell:read (.in-open-sec tp)) (== new-count 0))
       (cell:write! (.in-open-sec tp) False))
-    (values))
-
-  (declare tree-pane-remove-open-files-under! (TreePane * String -> Void))
-  (define (tree-pane-remove-open-files-under! tp dir-prefix)
-    "Remove open files whose path starts with DIR-PREFIX."
-    (cell:write! (.open-files tp)
-                 (list:filter (fn (entry)
-                                (let p = (snd entry))
-                                (lisp (-> Boolean) (p dir-prefix)
-                                  (cl:let ((plen (cl:length dir-prefix)))
-                                    (cl:if (cl:and (cl:<= plen (cl:length p))
-                                                   (cl:string= p dir-prefix :end1 plen))
-                                           False True))))
-                              (cell:read (.open-files tp))))
-    (let new-count = (length (cell:read (.open-files tp))))
-    (when (and (> (cell:read (.open-selected tp)) 0)
-               (>= (cell:read (.open-selected tp)) new-count))
-      (cell:write! (.open-selected tp) (if (> new-count 0) (- new-count 1) 0)))
-    (when (and (cell:read (.in-open-sec tp)) (== new-count 0))
-      (cell:write! (.in-open-sec tp) False))
-    (values))
-
-  (declare tree-pane-set-preview-path! (TreePane * Optional String -> Void))
-  (define (tree-pane-set-preview-path! tp path)
-    (cell:write! (.preview-path tp) path)
     (values))
 
   ;;; Flatten tree into (depth, name, is-dir?, expanded?, path-or-empty)
@@ -632,8 +603,10 @@ hidden while the pane was shorter reappear when it grows."
       (cell:write! scroll-cell (if (>= sel height) (+ 1 (- sel height)) 0)))
     (values))
 
-  (declare tree-pane-render (TreePane * screen:Screen * wt:Rect * Boolean * (String -> Boolean) * (String -> UFix) -> Void))
-  (define (tree-pane-render tp scr rect focused dirty-fn diag-fn)
+  (declare tree-pane-render
+    (TreePane * screen:Screen * wt:Rect * Boolean
+     * (String -> Boolean) * (String -> UFix) * Optional String -> Void))
+  (define (tree-pane-render tp scr rect focused dirty-fn diag-fn preview-path)
     "Render the tree pane with titled open-files and project-tree sections."
     (let height = (.rect-height rect))
     (let has-tree = (%has-tree? tp))
@@ -646,7 +619,6 @@ hidden while the pane was shorter reappear when it grows."
     ;; Clear the pane area
     (render:fill-rect scr rect #\Space color:default-style)
 
-    (let preview-p = (cell:read (.preview-path tp)))
     (let sep-style = (color:Style color:border-fg
                                   color:black
                                   color:AttrNone))
@@ -674,7 +646,7 @@ hidden while the pane was shorter reappear when it grows."
       (let in-open = (cell:read (.in-open-sec tp)))
       (let draw-sel = (if (and focused in-open) open-sel 99999999))
       (%draw-tree-rows open-rows scr open-rect open-h open-scr draw-sel
-                       0 0 dirty-fn diag-fn preview-p)
+                       0 0 dirty-fn diag-fn preview-path)
       (render:draw-scrollbar scr sb-col (.rect-y open-rect) open-h (length open-rows) open-scr
                              track-s thumb-s))
 
@@ -692,7 +664,7 @@ hidden while the pane was shorter reappear when it grows."
       (let in-open = (cell:read (.in-open-sec tp)))
       (let draw-sel = (if (and focused (not in-open)) tree-sel 99999999))
       (%draw-tree-rows tree-rows scr tree-rect tree-h tree-scr draw-sel
-                       0 0 dirty-fn diag-fn preview-p)
+                       0 0 dirty-fn diag-fn preview-path)
       ;; Scrollbar for tree section
       (render:draw-scrollbar scr sb-col (.rect-y tree-rect) tree-h (length tree-rows) tree-scr
                              track-s thumb-s)))

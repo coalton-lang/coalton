@@ -5,7 +5,6 @@
    (#:wire #:mine/protocol/wire))
   (:export
    #:Connection
-   #:connection-send!
    #:connection-send-checked!
    #:connection-finish-request!
    #:connection-deactivate!))
@@ -57,11 +56,6 @@
                                (%connection-foreground-request-id conn) cl:nil)
                       False))))
     sent)
-
-  (declare connection-send! (Connection * msg:Request -> Void))
-  (define (connection-send! conn req)
-    (connection-send-checked! conn req)
-    (values))
 
   (declare connection-finish-request! (Connection * msg:RequestId -> Void))
   (define (connection-finish-request! conn (msg:RequestId rid))

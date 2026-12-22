@@ -9,7 +9,7 @@
   (:export
    #:replace-range!
    #:undo! #:redo!
-   #:insert-char! #:insert-string!
+   #:insert-string!
    #:delete-backward! #:delete-backward-word! #:delete-forward!))
 
 (in-package #:mine/edit/operations)
@@ -34,10 +34,6 @@ CURSOR-AFTER is an absolute position in the resulting document."
        (cursor:cursor-move-to-buffer-position! gb cs cursor-after)
        (cursor:cursor-clear-selection! cs)
        (values))))
-
-  (declare insert-char! (buf:Buffer * undo:UndoTree * cursor:CursorState * Char -> Void))
-  (define (insert-char! buffer tree cs ch)
-    (insert-string! buffer tree cs (into ch)))
 
   (declare insert-string! (buf:Buffer * undo:UndoTree * cursor:CursorState * String -> Void))
   (define (insert-string! buffer tree cs text)

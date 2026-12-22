@@ -51,7 +51,6 @@
     (cs-all        (Cell (List Candidate)))
     (cs-filtered   (Cell (List Candidate)))
     (cs-selected   (Cell UFix))
-    (cs-prefix     (Cell String))
     (cs-anchor-col (Cell UFix))
     (cs-anchor-row (Cell UFix)))
 
@@ -61,7 +60,6 @@
                      (cell:new Nil)
                      (cell:new Nil)
                      (cell:new 0)
-                     (cell:new "")
                      (cell:new 0)
                      (cell:new 0)))
 
@@ -69,14 +67,13 @@
   (define (completion-active? cs)
     (cell:read (.cs-active cs)))
 
-  (declare completion-open! (CompletionState * String * (List Candidate) * UFix * UFix -> Void))
-  (define (completion-open! cs prefix candidates anchor-col anchor-row)
-    "Open the popup with CANDIDATES for PREFIX at the given screen anchor."
+  (declare completion-open! (CompletionState * (List Candidate) * UFix * UFix -> Void))
+  (define (completion-open! cs candidates anchor-col anchor-row)
+    "Open the popup with CANDIDATES at the given screen anchor."
     (cell:write! (.cs-active cs) True)
     (cell:write! (.cs-all cs) candidates)
     (cell:write! (.cs-filtered cs) candidates)
     (cell:write! (.cs-selected cs) 0)
-    (cell:write! (.cs-prefix cs) prefix)
     (cell:write! (.cs-anchor-col cs) anchor-col)
     (cell:write! (.cs-anchor-row cs) anchor-row)
     (values))
@@ -87,7 +84,6 @@
     (cell:write! (.cs-all cs) Nil)
     (cell:write! (.cs-filtered cs) Nil)
     (cell:write! (.cs-selected cs) 0)
-    (cell:write! (.cs-prefix cs) "")
     (values))
 
   (declare completion-cycle-down! (CompletionState -> Void))
@@ -133,7 +129,6 @@
           (completion-dismiss! cs))
          (True
           (cell:write! (.cs-filtered cs) filtered)
-          (cell:write! (.cs-prefix cs) new-prefix)
           ;; Clamp selected index
           (let sel = (cell:read (.cs-selected cs)))
           (when (>= sel (list:length filtered))

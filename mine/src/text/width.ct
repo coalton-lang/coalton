@@ -11,7 +11,6 @@
    #:char-cell-width-cl
    #:string-cell-width-cl
    #:editor-char-cell-width
-   #:editor-control-char-representation
    #:editor-char-cell-width-cl
    #:editor-control-char-representation-cl))
 
@@ -113,14 +112,6 @@
            (str:concat "\\u" (fixed-hex 4 code))
            (str:concat "\\U" (fixed-hex 8 code))))
       (True "")))
-
-  (declare editor-control-char-representation (Char -> Optional String))
-  (define (editor-control-char-representation ch)
-    "Return a visible editor marker for non-printing CH, or None."
-    (let marker = (editor-control-char-representation-or-empty ch))
-    (if (== marker "")
-        None
-        (Some marker)))
 
   (declare editor-char-cell-width (Char -> UFix))
   (define (editor-char-cell-width ch)

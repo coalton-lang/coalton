@@ -338,9 +338,8 @@ Rejects kitty < 0.21.0 which has broken F1-F4 encoding."
   ;;; Terminal
 
   (define-struct Terminal
-    "Top-level terminal handle with screen and running state."
+    "Top-level terminal handle with its screen, input state, and size."
     (terminal-screen screen:Screen)
-    (terminal-running (cell:Cell Boolean))
     (terminal-input-runtime TerminalInputRuntime)
     (terminal-input-buf (cell:Cell (Vector UFix)))
     (terminal-cols-cell (cell:Cell UFix))
@@ -381,7 +380,6 @@ queries the terminal size, and returns a new Terminal with a fresh Screen."
       ((Tuple cols rows)
        (let runtime = (%terminal-input-runtime-new))
        (let term = (Terminal (screen:screen-new cols rows)
-                             (cell:new True)
                              runtime
                              (cell:new (vec:new))
                              (cell:new cols)
@@ -396,7 +394,6 @@ queries the terminal size, and returns a new Terminal with a fresh Screen."
     "Shut down the terminal.
 Disables mouse tracking, leaves the alternate screen, restores the
 cursor, and disables raw mode."
-    (cell:write! (.terminal-running term) False)
     (let runtime = (.terminal-input-runtime term))
     (lisp (-> Void) (runtime)
       (%terminal-input-runtime-stop runtime)

@@ -54,7 +54,7 @@
   (assert (equal "" (completion:common-prefix (candidates "car" "map"))))
   (assert (equal "" (completion:common-prefix (candidates "map" ""))))
   (let ((cs (completion:completion-new)))
-    (completion:completion-open! cs "|Fo" (candidates "|FooA|" "|FooB|" "|fooC|") 0 0)
+    (completion:completion-open! cs (candidates "|FooA|" "|FooB|" "|fooC|") 0 0)
     (completion:completion-filter! cs "|Fo")
     (completion:completion-cycle-up! cs)
     (assert (equal "|FooB|" (coalton-impl/runtime/optional:unwrap-cl-some
