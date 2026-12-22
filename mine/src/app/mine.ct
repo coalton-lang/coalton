@@ -2732,10 +2732,10 @@ or when the package it names does not exist yet."
       ((Some (= candidates (Cons _ _)))
        (let prefix = (.prefix snapshot))
        (let common = (complete:common-prefix candidates))
-       (when (> (str:length common) (str:length prefix))
-         (%completion-accept! st common))
+       (let extend? = (> (str:length common) (str:length prefix)))
+       (when extend? (%completion-accept! st common))
        (let is-repl = (== (.origin snapshot) requests:ReplOrigin))
-       (let (Tuple col row) = (nav:completion-anchor st is-repl prefix))
+       (let (Tuple col row) = (nav:completion-anchor st is-repl (if extend? common prefix)))
        (complete:completion-open! popup candidates col row))
       (_ (values))))
 
