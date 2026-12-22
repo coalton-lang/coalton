@@ -2473,6 +2473,7 @@ or when the package it names does not exist yet."
 
       ((input:KeyCtrl #\c)
        (when (copy-selection! st)
+         (cursor:cursor-clear-selection! cs)
          (status:statusbar-set-message! (.ms-status st) "Copied")))
       ((input:KeyCtrl #\x)
        (when (and (copy-selection! st) (%delete-editor-selection! st))
