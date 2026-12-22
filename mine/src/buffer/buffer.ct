@@ -10,7 +10,6 @@
   (:export
    #:BufferId #:BufferId
    #:BufferMode #:ModeCoalton #:ModeLisp #:ModePlainText
-   #:Mark #:Mark
    #:Buffer
    #:buffer-new #:buffer-new-file #:buffer-from-file
    #:buffer-read-file #:buffer-resolve-path #:buffer-file-exists?
@@ -78,15 +77,6 @@ for missing files keeps a document's identity when its file is created or delete
     ModeLisp
     ModePlainText)
 
-  ;;; Mark
-
-  (define-struct Mark
-    "A diagnostic or annotation attached to a buffer position."
-    (position     UFix)
-    (end-position (Optional UFix))
-    (message      String)
-    (severity     UFix))
-
   ;;; Buffer
 
   (define-struct Buffer
@@ -98,9 +88,7 @@ for missing files keeps a document's identity when its file is created or delete
     (gap      gap:GapBuffer)
     (undo     undo:UndoTree)
     (dirty    (Cell Boolean))
-    (readonly (Cell Boolean))
-    (mode     (Cell BufferMode))
-    (marks    (Cell (List Mark))))
+    (mode     (Cell BufferMode)))
 
   ;;; Constructors
 
@@ -114,9 +102,7 @@ for missing files keeps a document's identity when its file is created or delete
             (gap:gap-new)
             (undo:undo-tree-new)
             (cell:new False)
-            (cell:new False)
-            (cell:new ModePlainText)
-            (cell:new Nil)))
+            (cell:new ModePlainText)))
 
   (declare buffer-new-file (BufferId * String -> Buffer))
   (define (buffer-new-file bid fpath)
@@ -135,9 +121,7 @@ for missing files keeps a document's identity when its file is created or delete
             (gap:gap-from-string (coalton/optional:from-some-or "" contents))
             (undo:undo-tree-new)
             (cell:new False)
-            (cell:new False)
-            (cell:new m)
-            (cell:new Nil)))
+            (cell:new m)))
 
   (declare detect-mode (String -> BufferMode))
   (define (detect-mode fpath)

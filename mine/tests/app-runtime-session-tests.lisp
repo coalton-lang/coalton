@@ -30,7 +30,7 @@
 
 (defun %active-app-id (state)
   (let ((request (app::%coalton-optional-value-or-nil
-                  (coalton/cell:read (mine/app/state:get-active-request-cell state)))))
+                  (coalton/cell:read (get-active-request-cell state)))))
     (and request (mine/protocol/messages:request-id-value request))))
 
 (defun check-config-rejects-malformed-settings ()
@@ -85,7 +85,7 @@
                        (equal '(values 42) (getf options ':repl-init))
                        (eql 8192 (getf options ':repl-heap-size-megabytes))
                        (equal '(:a 1) (getf options ':other-option))
-                       (string= "MY-PACKAGE" (coalton/cell:read (mine/app/state:get-repl-package-cell state)))
+                       (string= "MY-PACKAGE" (coalton/cell:read (get-repl-package-cell state)))
                        (string= (format nil "17~%Mine \"Wide\"~%") (mine/config/parser:font-config config)))
                   "Setup changed options outside the wizard"))))))
 
@@ -170,10 +170,10 @@
      (%check (eql 0 (mine/protocol/client::%connection-foreground-request-id connection))
              "A deferred request stole the initialization interrupt target")
      (%receive-runtime-messages state '(:io-request 0 "init input"))
-     (%check (coalton/optional:some? (coalton/cell:read (mine/app/state:get-io-request-data state)))
+     (%check (coalton/optional:some? (coalton/cell:read (get-io-request-data state)))
              "Initialization input was discarded")
      (%receive-runtime-messages state '(:debug 0 "init condition" ((0 "ABORT" "Abort")) nil))
-     (%check (coalton/cell:read (mine/app/state:get-debugger-active-cell state))
+     (%check (coalton/cell:read (get-debugger-active-cell state))
              "Initialization debugger was discarded")
      (%receive-runtime-messages state '(:notify (:package 0 "exact-init-package"))
                                 '(:return 0 (:ok "(:values ())")))
@@ -197,7 +197,7 @@
      (%check (null (%app-sent-messages output)) "Initialization failure still ran deferred code")
      (%check (null (%active-app-id state)) "Initialization failure left a phantom active request")
      (%check (some (lambda (line) (search "deferred request cancelled" line))
-                   (repl:repl-pane-output-lines (mine/app/state:get-repl-pane state)))
+                   (repl:repl-pane-output-lines (get-repl-pane state)))
              "A cancelled deferred request was not explained"))))
 
 (defun check-initialization-preserves-default-package-unless-explicitly-changed ()
@@ -217,14 +217,14 @@
            (%check (string= (second example) package)
                    "Initialization chose ~A instead of ~A" package (second example))
            (%receive-runtime-messages state `(:notify (:package 0 ,package)) `(:return 0 (:ok ,result)))
-           (%check (string= package (coalton/cell:read (mine/app/state:get-repl-package-cell state)))
+           (%check (string= package (coalton/cell:read (get-repl-package-cell state)))
                    "The acknowledged initialization package was not retained")))))))
 
 (defun check-initialization-prints-runtime-package-as-plain-string ()
   ;; Package names must be printed as plain strings without host-specific syntax.
   (%call-with-app-connection
    (lambda (state connection output)
-     (coalton/cell:write! (mine/app/state:get-repl-package-cell state)
+     (coalton/cell:write! (get-repl-package-cell state)
                           (package-name (find-package "COALTON-USER")))
      (app::%start-initialization! state connection "(cl:values 42)")
      (let ((source (third (first (%app-sent-messages output)))))
@@ -234,20 +234,20 @@
 (defun check-failed-cancellation-preserves-foreground-request ()
   (let* ((state (%test-state))
          (id (mine/protocol/messages:RequestId 903)))
-    (coalton/cell:write! (mine/app/state:get-active-request-cell state) (coalton:Some id))
-    (coalton/cell:write! (mine/app/state:get-quick-result-request-id-cell state) (coalton:Some id))
+    (coalton/cell:write! (get-active-request-cell state) (coalton:Some id))
+    (coalton/cell:write! (get-quick-result-request-id-cell state) (coalton:Some id))
     (app::%cancel-quick-result! state)
-    (%check (coalton/optional:some? (coalton/cell:read (mine/app/state:get-pending-error-cell state)))
+    (%check (coalton/optional:some? (coalton/cell:read (get-pending-error-cell state)))
             "A disconnected cancellation did not report the failure")
     (%check (eql 903 (%active-app-id state)) "Failed cancellation forgot the live foreground evaluation")
     (%check (not (coalton-impl/runtime/optional:cl-none-p
-                  (coalton/cell:read (mine/app/state:get-quick-result-request-id-cell state))))
+                  (coalton/cell:read (get-quick-result-request-id-cell state))))
             "Failed cancellation cannot be retried")))
 
 (defun check-runtime-restart-resets-obsolete-package ()
   (let ((state (%test-state))
         (*standard-output* (make-broadcast-stream)))
-    (coalton/cell:write! (mine/app/state:get-repl-package-cell state) "vanished-user-package")
+    (coalton/cell:write! (get-repl-package-cell state) "vanished-user-package")
     (%call-with-replaced-runtime-function
      'mine/protocol/lifecycle::%runtime-do-stop (lambda (manager) (declare (ignore manager)) nil)
      (lambda ()
@@ -255,12 +255,12 @@
         'mine/protocol/lifecycle::%runtime-do-start (lambda (manager) (declare (ignore manager)) nil)
         (lambda () (app::restart-runtime! state (%test-terminal 80 24) lifecycle:Development)))))
     (%check (not (string= "vanished-user-package"
-                         (coalton/cell:read (mine/app/state:get-repl-package-cell state))))
+                         (coalton/cell:read (get-repl-package-cell state))))
             "Restart retained a package belonging to the old image")))
 
 (defun check-runtime-restart-reports-progress-in-order ()
   (let* ((state (%test-state))
-         (repl (mine/app/state:get-repl-pane state))
+         (repl (get-repl-pane state))
          (*standard-output* (make-broadcast-stream)))
     (repl:repl-pane-clear-output! repl)
     (%call-with-replaced-runtime-function
@@ -277,7 +277,7 @@
            'app::%send-repl-init!
            (lambda (state connection)
              (declare (ignore connection))
-             (repl:repl-pane-append-system! (mine/app/state:get-repl-pane state)
+             (repl:repl-pane-append-system! (get-repl-pane state)
                                             ";; Running :repl-init..."))
            (lambda () (app::repl-command! state (%test-terminal 80 24) "restart")))))))
     (let ((lines (repl:repl-pane-output-lines repl)))
@@ -297,7 +297,7 @@
            (*standard-output* (make-string-output-stream)))
       (app::open-loose-file! state (namestring (merge-pathnames "unsaved.ct" directory)))
       (let ((buffer (%test-current-buffer state)))
-        (ops:insert-string! buffer (buf:buffer-undo buffer) (mine/app/state:get-cursor-state state) "edits"))
+        (ops:insert-string! buffer (buf:buffer-undo buffer) (get-cursor-state state) "edits"))
       (flet ((answer (char)
                (miser-concurrency:send-message (term::%terminal-input-runtime-mailbox input)
                                                (input:IEvKey (input:KeyChar char) input:ModNone)))
@@ -308,7 +308,7 @@
               'lifecycle::%runtime-do-start
               (lambda (mgr)
                 ;; Observe terminal output at the blocking boundary, not after the handler returns.
-                (let ((line (car (last (repl:repl-pane-output-lines (mine/app/state:get-repl-pane state)))))
+                (let ((line (car (last (repl:repl-pane-output-lines (get-repl-pane state)))))
                       (frame (get-output-stream-string *standard-output*)))
                   (setf progress-visible (and line (search line frame))))
                 (push (lifecycle:runtime-mode mgr) starts)
@@ -326,7 +326,7 @@
                     (%check (and (eq connection (lifecycle::%runtime-manager-connection manager))
                                  (mine/protocol/client::%connection-active connection)
                                  (eq lifecycle:Development (lifecycle:runtime-mode manager))
-                                 (string= "CL-USER" (coalton/cell:read (mine/app/state:get-repl-package-cell state))))
+                                 (string= "CL-USER" (coalton/cell:read (get-repl-package-cell state))))
                             "Cancelling a switch changed the live REPL")
                     (answer #\y)
                     (key (input:KeyF 4))
@@ -354,7 +354,7 @@
   (%call-with-app-connection
    (lambda (state connection output)
      (declare (ignore connection))
-     (let ((pane (mine/app/state:get-repl-pane state))
+     (let ((pane (get-repl-pane state))
            (input (format nil "(list 1~%~%      2)~%")))
        (loop :for (reply . lines)
                :in `(((:ok ,(format nil "(:values (\"a~%b~%\"))")) "=> a" "  b" "  ")
@@ -384,7 +384,7 @@
       (app::open-loose-file! state path)
       (let ((buffer (%test-current-buffer state)))
         (ops:insert-string! buffer (buf:buffer-undo buffer)
-                            (mine/app/state:get-cursor-state state) "unsaved ")
+                            (get-cursor-state state) "unsaved ")
         (with-open-file (wire wire-path :direction ':output :element-type '(unsigned-byte 8))
           (let ((connection (mine/protocol/client::make-%connection :stream wire :active t)))
             (with-test-diagnostics
@@ -402,7 +402,7 @@
                   (lambda (state connection) (declare (ignore state connection)) t)
                   (lambda () (app::compile-file! state)))))
               (let* ((request (app::%coalton-optional-value-or-nil
-                               (coalton/cell:read (mine/app/state:get-active-request-cell state))))
+                               (coalton/cell:read (get-active-request-cell state))))
                      (compile-id (mine/protocol/messages:request-id-value request))
                      (temporary-files (store:store-request-temporary-files
                                        diagnostics::*diagnostic-store* compile-id)))

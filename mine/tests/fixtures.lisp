@@ -1,12 +1,40 @@
 (in-package #:mine-tests)
 
+(defmacro define-state-accessors (&rest accessors)
+  "Define a function for each (NAME FIELD) that reads FIELD of the application state."
+  `(coalton:coalton-toplevel
+     ,@(loop :for (name field) :in accessors
+             :collect `(coalton:define (,name state)
+                         (,field (coalton:the mine/app/state:MineState state))))))
+
+(define-state-accessors
+  (get-status-bar .ms-status)
+  (get-pending-error-cell .ms-pending-error)
+  (get-editor-pane .ms-editor)
+  (get-bufmgr .ms-bufmgr)
+  (get-cursor-state .ms-cursor)
+  (get-repl-pane .ms-repl)
+  (get-focus-mgr .ms-focus)
+  (get-repl-package-cell .ms-repl-package)
+  (get-debugger-snapshot-cell .ms-debugger-snapshot)
+  (get-debugger-scroll-cell .ms-debugger-scroll)
+  (get-jump-stack .ms-jump-stack)
+  (get-io-request-data .ms-io-request-data)
+  (get-completion .ms-completion)
+  (get-quick-result-state .ms-quick-result-state)
+  (get-quick-result-request-id-cell .ms-quick-result-request-id)
+  (get-active-request-cell .ms-active-request)
+  (get-debugger-active-cell .ms-debugger-active)
+  (get-tree-pane .ms-tree)
+  (get-update-check-state .ms-update-check-state))
+
 (defun %test-state ()
   "Construct the real application model without terminal or runtime side effects."
   (mine/app/state:mine-state-new (mine/config/parser:default-config)))
 
 (defun %test-current-buffer (state)
   (app::%coalton-optional-value-or-nil
-   (mine/buffer/manager:bufmgr-current (mine/app/state:get-bufmgr state))))
+   (mine/buffer/manager:bufmgr-current (get-bufmgr state))))
 
 (defun %receive-runtime-messages (state &rest messages)
   "Deliver a batch through the same mailbox and decoder used by the UI loop."
@@ -47,8 +75,11 @@
 (defun %test-terminal (cols rows &optional (runtime (mine/term/terminal::%terminal-input-runtime-new)))
   "Construct an offscreen terminal for rendering the application."
   (mine/term/terminal:Terminal (mine/term/screen:screen-new cols rows)
-                               (coalton/cell:new coalton:False)
                                runtime
                                (coalton/cell:new (coalton/vector:new))
                                (coalton/cell:new cols)
                                (coalton/cell:new rows)))
+
+(coalton:coalton-toplevel
+  (coalton:declare %test-screen (term:Terminal coalton:-> mine/term/screen:Screen))
+  (coalton:define %test-screen .terminal-screen))

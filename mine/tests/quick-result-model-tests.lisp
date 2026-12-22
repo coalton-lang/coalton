@@ -151,7 +151,7 @@
 
 (defun check-quick-result-app-state-boundary ()
   (let* ((state (mine/app/state:mine-state-new (mine/config/parser:default-config)))
-         (state-cell (mine/app/state:get-quick-result-state state)))
+         (state-cell (get-quick-result-state state)))
     (mine/app/mine::%show-quick-result-pending-for-range! state 2 9 "document")
     (mine/app/mine::%show-quick-result-interrupting! state)
     (%check (mine/quick-result-tests::%range-matches?
@@ -159,8 +159,8 @@
             "App cancellation lost the typed source range")
     (flet ((reply (payload)
              (let ((id (app::next-request-id! state)))
-               (coalton/cell:write! (mine/app/state:get-active-request-cell state) (coalton:Some id))
-               (coalton/cell:write! (mine/app/state:get-quick-result-request-id-cell state) (coalton:Some id))
+               (coalton/cell:write! (get-active-request-cell state) (coalton:Some id))
+               (coalton/cell:write! (get-quick-result-request-id-cell state) (coalton:Some id))
                (%receive-runtime-messages state (list ':return (mine/protocol/messages:request-id-value id)
                                                       payload)))))
       (let ((*read-base* 16) (*readtable* (copy-readtable nil)))

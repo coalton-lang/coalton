@@ -6,7 +6,7 @@
            (a (namestring (merge-pathnames "preview.lisp" directory)))
            (bad (namestring (merge-pathnames "unreadable.lisp" directory)))
            (b (namestring (merge-pathnames "next.lisp" directory)))
-           (cs (mine/app/state:get-cursor-state state)))
+           (cs (get-cursor-state state)))
       (%write-utf8-file a "original")
       (%write-utf8-file b "next")
       (with-open-file (stream bad :direction ':output :element-type '(unsigned-byte 8))
@@ -25,10 +25,10 @@
         (app::tree-open-file! state b)
         (%check (eq original
                     (app::%coalton-optional-value-or-nil
-                     (mine/buffer/manager:bufmgr-find-by-path (mine/app/state:get-bufmgr state) a)))
+                     (mine/buffer/manager:bufmgr-find-by-path (get-bufmgr state) a)))
                 "Changing previews discarded an edited document")
         (%check (find (app::%coalton-optional-value-or-nil (buf:buffer-path original))
-                      (mine/pane/tree:tree-pane-open-files (mine/app/state:get-tree-pane state))
+                      (mine/pane/tree:tree-pane-open-files (get-tree-pane state))
                       :key #'coalton-prelude:snd :test #'string=)
                 "An edited preview was kept in memory but missing from open files")))))
 
@@ -48,7 +48,7 @@
            nil)
          (lambda ()
            (app::%reindent-line-range! state buffer (buf:buffer-undo buffer)
-                                      (mine/app/state:get-cursor-state state) 0 2)))
+                                      (get-cursor-state state) 0 2)))
         (%check (= 1 (length calls)) "Range indentation made ~D metadata queries" (length calls))
         (%check (string= "CL-USER" (second (first calls))) "Wrong default indentation package")
         (%check (string= "CL-USER" (third (first calls))) "Wrong fallback indentation package")

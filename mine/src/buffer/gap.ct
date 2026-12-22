@@ -16,7 +16,7 @@
    #:gap-editor-unit-next-pos #:gap-editor-unit-prev-pos
    #:gap-expand-range-to-editor-units
    #:gap-insert-char! #:gap-insert-string!
-   #:gap-delete-range! #:gap-delete-char!
+   #:gap-delete-range!
    #:gap-to-string #:gap-substring
    #:gap-line-count
    #:gap-line-to-pos #:gap-pos-to-line-col
@@ -122,17 +122,6 @@ pos + (gap-end - gap-start)."
       (True (values))))
 
   ;;; Internal: line-starts maintenance
-
-  (declare %scan-lines (GapBuffer * (vec:Vector UFix) * UFix * UFix -> Void))
-  (define (%scan-lines gb ls i n)
-    "Helper: scan characters [i..n) and push newline positions."
-    (when (< i n)
-      (match (gap-char-at gb i)
-        ((Some #\Newline)
-         (vec:push! (+ i 1) ls)
-         (values))
-        (_ (values)))
-      (%scan-lines gb ls (+ i 1) n)))
 
   (declare update-line-starts-insert! (GapBuffer * UFix * String -> Void))
   (define (update-line-starts-insert! gb pos text)
@@ -376,16 +365,6 @@ over both raw characters."
        (cell:write! (.snapshot gb) None)
        (update-line-starts-delete! gb start end)
        deleted)))
-
-  (declare gap-delete-char! (GapBuffer * UFix -> Optional Char))
-  (define (gap-delete-char! gb pos)
-    "Delete the character at logical POS. Return it, or None if out of range."
-    (cond
-      ((>= pos (cell:read (.len gb))) None)
-      (True
-       (let ch = (gap-char-at gb pos))
-       (gap-delete-range! gb pos (+ pos 1))
-       ch)))
 
   ;;; Extraction
 

@@ -23,11 +23,7 @@
    #:make-thread
    #:make-mutex
    #:with-mutex
-   #:make-waitqueue
-   #:condition-wait
-   #:condition-notify
-   #:thread-alive-p
-   #:thread-name))
+   #:thread-alive-p))
 
 ;;; Protocol server (CL side)
 
@@ -49,8 +45,6 @@
 (defpackage #:mine/runtime/eval
   (:use #:cl)
   (:export
-   #:safe-eval
-   #:eval-in-package
    #:debug-eval
    #:quick-result
    #:compile-file-for-beam
@@ -72,7 +66,6 @@
   (:export
    #:project-directory
    #:register-project-roots
-   #:load-system
    #:build-executable
    #:beam-system))
 

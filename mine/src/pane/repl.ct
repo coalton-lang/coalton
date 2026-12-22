@@ -21,7 +21,7 @@
    #:repl-pane-new
    #:repl-pane-render
    #:ReplGeometry
-   #:repl-pane-geometry #:repl-pane-input-viewport #:repl-pane-completion-anchor
+   #:repl-pane-geometry #:repl-pane-completion-anchor
    #:repl-pane-clear-output!
    #:repl-pane-append-output!
    #:repl-pane-append-output-chunk!
@@ -53,8 +53,7 @@
    #:repl-pane-insert-newline!
    #:repl-pane-input-complete?
    #:repl-pane-input-line-count
-   #:repl-pane-set-prompt!
-   #:repl-pane-prompt-text))
+   #:repl-pane-set-prompt!))
 
 (in-package #:mine/pane/repl)
 
@@ -67,8 +66,7 @@
     (output        widget-text:TextWidget)
     (input-widget  widget-input:InputWidget)
     (history       (Cell (seq:Seq String)))
-    (history-pos   (Cell UFix))
-    (prompt        (Cell String)))
+    (history-pos   (Cell UFix)))
 
   (declare repl-pane-new (Void -> ReplPane))
   (define (repl-pane-new)
@@ -84,8 +82,7 @@
     (ReplPane (widget-text:text-widget-new color:default-style)
               iw
               (cell:new (seq:new))
-              (cell:new 0)
-              (cell:new "> ")))
+              (cell:new 0)))
 
   ;;; Output management
 
@@ -145,11 +142,6 @@
     "Set the REPL input prompt string."
     (cell:write! (.iw-prompt (.input-widget rp)) text)
     (values))
-
-  (declare repl-pane-prompt-text (ReplPane -> String))
-  (define (repl-pane-prompt-text rp)
-    "Return the current prompt string."
-    (cell:read (.iw-prompt (.input-widget rp))))
 
   (declare repl-pane-input-line-count (ReplPane -> UFix))
   (define (repl-pane-input-line-count rp)
@@ -496,11 +488,6 @@ only when at the first/last line."
                            (.rect-width rect) output-h)
                   (wt:Rect (.rect-x rect) (+ (.rect-y rect) output-h)
                            (.rect-width rect) input-h)))
-
-  (declare repl-pane-input-viewport (ReplPane * wt:Rect -> widget-input:InputViewport))
-  (define (repl-pane-input-viewport rp rect)
-    (widget-input:input-widget-viewport (.input-widget rp)
-                                         (.rg-input (repl-pane-geometry rp rect))))
 
   (declare repl-pane-completion-anchor (ReplPane * wt:Rect * String -> Optional (Tuple UFix UFix)))
   (define (repl-pane-completion-anchor rp rect prefix)

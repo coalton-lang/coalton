@@ -25,7 +25,6 @@
    #:EditorView #:editor-pane-save-view #:editor-pane-restore-view!
    #:editor-pane-cursor-position #:editor-pane-completion-anchor
    #:editor-pane-new
-   #:editor-pane-set-buffer!
    #:editor-pane-render-with-context
    #:RenderSpan
    #:EditorRenderContext
@@ -50,7 +49,6 @@
    #:editor-cursor-move-up!
    #:editor-cursor-move-down!
    #:editor-cursor-page!
-   #:editor-pane-effective-wrap-width
    #:wrap-seg-start-vcol))
 
 (in-package #:mine/pane/editor)
@@ -109,7 +107,6 @@
 
   (define-struct EditorPane
     "The main source-code editing pane."
-    (buffer-id            (Cell (Optional buf:BufferId)))
     (scroll-row           (Cell UFix))
     (scroll-segment       (Cell UFix))
     (scroll-col           (Cell UFix))
@@ -141,6 +138,7 @@
     (cell:write! (.scroll-segment ep) (if (editor-pane-line-wrap? ep)
                                           (min (.saved-scroll-segment saved) (- segments 1)) 0))
     (cell:write! (.scroll-col ep) (if (editor-pane-line-wrap? ep) 0 (.saved-scroll-col saved)))
+    (cell:write! (.rendered-lines ep) (vec:new))
     (values))
 
   (declare editor-pane-cursor-position (EditorPane * gap:GapBuffer * cursor:CursorState * wt:Rect -> Optional (Tuple UFix UFix)))
@@ -187,9 +185,8 @@
 
   (declare editor-pane-new (Void -> EditorPane))
   (define (editor-pane-new)
-    "Create a new editor pane with no buffer attached."
-    (EditorPane (cell:new None)
-                (cell:new 0)
+    "Create a new editor pane."
+    (EditorPane (cell:new 0)
                 (cell:new 0)
                 (cell:new 0)
                 (cell:new True)
@@ -197,18 +194,6 @@
                 (cell:new False)
                 (cell:new 80)
                 (cell:new (vec:new))))
-
-  ;;; Buffer binding
-
-  (declare editor-pane-set-buffer! (EditorPane * buf:BufferId -> Void))
-  (define (editor-pane-set-buffer! ep id)
-    "Attach a buffer to this editor pane."
-    (cell:write! (.buffer-id ep) (Some id))
-    (cell:write! (.scroll-row ep) 0)
-    (cell:write! (.scroll-segment ep) 0)
-    (cell:write! (.scroll-col ep) 0)
-    (cell:write! (.rendered-lines ep) (vec:new))
-    (values))
 
   ;;; Scroll accessors
 
@@ -251,14 +236,6 @@
     (when now
       (cell:write! (.scroll-col ep) 0))
     (values))
-
-  (declare editor-pane-effective-wrap-width (EditorPane -> UFix))
-  (define (editor-pane-effective-wrap-width ep)
-    "Return the effective wrap width: last-text-width if wrap is on, else 0
-(which signals no-wrap in wrap-aware helpers)."
-    (if (cell:read (.line-wrap-enabled ep))
-        (cell:read (.last-text-width ep))
-        0))
 
   ;;; Gutter width
 

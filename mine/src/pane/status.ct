@@ -12,7 +12,6 @@
    #:StatusBar
    #:statusbar-new
    #:statusbar-render
-   #:statusbar-update!
    #:statusbar-set-message!
    #:statusbar-redraw-delay-ms))
 
@@ -23,46 +22,14 @@
   ;;; StatusBar
 
   (define-struct StatusBar
-    "A status bar showing mode, filename, position, and messages."
-    (mode-text    (Cell String))
-    (filename     (Cell String))
-    (modified     (Cell Boolean))
-    (line         (Cell UFix))
-    (col          (Cell UFix))
-    (message      (Cell (Optional String)))
-    (message-expiry (Cell UFix))
-    (package-name (Cell String))
-    (project-name (Cell (Optional String)))
-    (symbol-info  (Cell String)))
+    "The temporary message of the status bar and when it expires."
+    (message        (Cell (Optional String)))
+    (message-expiry (Cell UFix)))
 
   (declare statusbar-new (Void -> StatusBar))
   (define (statusbar-new)
-    "Create a new status bar with default values."
-    (StatusBar (cell:new "EDIT")
-               (cell:new "[No File]")
-               (cell:new False)
-               (cell:new 1)
-               (cell:new 1)
-               (cell:new None)
-               (cell:new 0)
-               (cell:new "COALTON-USER")
-               (cell:new None)
-               (cell:new "")))
-
-  ;;; Update
-
-  (declare statusbar-update! (StatusBar * String * String * Boolean * UFix * UFix * String * (Optional String) * String -> Void))
-  (define (statusbar-update! sb mode fname mod-flag ln co pkg project sym-info)
-    "Update all status bar fields at once."
-    (cell:write! (.mode-text sb) mode)
-    (cell:write! (.filename sb) fname)
-    (cell:write! (.modified sb) mod-flag)
-    (cell:write! (.line sb) ln)
-    (cell:write! (.col sb) co)
-    (cell:write! (.package-name sb) pkg)
-    (cell:write! (.project-name sb) project)
-    (cell:write! (.symbol-info sb) sym-info)
-    (values))
+    "Create a status bar without a message."
+    (StatusBar (cell:new None) (cell:new 0)))
 
   (declare statusbar-set-message! (StatusBar * String -> Void))
   (define (statusbar-set-message! sb msg)
@@ -93,8 +60,9 @@
 
   ;;; Rendering
 
-  (declare statusbar-render (StatusBar * screen:Screen * wt:Rect &key (:shortcut-hint String) -> Void))
-  (define (statusbar-render sb scr rect &key (shortcut-hint ""))
+  (declare statusbar-render (StatusBar * screen:Screen * wt:Rect * String * Optional String * String
+                             &key (:shortcut-hint String) -> Void))
+  (define (statusbar-render sb scr rect mode project symbol-info &key (shortcut-hint ""))
     "Render the status bar within a single-row RECT.
 Format: [MODE PROJECT], temporary messages, and symbol info."
     (let y = (.rect-y rect))
@@ -112,9 +80,8 @@ Format: [MODE PROJECT], temporary messages, and symbol info."
                               color:AttrNone))
     ;; Fill the entire row.
     (render:fill-rect scr rect #\Space style)
-    (let mode = (cell:read (.mode-text sb)))
-    (let label = (match (cell:read (.project-name sb))
-                   ((Some project) (<> mode (<> " " project)))
+    (let label = (match project
+                   ((Some name) (<> mode (<> " " name)))
                    ((None) mode)))
     (let mode-str = (<> " [" (<> label "] ")))
     (let display-left = (<> mode-str (coalton/optional:from-some-or "" (cell:read (.message sb)))))
@@ -127,8 +94,7 @@ Format: [MODE PROJECT], temporary messages, and symbol info."
        (render:draw-text-clipped scr rect (<> " " shortcut-hint)
                                  y (+ (.rect-x rect) left-len) info-style))
       (True
-       (let sym = (cell:read (.symbol-info sb)))
-       (let sym-display = (<> " " sym))
-       (when (and (/= sym "") (< (+ left-len (cellw:string-cell-width sym-display)) w))
+       (let sym-display = (<> " " symbol-info))
+       (when (and (/= symbol-info "") (< (+ left-len (cellw:string-cell-width sym-display)) w))
          (screen:screen-set-string scr y (+ (.rect-x rect) left-len) sym-display info-style))))
     (values)))

@@ -17,11 +17,11 @@
    #:SourceForm
    #:SourceContext
    #:source-text #:source-tokens #:source-forms #:source-completeness
-   #:token-kind #:token-start #:token-end #:token-complete? #:form-kind
+   #:token-kind #:token-start #:token-end #:form-kind
    #:scan-source #:same-snapshot? #:source-class-at #:source-input-ready? #:token-text #:form-text
    #:form-head #:form-start #:form-end #:form-children #:form-complete?
    #:source-package-before #:source-enclosing-head
-   #:source-outer-form-range #:source-smallest-list-range
+   #:source-smallest-list-range
    #:source-form-at #:source-compile-form-range #:source-symbol-name #:source-symbol-parts
    #:source-symbol-prefix #:source-prefix-range #:source-symbol-at #:source-first-head
    #:source-forward-form-range #:source-backward-form-range #:source-matching-delimiter))
@@ -96,8 +96,6 @@
   (define (token-start token) (.token-start token))
   (declare token-end (SourceToken -> UFix))
   (define (token-end token) (.token-end token))
-  (declare token-complete? (SourceToken -> Boolean))
-  (define (token-complete? token) (.token-complete token))
   (declare form-kind (SourceForm -> FormKind))
   (define (form-kind form) (.form-kind form))
 
@@ -640,10 +638,6 @@
   (declare form-range (SourceForm -> Tuple UFix UFix))
   (define (form-range form)
     (Tuple (.form-start form) (.form-end form)))
-
-  (declare source-outer-form-range (SourceContext * UFix -> Optional (Tuple UFix UFix)))
-  (define (source-outer-form-range context pos)
-    (map form-range (source-form-at context pos)))
 
   (declare forward-form-range (List SourceForm * UFix -> Optional (Tuple UFix UFix)))
   (define (forward-form-range forms pos)

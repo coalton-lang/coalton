@@ -1,7 +1,6 @@
 (cl:defpackage #:mine/utils/file-system
   (:use #:coalton #:coalton-prelude)
   (:export
-   #:directory?
    #:*source-external-format*
    #:write-file-atomically))
 
@@ -45,14 +44,3 @@ a different version. NIL denotes a missing file, distinct from an empty one."
                                                 ':supersede
                                                 ':error))
       cl:t)))
-
-(coalton-toplevel
-
-  (declare directory? (String -> Boolean))
-  (define (directory? path)
-    "True if PATH exists and is a directory."
-    (lisp (-> Boolean) (path)
-      (cl:let ((p (cl:probe-file path)))
-        (cl:and p
-                (cl:not (cl:pathname-name p))
-                (cl:not (cl:pathname-type p)))))))

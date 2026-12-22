@@ -14,7 +14,6 @@
   (:export
    #:find-enclosing-open
    #:find-matching-close
-   #:smallest-enclosing-form-range
    #:paredit-open-paren!
    #:paredit-close-paren!
    #:paredit-open-bracket!
@@ -800,12 +799,6 @@ Inside strings, parens are treated as normal characters."
          ((Some after-close) (Some (- after-close 1)))
          ((None) None)))
       (_ None)))
-
-  (declare smallest-enclosing-form-range (gap:GapBuffer * UFix -> Optional (Tuple UFix UFix)))
-  (define (smallest-enclosing-form-range gb p)
-    "Return the innermost complete list with any attached reader prefixes."
-    (%ensure-syntax-map! gb)
-    (source:source-smallest-list-range (cell:read %source-context) p))
 
   (declare %open-str-for (Char -> String))
   (define (%open-str-for open-ch)

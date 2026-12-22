@@ -412,7 +412,7 @@
 
 (defun check-repl-hint-symbol-extraction ()
   (let* ((state (%test-state))
-         (pane (mine/app/state:get-repl-pane state))
+         (pane (get-repl-pane state))
          (cache (mine/app/state:get-requests state))
          (terminal (%test-terminal 80 24)))
     (app::%focus-repl! state)

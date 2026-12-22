@@ -9,7 +9,6 @@
    (#:mgr #:mine/buffer/manager)
    (#:buf #:mine/buffer/buffer))
   (:export
-   #:layout-repl-full?
    #:CenterGeometry
    #:center-geometry #:center-screen-geometry
    #:rect-contains? #:optional-rect-contains?
@@ -114,10 +113,6 @@
     (let y = (if (< (+ below h) rows) below
                  (if (> row h) (- row h) 1)))
     (wt:Rect x y w h))
-
-  (declare layout-repl-full? (MineLayout -> Boolean))
-  (define (layout-repl-full? layout)
-    (== (.ml-center layout) CenterReplFull))
 
   (declare center-focus-editor (CenterLayout -> CenterLayout))
   (define (center-focus-editor center)

@@ -312,7 +312,8 @@
            (let tree-rect = (wt:Rect 0 1 tree-w tree-body-h))
            (tree:tree-pane-render (.ms-tree st) scr tree-rect tree-focused
                                   (fn (fpath) (mgr:bufmgr-path-dirty? (.ms-bufmgr st) fpath))
-                                  diagnostics:rank-for-file))
+                                  diagnostics:rank-for-file
+                                  (cell:read (.ms-preview-path st))))
          (when tree-focused
            (render-tree-focus-help scr (wt:Rect 0 (+ 1 tree-body-h) tree-w 1)
                                    (%tree-frozen? st))))
@@ -346,69 +347,44 @@
     (match (.cg-repl-strip geometry)
       ((Some rect) (render-repl-focus-strip scr rect))
       ((None) (values)))
-    ;; Update status bar fields
-    (let cur-gb = (match (mgr:bufmgr-current (.ms-bufmgr st))
-                    ((Some buf) (buf:buffer-gap buf))
-                    ((None) (gap:gap-new))))
+    ;; Render the status bar
     (let current-focus = (focus:focus-current (.ms-focus st)))
-    (match (cursor:cursor-line-col (.ms-cursor st) cur-gb)
-      ((Tuple cur-line cur-col)
-       (let fname =
+    (let structural? = (cell:read (.ms-structural-editing st)))
+    (let mode-str = (match current-focus
+                      ((focus:FocusRepl) (if structural? "REPL Structural" "REPL"))
+                      ((focus:FocusTree) "TREE")
+                      (_ (if structural? "EDIT Structural" "EDIT"))))
+    (let repl-pkg = (cell:read (.ms-repl-package st)))
+    ;; Keep the asynchronous hint current even while a diagnostic takes priority.
+    (let diag-msg =
+      (match current-focus
+        ((focus:FocusRepl)
+         (let rp = (.ms-repl st))
+         (%update-hint! st (source:scan-source (repl:repl-pane-get-input rp))
+                        (repl:repl-pane-input-cursor rp) repl-pkg)
+         "")
+        (_
          (match (mgr:bufmgr-current (.ms-bufmgr st))
-           ((Some buf) (buf:buffer-name buf))
-           ((None) "[No File]")))
-       (let is-dirty =
-         (match (mgr:bufmgr-current (.ms-bufmgr st))
-           ((Some buf) (buf:buffer-dirty? buf))
-           ((None) False)))
-       (let mode-str =
-         (match current-focus
-           ((focus:FocusRepl)
-            (if (cell:read (.ms-structural-editing st))
-                "REPL Structural"
-                "REPL"))
-           ((focus:FocusTree) "TREE")
-           (_ (if (cell:read (.ms-structural-editing st))
-                  "EDIT Structural"
-                  "EDIT"))))
-       (let cur-pos = (cursor:cursor-position (.ms-cursor st)))
-       (let document-key = (map buf:buffer-document-key (mgr:bufmgr-current (.ms-bufmgr st))))
-       ;; Prefer diagnostics at point, then diagnostics on the current line, then symbol info.
-       (let diag-msg =
-         (match (Tuple current-focus document-key)
-           ((Tuple (focus:FocusRepl) _) "")
-           ((Tuple _ (Some key))
-            (diagnostics:status-message key cur-pos (gap:gap-line-to-pos cur-gb cur-line)
-                                        (gap:gap-line-end-pos cur-gb cur-line)))
-           (_ "")))
-       ;; Type hints: query subprocess asynchronously, display cached result
-       (let repl-pkg = (cell:read (.ms-repl-package st)))
-       (match current-focus
-         ((focus:FocusRepl)
-          (let rp = (.ms-repl st))
-          (%update-hint! st (source:scan-source (repl:repl-pane-get-input rp))
-                         (repl:repl-pane-input-cursor rp) repl-pkg))
-         (_
-          (when (some? document-key)
-            (let context = (source:scan-source (gap:gap-to-string cur-gb)))
-            (%update-hint! st context cur-pos (%source-package context cur-pos repl-pkg)))))
-       (let sym-info =
-         (cond
-           ((> (str:length diag-msg) 0) diag-msg)
-           (True (requests:request-hint-text (.ms-requests st)))))
-       (status:statusbar-update! (.ms-status st) mode-str fname is-dirty
-                                 (+ cur-line 1) (+ cur-col 1)
-                                 repl-pkg
-                                 (cell:read (.ms-project-system st))
-                                 sym-info)))
+           ((None) "")
+           ((Some buffer)
+            (let gb = (buf:buffer-gap buffer))
+            (let pos = (cursor:cursor-position (.ms-cursor st)))
+            (let context = (source:scan-source (gap:gap-to-string gb)))
+            (%update-hint! st context pos (%source-package context pos repl-pkg))
+            (let line = (%line-at-position gb pos))
+            (diagnostics:status-message (buf:buffer-document-key buffer) pos
+                                        (gap:gap-line-to-pos gb line) (gap:gap-line-end-pos gb line)))))))
+    (let sym-info = (if (== diag-msg "") (requests:request-hint-text (.ms-requests st)) diag-msg))
     (let shortcut-hint =
       (if (and (== current-focus focus:FocusTree)
                (tree:tree-pane-in-open-section? (.ms-tree st)))
           "c Close / s Save / r Reload / o Open / Enter Switch"
           ""))
-    (status:statusbar-render (.ms-status st) scr status-rect :shortcut-hint shortcut-hint)
+    (status:statusbar-render (.ms-status st) scr status-rect mode-str
+                             (cell:read (.ms-project-system st)) sym-info
+                             :shortcut-hint shortcut-hint)
     ;; Position the hardware cursor (only visible in editor/REPL)
-    (match (focus:focus-current (.ms-focus st))
+    (match current-focus
       ((focus:FocusEditor)
        (render-editor-cursor st scr))
       ((focus:FocusRepl)
@@ -2590,7 +2566,6 @@ or when the package it names does not exist yet."
           (values))
          ((None) (values)))
        (cell:write! (.ms-preview-path st) None)
-       (tree:tree-pane-set-preview-path! (.ms-tree st) None)
        (values))))
 
   (declare %commit-preview! (MineState -> Void))
@@ -2605,7 +2580,6 @@ or when the package it names does not exist yet."
        (tree:tree-pane-add-open-file! (.ms-tree st) display-name fpath)
        ;; Clear preview status
        (cell:write! (.ms-preview-path st) None)
-       (tree:tree-pane-set-preview-path! (.ms-tree st) None)
        (values))))
 
   (declare tree-open-file! (MineState * String -> Void))
@@ -2627,7 +2601,6 @@ or when the package it names does not exist yet."
           (%close-preview! st)
           (activate-buffer! st buf)
           (cell:write! (.ms-preview-path st) (buf:buffer-path buf))
-          (tree:tree-pane-set-preview-path! (.ms-tree st) (buf:buffer-path buf))
           (values))
          ((Err msg)
           (user-error! st msg))))))
@@ -2759,11 +2732,11 @@ or when the package it names does not exist yet."
       ((Some (= candidates (Cons _ _)))
        (let prefix = (.prefix snapshot))
        (let common = (complete:common-prefix candidates))
-       (let extend? = (> (str:length common) (str:length prefix)))
-       (when extend? (%completion-accept! st common))
+       (when (> (str:length common) (str:length prefix))
+         (%completion-accept! st common))
        (let is-repl = (== (.origin snapshot) requests:ReplOrigin))
        (let (Tuple col row) = (nav:completion-anchor st is-repl prefix))
-       (complete:completion-open! popup (if extend? common prefix) candidates col row))
+       (complete:completion-open! popup candidates col row))
       (_ (values))))
 
 ;;; Event handling -- top-level key dispatch
@@ -3307,8 +3280,7 @@ Enter or Space inserts the matching Unicode character at the cursor."
     ;; Clear preview if this was the preview
     (match (cell:read (.ms-preview-path st))
       ((Some pp) (when (== pp fpath)
-                   (cell:write! (.ms-preview-path st) None)
-                   (tree:tree-pane-set-preview-path! (.ms-tree st) None)))
+                   (cell:write! (.ms-preview-path st) None)))
       ((None) (values)))
     (status:statusbar-set-message! (.ms-status st) "File closed"))
 
