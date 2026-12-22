@@ -1,0 +1,59 @@
+(cl:defpackage #:mine/text/newline
+  (:use #:coalton #:coalton-prelude)
+  (:local-nicknames
+   (#:show #:coalton/show)
+   (#:str #:coalton/string))
+  (:export
+   #:LineEnding #:LF #:CRLF
+   #:line-ending-string #:normalize-newlines #:line-end))
+
+(in-package #:mine/text/newline)
+
+(coalton-toplevel
+
+  (derive Eq)
+  (define-type LineEnding LF CRLF)
+
+  (declare line-ending-string (LineEnding -> String))
+  (define (line-ending-string ending)
+    (match ending
+      ((LF) (into #\Newline))
+      ((CRLF) (<> (into #\Return) (into #\Newline)))))
+
+  (inline)
+  (declare position-or-end (Char * String * UFix * UFix -> UFix))
+  (define (position-or-end ch text start end)
+    (lisp (-> UFix) (ch text start end)
+      (cl:or (cl:position ch text :start start :end end) end)))
+
+  (declare line-end (String * UFix -> UFix))
+  (define (line-end text start)
+    "Return the index of the first LF at or after START, or the length of TEXT."
+    (position-or-end #\Newline text start (str:length text)))
+
+  (declare normalize-newlines (LineEnding * String -> String))
+  (define (normalize-newlines ending text)
+    "Replace every LF, CRLF, and bare CR line break in TEXT with ENDING."
+    (let len = (str:length text))
+    (let next-cr = (fn (start) (position-or-end #\Return text start len)))
+    (let separator = (line-ending-string ending))
+    (let (values write! finish!) = (show:make-string-builder))
+    ;; Only CRLF destinations need to look for bare LFs. Keep the next CR
+    ;; across those matches so an LF-only paste is still scanned linearly.
+    (rec scan ((start 0) (cr (next-cr 0)) (uncopied 0))
+      (let pos = (if (== ending LF) cr (position-or-end #\Newline text start cr)))
+      (cond
+        ((== pos len)
+         (when (== uncopied 0) (return text))
+         (write! (str:substring text uncopied len))
+         (finish!))
+        (True
+         (let pair? = (and (== pos cr) (== (str:ref text (+ pos 1)) (Some #\Newline))))
+         (let end = (+ pos (if pair? 2 1)))
+         (let next = (if (< pos cr) cr (next-cr end)))
+         (cond
+           ((and pair? (== ending CRLF)) (scan end next uncopied))
+           (True
+            (write! (str:substring text uncopied pos))
+            (write! separator)
+            (scan end next end))))))))

@@ -60,7 +60,10 @@
    ;; Shared text layout helpers
    (:module "text"
     :serial t
-    :components ((:ct-file "width")))
+    :components ((:ct-file "width")
+                 (:ct-file "prefix")
+                 (:ct-file "wrap")
+                 (:ct-file "newline")))
 
    ;; Terminal abstraction
    (:module "term"

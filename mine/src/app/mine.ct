@@ -57,6 +57,7 @@
    (#:build #:mine/app/build)
    (#:symbols #:mine/app/symbols)
    (#:cellw #:mine/text/width)
+   (#:newline #:mine/text/newline)
    (#:spinner #:mine/widget/spinner)
    (#:hm #:coalton/hashmap))
   (:export
@@ -840,29 +841,25 @@
 
 ;;; REPL eval
 
+  (declare %append-lines! (MineState * String * String * String -> Void))
+  (define (%append-lines! st first-prefix rest-prefix text)
+    "Append TEXT to REPL output, with FIRST-PREFIX on its first line and REST-PREFIX
+on the others. Empty text is one empty line, and a final newline starts another."
+    (rec append-line ((start 0) (prefix first-prefix))
+      (let end = (newline:line-end text start))
+      (repl:repl-pane-append-output! (.ms-repl st) (<> prefix (str:substring text start end)))
+      (when (< end (str:length text))
+        (append-line (+ end 1) rest-prefix))))
+
   (declare %append-input-to-output! (MineState * String * String -> Void))
   (define (%append-input-to-output! st prefix input-text)
     "Append input text to REPL output, splitting multi-line input into separate lines.
-First line gets PREFIX, continuation lines get spaces of the same width."
-    (let rp = (.ms-repl st))
-    (let plen = (str:length prefix))
-    (let cont = (lisp (-> String) (plen)
-                  (cl:make-string plen :initial-element #\Space)))
-    (lisp (-> Void) (rp prefix cont input-text)
-      (cl:let ((start 0)
-               (len (cl:length input-text))
-               (first-line cl:t))
-        (cl:loop
-          (cl:when (cl:>= start len) (cl:return))
-          (cl:let* ((nl (cl:position #\Newline input-text :start start))
-                    (end (cl:or nl len))
-                    (line (cl:subseq input-text start end))
-                    (pfx (cl:if first-line prefix cont)))
-            (mine/pane/repl:repl-pane-append-output!
-             rp (cl:concatenate 'cl:string pfx line))
-            (cl:setf first-line cl:nil)
-            (cl:setf start (cl:if nl (cl:1+ nl) len))))))
-    (values))
+First line gets PREFIX, continuation lines get spaces of the same width.
+A final newline ends the last line instead of starting another."
+    (unless (== (str:length input-text) 0)
+      (%append-lines! st prefix (%make-spaces (str:length prefix))
+                      (coalton/optional:from-some-or
+                       input-text (str:strip-suffix (into #\Newline) input-text)))))
 
   (declare %block-runtime-foreground-request! (MineState -> Boolean))
   (define (%block-runtime-foreground-request! st)
@@ -991,54 +988,23 @@ Otherwise, send it to the runtime for evaluation (non-blocking)."
   (define (%append-result-lines! st texts)
     "Append result values to the REPL. Single value gets => prefix;
 multiple values get 0>, 1>, etc."
-    (lisp (-> Void) (st texts)
-      (cl:labels
-          ((append-prefixed-block (repl text first-prefix rest-prefix)
-             (cl:let ((first cl:t))
-               (cl:loop :for start := 0 :then (cl:1+ end)
-                  :for end := (cl:position #\Newline text :start start)
-                  :for line := (cl:subseq text start (cl:or end (cl:length text)))
-                  :for prefix := (cl:if first first-prefix rest-prefix)
-                  :do (repl:repl-pane-append-output!
-                       repl (cl:concatenate 'cl:string prefix line))
-                      (cl:setf first cl:nil)
-                  :while end))))
-        (cl:let ((repl (mine/app/state:get-repl-pane st))
-                 (n-values (cl:length texts)))
-          (cl:cond
-            ((cl:= n-values 1)
-             (append-prefixed-block repl (cl:first texts) "=> " "  "))
-            (cl:t
-             (cl:loop :for text :in texts
-                :for i :from 0
-                :for prefix := (cl:format cl:nil "~D> " i)
-                :for rest-prefix := (cl:make-string (cl:length prefix)
-                                                    :initial-element #\Space)
-                :do (append-prefixed-block repl text prefix rest-prefix))))))
-      (cl:values)))
+    (match texts
+      ((Cons text (Nil))
+       (%append-lines! st "=> " "  " text))
+      (_
+       (rec append-result ((index (the UFix 0)) (remaining texts))
+         (match remaining
+           ((Nil) (values))
+           ((Cons text rest)
+            (let prefix = (<> (into index) "> "))
+            (%append-lines! st prefix (%make-spaces (str:length prefix)) text)
+            (append-result (+ index 1) rest)))))))
 
   (declare %decode-result-values (String -> (List String)))
   (define (%decode-result-values text)
     "Decode the runtime's result payload into a list of printed values."
     (lisp (-> (List String)) (text)
       (%decode-result-values-cl text)))
-
-  (declare %append-error-lines! (MineState * String -> Void))
-  (define (%append-error-lines! st text)
-    "Append error text to the REPL, splitting by newlines."
-    (lisp (-> Void) (st text)
-      (cl:let ((first cl:t))
-        (cl:loop :for start = 0 :then (cl:1+ end)
-           :for end = (cl:position #\Newline text :start start)
-           :for line = (cl:subseq text start (cl:or end (cl:length text)))
-           :do (repl:repl-pane-append-output!
-                (mine/app/state:get-repl-pane st)
-                (cl:if first
-                       (cl:concatenate 'cl:string "ERROR: " line)
-                       line))
-               (cl:setf first cl:nil)
-           :while end))
-      (cl:values)))
 
   (declare %finish-foreground! (MineState -> Void))
   (define (%finish-foreground! st)
@@ -1080,9 +1046,9 @@ multiple values get 0>, 1>, etc."
               (%show-quick-result-error! st "Error" text)
               (%show-quick-result-values! st text)))
          (is-error
-          (match (%decode-result-values text)
-            ((Cons err-text _) (%append-error-lines! st err-text))
-            ((Nil) (%append-error-lines! st "")))
+          (%append-lines! st "ERROR: " ""
+                          (coalton/optional:from-some-or
+                           "" (list:head (%decode-result-values text))))
           (when beam-was-pending
             (repl:repl-pane-append-system! (.ms-repl st) ";; Beaming failed.")))
          (beam-was-pending
@@ -2002,46 +1968,10 @@ Return False, changing nothing, when no non-empty selection is active."
          ((None) False)))
       ((None) False)))
 
-  (declare %buffer-uses-crlf? (buf:Buffer -> Boolean))
-  (define (%buffer-uses-crlf? buf)
-    "True if BUF's first line ends with CRLF."
-    (let gb = (buf:buffer-gap buf))
-    (and (> (gap:gap-line-count gb) 1)
-         (let ((next (gap:gap-line-to-pos gb 1)))
-           (and (>= next 2)
-                (gap:gap-crlf-at? gb (- next 2))))))
-
-  (declare %normalize-editor-paste (buf:Buffer * String -> String))
-  (define (%normalize-editor-paste buf text)
-    "Normalize CRLF and bare CR line breaks in TEXT to match BUF's line ending."
-    (let crlf? = (%buffer-uses-crlf? buf))
-    (lisp (-> String) (text crlf?)
-      (cl:cond
-        (crlf?
-         (cl:if (cl:not (cl:or (cl:find #\Return text) (cl:find #\Newline text)))
-                text
-                (cl:with-output-to-string (out)
-                  (cl:let ((len (cl:length text))
-                           (i 0))
-                    (cl:loop :while (cl:< i len)
-                             :for ch = (cl:char text i)
-                             :do (cl:cond
-                                   ((cl:char= ch #\Return)
-                                    (cl:write-char #\Return out)
-                                    (cl:write-char #\Newline out)
-                                    (cl:incf i (cl:if (cl:and (cl:< (cl:1+ i) len)
-                                                              (cl:char= (cl:char text (cl:1+ i)) #\Newline))
-                                                      2
-                                                      1)))
-                                   ((cl:char= ch #\Newline)
-                                    (cl:write-char #\Return out)
-                                    (cl:write-char #\Newline out)
-                                    (cl:incf i))
-                                   (cl:t
-                                    (cl:write-char ch out)
-                                    (cl:incf i))))))))
-        (cl:t
-         (mine/widget/input::%normalize-newlines-to-lf-cl text)))))
+  (declare %buffer-line-ending (gap:GapBuffer -> newline:LineEnding))
+  (define (%buffer-line-ending gb)
+    "Use the first line ending for both Enter and paste, defaulting to LF."
+    (if (gap:gap-crlf-at? gb (gap:gap-line-end-pos gb 0)) newline:CRLF newline:LF))
 
   (declare %insert-editor-text! (buf:Buffer * cursor:CursorState * String -> Void))
   (define (%insert-editor-text! buffer cs text)
@@ -2059,7 +1989,8 @@ Return False, changing nothing, when no non-empty selection is active."
       (match (mgr:bufmgr-current (.ms-bufmgr st))
         ((Some buf)
          (%commit-preview! st)
-         (%insert-editor-text! buf (.ms-cursor st) (%normalize-editor-paste buf text)))
+         (let ending = (%buffer-line-ending (buf:buffer-gap buf)))
+         (%insert-editor-text! buf (.ms-cursor st) (newline:normalize-newlines ending text)))
         ((None) (values)))))
 
   (declare paste-clipboard! (MineState -> Void))
@@ -2303,9 +2234,7 @@ or when the package it names does not exist yet."
     (let tree = (buf:buffer-undo buffer))
     (let cs = (.ms-cursor st))
     (let gb = (buf:buffer-gap buffer))
-    (let newline = (if (> (gap:gap-line-count gb) 1)
-                       (gap:gap-substring gb (gap:gap-line-end-pos gb 0) (gap:gap-line-to-pos gb 1))
-                       (into #\Newline)))
+    (let newline = (newline:line-ending-string (%buffer-line-ending gb)))
     (undo:with-undo-group! tree
       (fn () (cursor:cursor-position cs))
       (fn ()

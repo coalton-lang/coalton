@@ -1,7 +1,7 @@
 (cl:defpackage #:mine/app/navigation
   (:use #:coalton #:coalton-prelude #:mine/app/state)
   (:local-nicknames
-   (#:str #:coalton/string)
+   (#:prefix #:mine/text/prefix)
    (#:buf #:mine/buffer/buffer)
    (#:mgr #:mine/buffer/manager)
    (#:cursor #:mine/edit/cursor)
@@ -40,7 +40,7 @@
   (declare jump-to-document-key (MineState * String * UFix -> Boolean))
   (define (jump-to-document-key st key offset)
     "An unnamed buffer must still be open; never treat its key as a file path."
-    (unless (some? (str:strip-prefix "buffer://" key))
+    (unless (prefix:string-prefix? "buffer://" key)
       (return (jump-to-file st key offset)))
     (match (mgr:bufmgr-find-by-document-key (.ms-bufmgr st) key)
       ((Some buffer)

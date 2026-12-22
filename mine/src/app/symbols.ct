@@ -4,7 +4,8 @@
    (#:hm #:coalton/hashmap)
    (#:iter #:coalton/iterator)
    (#:list #:coalton/list)
-   (#:str #:coalton/string))
+   (#:str #:coalton/string)
+   (#:prefix #:mine/text/prefix))
   (:export
    #:latex-symbol-lookup
    #:latex-symbol-completion))
@@ -894,50 +895,5 @@
   (declare latex-symbol-completion (String -> (Tuple String (List String))))
   (define (latex-symbol-completion text)
     "Tab-complete a LaTeX-style symbol name. Returns the longest unambiguous
-prefix in the first slot, and the list of matching names in the second."
-    (lisp (-> (Tuple String (List String))) (text)
-      (latex-symbol-completion-impl text))))
-
-;;; CL implementation of completion
-
-(cl:defun longest-common-prefix (strings)
-  "Return the longest common prefix of a non-empty list of strings."
-  (cl:if (cl:null strings)
-         ""
-         (cl:let* ((first (cl:first strings))
-                   (max-len (cl:length first))
-                   (i 0))
-           (cl:loop :while (cl:< i max-len)
-                    :do (cl:let ((ch (cl:char first i)))
-                          (cl:unless
-                              (cl:every (cl:lambda (s)
-                                          (cl:and (cl:< i (cl:length s))
-                                                  (cl:char= (cl:char s i) ch)))
-                                        (cl:rest strings))
-                            (cl:return)))
-                    :do (cl:incf i))
-           (cl:subseq first 0 i))))
-
-(cl:defun latex-symbol-completion-impl (text)
-  "Return (Tuple completed-text candidates-list) for the prefix TEXT."
-  (cl:let ((matches
-             (cl:loop :for name :in *latex-symbol-names*
-                      :when (cl:and (cl:>= (cl:length name) (cl:length text))
-                                    (cl:string= text name
-                                                :end2 (cl:length text)))
-                        :collect name)))
-    (cl:cond
-      ((cl:null matches) (Tuple text coalton:Nil))
-      ((cl:null (cl:rest matches))
-       ;; Single match -- complete fully but don't show it as a candidate.
-       (Tuple (cl:first matches) coalton:Nil))
-      (cl:t
-       (Tuple (longest-common-prefix matches)
-              (cl-list-to-coalton-list matches))))))
-
-(cl:defun cl-list-to-coalton-list (xs)
-  "Convert a CL list of strings into a Coalton (List String)."
-  (cl:if (cl:null xs)
-         coalton:Nil
-         (coalton:Cons (cl:first xs)
-                       (cl-list-to-coalton-list (cl:rest xs)))))
+prefix in the first slot, and the matching names in the second if there are several."
+    (with-default (Tuple text Nil) (prefix:complete-prefix text *latex-symbol-names*))))

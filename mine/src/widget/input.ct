@@ -9,6 +9,7 @@
    (#:str #:coalton/string)
    (#:gap #:mine/buffer/gap)
    (#:cellw #:mine/text/width)
+   (#:newline #:mine/text/newline)
    (#:input #:mine/term/input)
    (#:ev #:mine/event/types))
   (:export
@@ -33,32 +34,12 @@
 
 (in-package #:mine/widget/input)
 
-(cl:defun %normalize-newlines-to-lf-cl (s)
-  (cl:if (cl:not (cl:find #\Return s))
-         s
-         (cl:with-output-to-string (out)
-           (cl:let ((len (cl:length s))
-                    (i 0))
-             (cl:loop :while (cl:< i len)
-                      :for ch = (cl:char s i)
-                      :do (cl:cond
-                            ((cl:char= ch #\Return)
-                             (cl:write-char #\Newline out)
-                             (cl:incf i (cl:if (cl:and (cl:< (cl:1+ i) len)
-                                                       (cl:char= (cl:char s (cl:1+ i)) #\Newline))
-                                               2
-                                               1)))
-                            (cl:t
-                             (cl:write-char ch out)
-                             (cl:incf i))))))))
-
 (coalton-toplevel
 
   (declare normalize-newlines-to-lf (String -> String))
   (define (normalize-newlines-to-lf s)
     "Convert CRLF and bare CR line breaks in S to LF."
-    (lisp (-> String) (s)
-      (%normalize-newlines-to-lf-cl s)))
+    (newline:normalize-newlines newline:LF s))
 
   ;;; InputWidget
 
@@ -129,23 +110,17 @@
   (declare %line-start (String * UFix -> UFix))
   (define (%line-start s row)
     "Return the character offset of the start of line ROW (0-based)."
-    (lisp (-> UFix) (s row)
-      (cl:let ((pos 0)
-               (len (cl:length s)))
-        (cl:dotimes (i row pos)
-          (cl:let ((nl (cl:position #\Newline s :start pos)))
-            (cl:cond
-              (nl (cl:setf pos (cl:1+ nl)))
-              (cl:t (cl:return len)))))
-        pos)))
+    (rec scan ((pos 0) (remaining row))
+      (when (== remaining 0) (return pos))
+      (let end = (newline:line-end s pos))
+      (if (== end (str:length s))
+          end
+          (scan (+ end 1) (- remaining 1)))))
 
   (declare %line-end (String * UFix -> UFix))
   (define (%line-end s row)
     "Return the character offset of the end of line ROW (before the newline)."
-    (let start = (%line-start s row))
-    (lisp (-> UFix) (s start)
-      (cl:let ((nl (cl:position #\Newline s :start start)))
-        (cl:if nl nl (cl:length s)))))
+    (newline:line-end s (%line-start s row)))
 
   (declare %cursor-row (String * UFix -> UFix))
   (define (%cursor-row s cursor)

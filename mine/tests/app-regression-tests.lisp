@@ -387,8 +387,8 @@
           (let ((crlf-init (format nil "head~C~%tail" #\Return)))
             (ops:replace-range! buffer (buf:buffer-undo buffer) cs
                                 0 (gap:gap-length gb) crlf-init (length crlf-init))
-            (paste (format nil "~Ca~Cb" #\Return #\Newline))
-            (%check (string= (format nil "head~C~%tail~C~%a~C~%b" #\Return #\Return #\Return)
+            (paste (format nil "~Ca~%b~C~%c" #\Return #\Return))
+            (%check (string= (format nil "head~C~%tail~C~%a~C~%b~C~%c" #\Return #\Return #\Return #\Return)
                              (gap:gap-to-string gb))
                     "CRLF editor paste did not normalize line endings to CRLF: ~S"
                     (gap:gap-to-string gb))))))))

@@ -14,7 +14,10 @@
    (#:cursor #:mine/edit/cursor)
    (#:ops #:mine/edit/operations)
    (#:paredit #:mine/syntax/paredit)
-   (#:cellw #:mine/text/width))
+   (#:cellw #:mine/text/width)
+   (#:list #:coalton/list)
+   (#:prefix #:mine/text/prefix)
+   (#:wrap #:mine/text/wrap))
   (:export
    #:run-tutorial!))
 
@@ -84,123 +87,6 @@
   (cl:handler-case
       (cl:equal (%read-all-forms s1) (%read-all-forms s2))
     (cl:error () cl:nil)))
-
-;;; Word wrapping and text drawing
-
-(cl:defun %word-wrap-line (line width)
-  "Wrap a single LINE to fit within WIDTH. Returns list of lines."
-  (cl:if (cl:<= (cl:length line) width)
-         (cl:list line)
-         (cl:let ((result cl:nil) (current "") (pos 0) (len (cl:length line)))
-           (cl:loop
-             (cl:when (cl:>= pos len) (cl:return))
-             (cl:loop :while (cl:and (cl:< pos len)
-                                      (cl:char= (cl:char line pos) #\Space))
-                      :do (cl:incf pos))
-             (cl:when (cl:>= pos len) (cl:return))
-             (cl:let ((word-start pos))
-               (cl:loop :while (cl:and (cl:< pos len)
-                                        (cl:char/= (cl:char line pos) #\Space))
-                        :do (cl:incf pos))
-               (cl:let ((word (cl:subseq line word-start pos)))
-                 (cl:cond
-                   ((cl:zerop (cl:length current))
-                    (cl:setf current word))
-                   ((cl:<= (cl:+ (cl:length current) 1 (cl:length word)) width)
-                    (cl:setf current (cl:concatenate 'cl:string current " " word)))
-                   (cl:t
-                    (cl:push current result)
-                    (cl:setf current word))))))
-           (cl:unless (cl:zerop (cl:length current))
-             (cl:push current result))
-           (cl:nreverse result))))
-
-(cl:defvar *arrow-str*
-  (cl:format cl:nil " ~C " (cl:code-char #x2192)))
-
-(cl:defun %split-by-arrow (line)
-  "Split LINE by \" --> \" delimiters. Returns a list of strings."
-  (cl:loop :with pos = 0
-           :with len = (cl:length line)
-           :collect (cl:let ((found (cl:search " --> " line :start2 pos)))
-                      (cl:cond
-                        (found
-                         (cl:prog1 (cl:subseq line pos found)
-                           (cl:setf pos (cl:+ found 5))))
-                        (cl:t
-                         (cl:prog1 (cl:subseq line pos)
-                           (cl:setf pos len)))))
-           :while (cl:< pos len)))
-
-(cl:defun %press-part-p (s)
-  "Does S start with \"press \"?"
-  (cl:and (cl:>= (cl:length s) 6)
-          (cl:string= "press " s :end2 6)))
-
-(cl:defun %draw-motion-line (scr row margin line
-                             label-style key-style bold-style normal-style)
-  "Draw a Motion: line with unicode arrows and alternating bold segments.
-LABEL-STYLE for \"Motion:\", KEY-STYLE for \"press ...\" segments."
-  (cl:let* ((parts (%split-by-arrow line))
-            (col margin))
-    ;; First part: "Motion: rest"
-    (cl:let* ((first-part (cl:first parts))
-              (prefix "Motion:")
-              (plen (cl:length prefix)))
-      ;; Draw "Motion:" in label style (blue)
-      (mine/term/screen:screen-set-string scr row col prefix label-style)
-      (cl:incf col plen)
-      ;; Draw rest of first part normal (includes leading space)
-      (cl:let ((rest-text (cl:subseq first-part plen)))
-        (mine/term/screen:screen-set-string scr row col rest-text normal-style)
-        (cl:incf col (cl:length rest-text))))
-    ;; Remaining parts: arrow then segment
-    (cl:loop :for part :in (cl:rest parts)
-             :for idx :from 1
-             :do (cl:progn
-                   (mine/term/screen:screen-set-string scr row col
-                     *arrow-str* normal-style)
-                   (cl:incf col (cl:length *arrow-str*))
-                   (cl:let ((style (cl:cond
-                                     ((%press-part-p part) key-style)
-                                     ((cl:oddp idx) bold-style)
-                                     (cl:t normal-style))))
-                     (mine/term/screen:screen-set-string scr row col part style)
-                     (cl:incf col (cl:length part)))))))
-
-(cl:defun %motion-line-p (line)
-  (cl:and (cl:>= (cl:length line) 7)
-          (cl:string= "Motion:" line :end2 7)))
-
-(cl:defun %draw-wrapped-text (scr start-row margin text width
-                              style bold-style label-style key-style max-row)
-  "Draw word-wrapped TEXT starting at START-ROW with MARGIN. Stops before MAX-ROW.
-Returns the next row after all drawn lines."
-  (cl:let ((row start-row))
-    ;; Split by newlines
-    (cl:let ((lines cl:nil) (start 0) (len (cl:length text)))
-      (cl:dotimes (i len)
-        (cl:when (cl:char= (cl:char text i) #\Newline)
-          (cl:push (cl:subseq text start i) lines)
-          (cl:setf start (cl:1+ i))))
-      (cl:push (cl:subseq text start len) lines)
-      (cl:setf lines (cl:nreverse lines))
-      ;; Word-wrap and draw each line
-      (cl:dolist (line lines)
-        (cl:when (cl:>= row max-row) (cl:return-from %draw-wrapped-text row))
-        (cl:cond
-          ((cl:zerop (cl:length line))
-           (cl:incf row))
-          ((%motion-line-p line)
-           (%draw-motion-line scr row margin line label-style key-style bold-style style)
-           (cl:incf row))
-          (cl:t
-           (cl:dolist (wrapped (%word-wrap-line line width))
-             (cl:when (cl:>= row max-row)
-               (cl:return-from %draw-wrapped-text row))
-             (mine/term/screen:screen-set-string scr row margin wrapped style)
-             (cl:incf row))))))
-    row))
 
 ;;; Coalton implementation
 
@@ -320,13 +206,58 @@ Returns the next row after all drawn lines."
     (lisp (-> String) (n)
       (cl:make-string n :initial-element (cl:code-char #x2500))))
 
-  (declare draw-wrapped! (screen:Screen * UFix * UFix * String * UFix
-                          * color:Style * color:Style * color:Style * color:Style * UFix -> UFix))
-  (define (draw-wrapped! scr start-row margin text width
-                          style bold-style label-style key-style max-row)
-    "Draw word-wrapped text. Returns the next row after drawn lines."
-    (lisp (-> UFix) (scr start-row margin text width style bold-style label-style key-style max-row)
-      (%draw-wrapped-text scr start-row margin text width style bold-style label-style key-style max-row)))
+  (define-type TextRun
+    "Text drawn in one style."
+    (TextRun String color:Style))
+
+  (declare motion-runs (String * color:Style * color:Style -> List TextRun))
+  (define (motion-runs text style next-style)
+    "Style the steps in TEXT, drawing the \" --> \" between them as arrows.
+Key presses have their own style. Other steps alternate between STYLE and NEXT-STYLE."
+    (let separator = " --> ")
+    (let run =
+      (fn (step)
+        (TextRun step (if (prefix:string-prefix? "press " step) style-key style))))
+    (match (str:substring-index separator text)
+      ((None) [(run text)])
+      ((Some end)
+       (let next = (str:substring text (+ end (str:length separator)) (str:length text)))
+       (Cons (run (str:substring text 0 end))
+             (Cons (TextRun " → " style-bg)
+                   (motion-runs next next-style style))))))
+
+  (declare layout-text (String * UFix -> List (List TextRun)))
+  (define (layout-text text width)
+    "Lay out lesson TEXT in rows, wrapping each line to WIDTH unless it describes a motion."
+    (list:concatMap
+     (fn (line)
+       (match (str:strip-prefix "Motion:" line)
+         ((Some steps)
+          [(Cons (TextRun "Motion:" style-heading) (motion-runs steps style-bg style-bold))])
+         ((None)
+          [[(TextRun row style-bg)] :for row :in (wrap:wrap-line line width)])))
+     (str:split #\Newline text)))
+
+  (declare draw-runs! (screen:Screen * UFix * UFix * List TextRun -> Void))
+  (define (draw-runs! scr row col runs)
+    "Draw RUNS one after another from column COL."
+    (match runs
+      ((Nil) (values))
+      ((Cons (TextRun text style) rest)
+       (screen:screen-set-string scr row col text style)
+       (draw-runs! scr row (+ col (cellw:string-cell-width text)) rest))))
+
+  (declare draw-rows! (screen:Screen * UFix * UFix * List (List TextRun) * UFix -> UFix))
+  (define (draw-rows! scr row margin rows max-row)
+    "Draw ROWS downward from ROW, stopping before MAX-ROW. Returns the next row after drawn lines."
+    (match rows
+      ((Nil) row)
+      ((Cons runs rest)
+       (cond
+         ((>= row max-row) row)
+         (True
+          (draw-runs! scr row margin runs)
+          (draw-rows! scr (+ row 1) margin rest max-row))))))
 
   ;;; Button drawing
 
@@ -380,9 +311,8 @@ Returns the next row after all drawn lines."
     (let hint-row = (if (> rows 1) (- rows 1) 0))
     (let max-text-row = (if (> n-challenges 0) (- btn-row 8) (- btn-row 2)))
     ;; Intro text
-    (let intro-end = (draw-wrapped! scr 4 margin (module-intro mod-idx)
-                                     text-width style-bg style-bold
-                                     style-heading style-key max-text-row))
+    (let intro-end = (draw-rows! scr 4 margin (layout-text (module-intro mod-idx) text-width)
+                                 max-text-row))
     ;; Challenge section
     (cond
       ((> n-challenges 0)

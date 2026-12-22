@@ -10,6 +10,7 @@
    (#:list #:coalton/list)
    (#:str #:coalton/string)
    (#:vec #:coalton/vector)
+   (#:wrap #:mine/text/wrap)
    (#:wt #:mine/widget/types))
   (:export
    #:show-help!))
@@ -25,40 +26,6 @@
     "A thin horizontal rule."
     (lisp (-> String) (n)
       (cl:make-string n :initial-element (cl:code-char #x2500))))
-
-  (declare wrap-words (String * UFix -> (List String)))
-  (define (wrap-words text width)
-    "Greedily word-wrap TEXT into lines of at most WIDTH chars, breaking
-on spaces only. An empty input produces a single empty line."
-    (lisp (-> (List String)) (text width)
-      (cl:let* ((w (cl:max 1 width))
-                (len (cl:length text))
-                (words cl:nil)
-                (start 0))
-        (cl:dotimes (i len)
-          (cl:when (cl:char= (cl:char text i) #\Space)
-            (cl:when (cl:> i start)
-              (cl:push (cl:subseq text start i) words))
-            (cl:setf start (cl:1+ i))))
-        (cl:when (cl:< start len)
-          (cl:push (cl:subseq text start len) words))
-        (cl:setf words (cl:nreverse words))
-        (cl:let ((lines cl:nil)
-                 (current ""))
-          (cl:dolist (word words)
-            (cl:cond
-              ((cl:zerop (cl:length current))
-               (cl:setf current word))
-              ((cl:<= (cl:+ (cl:length current) 1 (cl:length word)) w)
-               (cl:setf current (cl:concatenate 'cl:string current " " word)))
-              (cl:t
-               (cl:push current lines)
-               (cl:setf current word))))
-          (cl:when (cl:plusp (cl:length current))
-            (cl:push current lines))
-          (cl:if (cl:null lines)
-                 (cl:list "")
-                 (cl:nreverse lines))))))
 
   ;;; Content model
 
@@ -205,13 +172,13 @@ automatically based on each item's height."
       ((Binding k d) [[(HelpRun 5 k key-style) (HelpRun 32 d bg-style)]])
       ((Glossary term definition)
        (let text = (<> term (<> ": " definition)))
-       (match (wrap-words text width)
+       (match (wrap:wrap-words text width)
          ((Cons line rest)
           (Cons [(HelpRun 5 line bg-style) (HelpRun 5 term key-style)]
                 [[(HelpRun 5 s bg-style)] :for s :in rest]))
          ((Nil) Nil)))
-      ((Tip s) [[(HelpRun 5 line tip-style)] :for line :in (wrap-words s width)])
-      ((Paragraph s) [[(HelpRun 5 line bg-style)] :for line :in (wrap-words s width)])
+      ((Tip s) [[(HelpRun 5 line tip-style)] :for line :in (wrap:wrap-words s width)])
+      ((Paragraph s) [[(HelpRun 5 line bg-style)] :for line :in (wrap:wrap-words s width)])
       ((Blank) [Nil])))
 
   (declare layout-help (UFix -> Vector (List HelpRun)))

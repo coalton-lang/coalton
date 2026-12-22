@@ -4,6 +4,7 @@
    (#:cell #:coalton/cell)
    (#:char #:coalton/char)
    (#:str #:coalton/string)
+   (#:prefix #:mine/text/prefix)
    (#:term #:mine/term/terminal)
    (#:thread #:mine/bindings/thread))
   (:export
@@ -49,7 +50,7 @@
 
   (declare %mine-tag? (String -> Boolean))
   (define (%mine-tag? tag)
-    (some? (str:strip-prefix "mine-v" (str:downcase tag))))
+    (prefix:string-prefix? "mine-v" (str:downcase tag)))
 
   (declare %v-number? (String -> Boolean))
   (define (%v-number? version)
