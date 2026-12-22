@@ -178,12 +178,15 @@ Comments, literals, and escaped symbols use the shared source context."
     (let bg = (if selected? color:selection-bg color:panel-bg))
     (let name-style = (color:Style color:text-fg bg color:AttrNone))
     (let detail-style = (color:Style color:text-dim-fg bg color:AttrNone))
-    ;; Reserve a name cell and a gap before right-aligning the visible detail.
+    ;; Reserve up to half the row (at least a wide glyph) for the candidate name.
+    (let reserved = (min (cellw:string-cell-width (.cand-name item))
+                         (max 2 (coalton/math:div w 2))))
     (let detail = (%candidate-detail item))
-    (let end = (cellw:string-chars-fitting detail 0 (if (> w 2) (- w 2) 0)))
+    (let budget = (if (> w (+ reserved 1)) (- w (+ reserved 1)) 0))
+    (let end = (cellw:string-chars-fitting detail 0 budget))
     (let shown = (if (== end (str:length detail)) detail (str:substring detail 0 end)))
     (let remaining = (- w (cellw:string-cell-width shown)))
-    (let name-w = (if (> remaining 1) (- remaining 1) remaining))
+    (let name-w = (if (and (/= shown "") (> remaining 1)) (- remaining 1) remaining))
     (render:fill-rect scr rect #\Space name-style)
     (screen:screen-set-string-clipped scr row x (.cand-name item) name-style x (+ x name-w))
     (render:draw-text-clipped scr rect shown row (+ x remaining) detail-style))

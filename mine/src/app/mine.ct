@@ -159,6 +159,7 @@
 
   (declare %focus-repl! (MineState -> Void))
   (define (%focus-repl! st)
+    (complete:completion-dismiss! (.ms-completion st))
     (layout:set-center-layout! st (%center-focus-repl (layout:center-layout st)))
     (cursor:cursor-clear-selection! (.ms-cursor st))
     (focus:focus-switch! (.ms-focus st) focus:FocusRepl)
@@ -799,8 +800,12 @@ Otherwise, send it to the runtime for evaluation (non-blocking)."
 
   (declare %completion-snapshot (MineState -> Optional requests:CompletionSnapshot))
   (define (%completion-snapshot st)
+    (when (or (mini:minibuffer-active? (.ms-minibuffer st))
+              (menubar:menubar-open? (.ms-menu st)))
+      (return None))
     (match (focus:focus-current (.ms-focus st))
       ((focus:FocusRepl)
+       (when (cell:read (.ms-debugger-active st)) (return None))
        (let text = (repl:repl-pane-get-input (.ms-repl st)))
        (let pos = (repl:repl-pane-input-cursor (.ms-repl st)))
        (Some (requests:CompletionSnapshot requests:ReplOrigin text pos
@@ -2726,7 +2731,8 @@ or when the package it names does not exist yet."
       ((Some (= candidates (Cons _ _)))
        (let prefix = (.prefix snapshot))
        (let common = (complete:common-prefix candidates))
-       (let extend? = (> (str:length common) (str:length prefix)))
+       (let extend? = (> (str:length (source:source-symbol-name common))
+                         (str:length (source:source-symbol-name prefix))))
        (when extend? (%completion-accept! st common))
        (let is-repl = (== (.origin snapshot) requests:ReplOrigin))
        (let #[col row] = (nav:completion-anchor st is-repl (if extend? common prefix)))

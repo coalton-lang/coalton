@@ -72,7 +72,25 @@
               "Completion appended a canonical spelling to the raw escaped prefix")
       (ops:undo! (%test-current-buffer state) cs)
       (%check (string= "F\\o" (gap:gap-to-string (buf:buffer-gap (%test-current-buffer state))))
-              "Completion was not a single reversible edit"))))
+              "Completion was not a single reversible edit")
+      (let* ((mine/bindings/terminal::*pipe-cols* 20)
+             (mine/bindings/terminal::*pipe-rows* 10)
+             (gb (buf:buffer-gap (%test-current-buffer state))))
+        ;; Extending an escaped prefix past the right edge scrolls the editor before placing the popup.
+        (gap:gap-reset! gb "               \\MAPC")
+        (cursor:cursor-move-to-position! cs 20)
+        (let ((snapshot (app::%coalton-optional-value-or-nil (app::%completion-snapshot state))))
+          (requests:request-register! (mine/app/state:get-requests state) 9014
+                                      (requests:PendingCompletion snapshot))
+          (%receive-runtime-messages state '(:return 9014 (:ok (("mapcar" "fn" "") ("mapcan" "fn" "")))))
+          (%check (and (string= "               mapca" (gap:gap-to-string gb))
+                       (plusp (mine/pane/editor:editor-pane-scroll-col (get-editor-pane state)))
+                       (= 1 (coalton/cell:read
+                             (coalton:coalton
+                               (.cs-anchor-row
+                                (coalton:lisp (coalton:-> mine/app/completion:CompletionState) ()
+                                  (get-completion state)))))))
+                  "Extending a prefix past the viewport fell back to the screen origin"))))))
 
 (defun check-repl-completion-replies ()
   (let* ((mine/bindings/terminal::*pipe-cols* 80)
@@ -125,10 +143,14 @@
 
 (defun check-debugger-input-transition-and-invalid-restart ()
   (let ((state (%test-state)))
+    (mine/app/completion:completion-open!
+     (get-completion state) (list (mine/app/completion:Candidate "stale" "fn" "")) 0 0)
     (coalton/cell:write! (get-active-request-cell state)
                         (coalton:Some (mine/protocol/messages:RequestId 9020)))
     (%receive-runtime-messages state '(:io-request 9020 "input")
                                '(:debug 9020 "Interrupted" ((0 "ABORT" "Abort")) ((0 "frame"))))
+    (%check (not (mine/app/completion:completion-active? (get-completion state)))
+            "Forced REPL focus left an editor completion popup active")
     (%check (coalton/optional:none? (coalton/cell:read (get-io-request-data state)))
             "An interrupted input wait still captured debugger keys")
     (app::dbg-send-restart! state 9)
