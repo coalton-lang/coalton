@@ -44,7 +44,7 @@
     (callback      (Cell (Optional (String -> Void))))
     (completions   (Cell (List String)))
     (footer-hint   (Cell String))
-    (complete-fn   (Cell (Optional (String -> (Tuple String (List String))))))
+    (complete-fn   (Cell (Optional (String -> #[String (List String)]))))
     (on-find       (Cell (Optional FindCallback)))
     (find-results  (Cell (Optional find:Search)))
     (confirm-on-space (Cell Boolean)))
@@ -71,7 +71,7 @@
     (values))
 
   (declare minibuffer-prompt-with-completion!
-    (Minibuffer * String * String * (String -> Void) * (String -> (Tuple String (List String))) -> Void))
+    (Minibuffer * String * String * (String -> Void) * (String -> #[String (List String)]) -> Void))
   (define (minibuffer-prompt-with-completion! mb prompt-text initial-text cb cfn)
     (minibuffer-cancel! mb)
     (widget-input:input-widget-set-text! (.input-widget mb) initial-text)
@@ -82,7 +82,7 @@
     (values))
 
   (declare minibuffer-prompt-symbol-picker!
-    (Minibuffer * String * (String -> Void) * (String -> (Tuple String (List String))) -> Void))
+    (Minibuffer * String * (String -> Void) * (String -> #[String (List String)]) -> Void))
   (define (minibuffer-prompt-symbol-picker! mb prompt-text cb cfn)
     "Activate the minibuffer for picking a named symbol. Like the regular
 completion prompt, but Space also confirms (in addition to Enter), so a user
@@ -146,7 +146,7 @@ who has typed enough of a unique name can press Space to insert."
       ((Some cfn)
        (let text = (widget-input:input-widget-text (.input-widget mb)))
        (match (cfn text)
-         ((Tuple completed candidates)
+         (#[completed candidates]
           (widget-input:input-widget-set-text! (.input-widget mb) completed)
           (cell:write! (.completions mb) candidates)
           (values))))))

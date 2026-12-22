@@ -363,86 +363,56 @@ REPL reuse the editor's structural editing implementation."
 
 Returns Ignored for non-structural keys so callers can fall back to the
 ordinary input-widget handler."
-    (match (Tuple key modifier)
-      ((Tuple (input:KeyRight) (input:ModAlt))
-       (%repl-paredit! rp
-                       (fn (buffer cs)
-                         (paredit:paredit-forward-join! buffer cs))))
-      ((Tuple (input:KeyRight) (input:ModAltShift))
-       (%repl-paredit! rp
-                       (fn (buffer cs)
-                         (paredit:paredit-backward-leave! buffer cs))))
-      ((Tuple (input:KeyLeft) (input:ModAlt))
-       (%repl-paredit! rp
-                       (fn (buffer cs)
-                         (paredit:paredit-forward-leave! buffer cs))))
-      ((Tuple (input:KeyLeft) (input:ModAltShift))
-       (%repl-paredit! rp
-                       (fn (buffer cs)
-                         (paredit:paredit-backward-join! buffer cs))))
-      ((Tuple (input:KeyUp) (input:ModAlt))
-       (%repl-paredit! rp
-                       (fn (buffer cs)
-                         (paredit:paredit-shed! buffer cs))))
-      ((Tuple (input:KeyDown) (input:ModAlt))
-       (%repl-paredit! rp
-                       (fn (buffer cs)
-                         (paredit:paredit-split! buffer cs))))
-      ((Tuple (input:KeyBackspace) (input:ModAlt))
-       (%repl-paredit! rp
-                       (fn (buffer cs)
-                         (paredit:paredit-delete-enclosing! buffer cs))))
-      ((Tuple (input:KeyBackspace) _)
+    (match #[key modifier]
+      (#[(input:KeyRight) (input:ModAlt)]
+       (%repl-paredit! rp paredit:paredit-forward-join!))
+      (#[(input:KeyRight) (input:ModAltShift)]
+       (%repl-paredit! rp paredit:paredit-backward-leave!))
+      (#[(input:KeyLeft) (input:ModAlt)]
+       (%repl-paredit! rp paredit:paredit-forward-leave!))
+      (#[(input:KeyLeft) (input:ModAltShift)]
+       (%repl-paredit! rp paredit:paredit-backward-join!))
+      (#[(input:KeyUp) (input:ModAlt)]
+       (%repl-paredit! rp paredit:paredit-shed!))
+      (#[(input:KeyDown) (input:ModAlt)]
+       (%repl-paredit! rp paredit:paredit-split!))
+      (#[(input:KeyBackspace) (input:ModAlt)]
+       (%repl-paredit! rp paredit:paredit-delete-enclosing!))
+      (#[(input:KeyBackspace) _]
        (%repl-paredit! rp (if (input:ctrl-modifier? modifier)
                               paredit:paredit-backspace-word!
                               paredit:paredit-backspace!)))
-      ((Tuple (input:KeyDelete) _)
-       (%repl-paredit! rp
-                       (fn (buffer cs)
-                         (paredit:paredit-delete! buffer cs))))
-      ((Tuple (input:KeyChar #\() _)
+      (#[(input:KeyDelete) _]
+       (%repl-paredit! rp paredit:paredit-delete!))
+      (#[(input:KeyChar #\() _]
        (cond
          ((%plain-char-modifier? modifier)
-          (%repl-paredit! rp
-                         (fn (buffer cs)
-                           (paredit:paredit-open-paren! buffer cs))))
+          (%repl-paredit! rp paredit:paredit-open-paren!))
          (True wt:Ignored)))
-      ((Tuple (input:KeyChar #\)) _)
+      (#[(input:KeyChar #\)) _]
        (cond
          ((%plain-char-modifier? modifier)
-          (%repl-paredit! rp
-                         (fn (buffer cs)
-                           (paredit:paredit-close-paren! buffer cs))))
+          (%repl-paredit! rp paredit:paredit-close-paren!))
          (True wt:Ignored)))
-      ((Tuple (input:KeyChar #\[) _)
+      (#[(input:KeyChar #\[) _]
        (cond
          ((%plain-char-modifier? modifier)
-          (%repl-paredit! rp
-                         (fn (buffer cs)
-                           (paredit:paredit-open-bracket! buffer cs))))
+          (%repl-paredit! rp paredit:paredit-open-bracket!))
          (True wt:Ignored)))
-      ((Tuple (input:KeyChar #\]) _)
+      (#[(input:KeyChar #\]) _]
        (cond
          ((%plain-char-modifier? modifier)
-          (%repl-paredit! rp
-                         (fn (buffer cs)
-                           (paredit:paredit-close-bracket! buffer cs))))
+          (%repl-paredit! rp paredit:paredit-close-bracket!))
          (True wt:Ignored)))
-      ((Tuple (input:KeyChar #\") _)
+      (#[(input:KeyChar #\") _]
        (cond
          ((%plain-char-modifier? modifier)
-          (%repl-paredit! rp
-                         (fn (buffer cs)
-                           (paredit:paredit-doublequote! buffer cs))))
+          (%repl-paredit! rp paredit:paredit-doublequote!))
          (True wt:Ignored)))
-      ((Tuple (input:KeyChar #\f) (input:ModAlt))
-       (%repl-paredit! rp
-                       (fn (buffer cs)
-                         (paredit:paredit-forward-sexp! (buf:buffer-gap buffer) cs))))
-      ((Tuple (input:KeyChar #\b) (input:ModAlt))
-       (%repl-paredit! rp
-                       (fn (buffer cs)
-                         (paredit:paredit-backward-sexp! (buf:buffer-gap buffer) cs))))
+      (#[(input:KeyChar #\f) (input:ModAlt)]
+       (%repl-paredit! rp ƒbc.(paredit:paredit-forward-sexp! (buf:buffer-gap b) c)))
+      (#[(input:KeyChar #\b) (input:ModAlt)]
+       (%repl-paredit! rp ƒbc.(paredit:paredit-backward-sexp! (buf:buffer-gap b) c)))
       (_ wt:Ignored)))
 
   ;;; Key handling
@@ -452,16 +422,16 @@ ordinary input-widget handler."
     "Handle a key press in the REPL pane.
 Up/Down navigate within multi-line input first; fall through to history
 only when at the first/last line."
-    (match (Tuple key modifier)
+    (match #[key modifier]
       ;; Up arrow -- try moving within input first, then history.
-      ((Tuple (input:KeyUp) (input:ModNone))
+      (#[(input:KeyUp) (input:ModNone)]
        (match (widget-input:input-widget-handle-key! (.input-widget rp) key modifier)
          ((wt:Consumed) wt:Consumed)
          ((wt:Ignored)
           (repl-pane-history-up! rp)
           wt:Consumed)))
       ;; Down arrow -- try moving within input first, then history.
-      ((Tuple (input:KeyDown) (input:ModNone))
+      (#[(input:KeyDown) (input:ModNone)]
        (match (widget-input:input-widget-handle-key! (.input-widget rp) key modifier)
          ((wt:Consumed) wt:Consumed)
          ((wt:Ignored)
@@ -489,7 +459,7 @@ only when at the first/last line."
                   (wt:Rect (.rect-x rect) (+ (.rect-y rect) output-h)
                            (.rect-width rect) input-h)))
 
-  (declare repl-pane-completion-anchor (ReplPane * wt:Rect * String -> Optional (Tuple UFix UFix)))
+  (declare repl-pane-completion-anchor (ReplPane * wt:Rect * String -> Optional #[UFix UFix]))
   (define (repl-pane-completion-anchor rp rect prefix)
     (widget-input:input-widget-completion-anchor (.input-widget rp)
                                                   (.rg-input (repl-pane-geometry rp rect))

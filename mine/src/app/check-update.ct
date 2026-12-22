@@ -55,8 +55,8 @@
   (declare %v-number? (String -> Boolean))
   (define (%v-number? version)
     "True if VERSION starts with v and a digit."
-    (match (Tuple (str:ref version 0) (str:ref version 1))
-      ((Tuple (Some v) (Some digit))
+    (match #[(str:ref version 0) (str:ref version 1)]
+      (#[(Some v) (Some digit)]
        (and (== #\v (char:downcase v)) (char:digit? digit)))
       (_ False)))
 

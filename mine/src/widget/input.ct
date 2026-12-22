@@ -173,7 +173,7 @@
     (iv-line-scroll UFix)
     (iv-prompt-width UFix)
     (iv-text-width UFix)
-    (iv-cursor (Optional (Tuple UFix UFix))))
+    (iv-cursor (Optional #[UFix UFix])))
 
   (declare input-widget-viewport (InputWidget * wt:Rect -> InputViewport))
   (define (input-widget-viewport iw rect)
@@ -196,18 +196,18 @@
     (let line-scroll = (if (or (== text-width 0) (< col text-width))
                            0 (+ 1 (- col text-width))))
     (let position = (if (and (> height 0) (> width 0))
-                        (Some (Tuple (+ (+ (.rect-x rect) prompt-width) (- col line-scroll))
-                                     (+ (.rect-y rect) (- row scroll))))
+                        (Some #[(+ (+ (.rect-x rect) prompt-width) (- col line-scroll))
+                                (+ (.rect-y rect) (- row scroll))])
                         None))
     (InputViewport scroll row col line-scroll prompt-width text-width position))
 
-  (declare input-widget-completion-anchor (InputWidget * wt:Rect * String -> Optional (Tuple UFix UFix)))
+  (declare input-widget-completion-anchor (InputWidget * wt:Rect * String -> Optional #[UFix UFix]))
   (define (input-widget-completion-anchor iw rect prefix)
     "Position completion relative to the current line and its visible viewport."
     (let viewport = (input-widget-viewport iw rect))
     (match (.iv-cursor viewport)
       ((None) None)
-      ((Some (Tuple x y))
+      ((Some #[x y])
        (let left = (+ (.rect-x rect) (.iv-prompt-width viewport)))
        (let text = (input-widget-text iw))
        (let cursor = (min (cell:read (.iw-cursor iw)) (str:length text)))
@@ -216,7 +216,7 @@
                         (if (>= cursor length) (- cursor length) 0)))
        (let prefix-col = (%cursor-col text start))
        (let scroll = (.iv-line-scroll viewport))
-       (Some (Tuple (min x (+ left (if (> prefix-col scroll) (- prefix-col scroll) 0))) y)))))
+       (Some #[(min x (+ left (if (> prefix-col scroll) (- prefix-col scroll) 0))) y]))))
 
   (declare %get-line (String * UFix -> String))
   (define (%get-line s row)
@@ -273,7 +273,7 @@ The cursor's line follows the cursor; other long lines show their end."
       ((Some _) True)
       ((None) False)))
 
-  (declare %selection-range (InputWidget -> Optional (Tuple UFix UFix)))
+  (declare %selection-range (InputWidget -> Optional #[UFix UFix]))
   (define (%selection-range iw)
     "Return the non-empty selected range, clamped to the text."
     (match (cell:read (.iw-anchor iw))
@@ -284,12 +284,12 @@ The cursor's line follows the cursor; other long lines show their end."
        (let b = (min (cell:read (.iw-cursor iw)) len))
        (if (== a b)
            None
-           (Some (Tuple (min a b) (max a b)))))))
+           (Some #[(min a b) (max a b)])))))
 
   (declare input-widget-selected-text (InputWidget -> Optional String))
   (define (input-widget-selected-text iw)
     "Return the selected text, if any is selected."
-    (map (fn ((Tuple start end)) (str:substring (input-widget-text iw) start end))
+    (map (fn (#[start end]) (str:substring (input-widget-text iw) start end))
          (%selection-range iw)))
 
   (declare input-widget-clear-selection! (InputWidget -> Void))
@@ -332,12 +332,12 @@ Prompt is shown on the first visible line; continuation lines are indented."
     (let cursor-line-scroll = (.iv-line-scroll viewport))
     (let selection = (match (%selection-range iw)
                        ((Some range) range)
-                       ((None) (Tuple 0 0))))
+                       ((None) #[0 0])))
     (%render-lines iw scr x0 y0 w h scroll nlines text prompt plen text-w crow cursor-line-scroll ps ts
                    (fst selection) (snd selection) color:user-selection-style)
     ;; Position cursor
     (match (.iv-cursor viewport)
-      ((Some (Tuple x y)) (screen:screen-set-cursor scr y x))
+      ((Some #[x y]) (screen:screen-set-cursor scr y x))
       ((None) (screen:screen-hide-cursor scr)))
     (values))
 

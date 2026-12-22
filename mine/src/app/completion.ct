@@ -122,7 +122,7 @@
       (True
        (let decoded-prefix = (source:source-symbol-name new-prefix))
        (let filtered = (list:filter
-                         (fn (c) (prefix:string-prefix? decoded-prefix (source:source-symbol-name (.cand-name c))))
+                         ƒc.(prefix:string-prefix? decoded-prefix (source:source-symbol-name (.cand-name c)))
                          (cell:read (.cs-all cs))))
        (cond
          ((<= (list:length filtered) 1)
@@ -240,7 +240,7 @@ Comments, literals, and escaped symbols use the shared source context."
     (or (%directory-entry? name)
         (some? (str:strip-suffix ".asd" (str:downcase name)))))
 
-  (declare %split-path (String -> Tuple String String))
+  (declare %split-path (String -> #[String String]))
   (define (%split-path path)
     "Split PATH after its last slash, into a directory and the start of a name."
     (rec scan ((end (str:length path)))
@@ -248,43 +248,43 @@ Comments, literals, and escaped symbols use the shared source context."
           (str:split-at end path)
           (scan (- end 1)))))
 
-  (declare %complete-name ((String -> Boolean) * String -> Optional (Tuple String (List String))))
+  (declare %complete-name ((String -> Boolean) * String -> Optional #[String (List String)]))
   (define (%complete-name entry? path)
     "Complete the last part of PATH to names satisfying ENTRY?, or return None without a match.
 The second value lists the names in order when there are several."
-    (let (Tuple directory name) = (%split-path path))
-    (map (fn ((Tuple completed names))
-           (Tuple (<> directory completed) (list:sort names)))
+    (let #[directory name] = (%split-path path))
+    (map (fn (#[completed names])
+           #[(<> directory completed) (list:sort names)])
          (prefix:complete-prefix name (filter entry? (%directory-entries directory)))))
 
-  (declare %complete-path ((String -> Boolean) * String -> Tuple String (List String)))
+  (declare %complete-path ((String -> Boolean) * String -> #[String (List String)]))
   (define (%complete-path entry? text)
     "Complete TEXT to names satisfying ENTRY?, or return it unchanged without a match.
 A leading ~ stands for the home directory, and stays when the completed path is inside it."
-    (with-default (Tuple text Nil)
+    (with-default #[text Nil]
       (match (str:strip-prefix "~" text)
         ((None) (%complete-name entry? text))
         ((Some rest)
          (do
           (home <- (%home-directory))
           (let base = (with-default home (str:strip-suffix "/" home)))
-          ((Tuple path names) <- (%complete-name entry? (<> base rest)))
+          (#[path names] <- (%complete-name entry? (<> base rest)))
           (let shown = (match (str:strip-prefix home path)
                          ((Some inside) (<> "~/" inside))
                          ((None) path)))
-          (pure (Tuple shown names)))))))
+          (pure #[shown names]))))))
 
-  (declare complete-file-path (String -> (Tuple String (List String))))
+  (declare complete-file-path (String -> #[String (List String)]))
   (define (complete-file-path text)
     "Tab-complete a file path. Returns (completed-text, candidates)."
     (%complete-path (const True) text))
 
-  (declare complete-directory-path (String -> (Tuple String (List String))))
+  (declare complete-directory-path (String -> #[String (List String)]))
   (define (complete-directory-path text)
     "Tab-complete a path using only directories as candidates."
     (%complete-path %directory-entry? text))
 
-  (declare complete-project-path (String -> (Tuple String (List String))))
+  (declare complete-project-path (String -> #[String (List String)]))
   (define (complete-project-path text)
     "Tab-complete a project path. Only directories and .asd files are candidates."
     (%complete-path %project-entry? text)))

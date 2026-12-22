@@ -89,13 +89,13 @@
     (cell:write! (.store-clear-generation store) (next-generation! store))
     ;; Active requests retain ownership of temporary compile files until their
     ;; return arrives. Clearing diagnostics must not delete a compiler's input.
-    (let requests = (the (List (Tuple Integer DiagnosticRequest))
+    (let requests = (the (List #[Integer DiagnosticRequest])
                          (iter:collect! (hm:entries (cell:read (.store-requests store))))))
     (let cleared =
       (rec clear ((requests requests) (result hm:empty))
         (match requests
           ((Nil) result)
-          ((Cons (Tuple id request) rest)
+          ((Cons #[id request] rest)
            (clear rest (hm:insert result id
                                   (DiagnosticRequest (.request-generation request) hm:empty
                                                      (.request-remaps request))))))))
@@ -168,8 +168,8 @@
     (cond
       ((store-stale? store diagnostic) False)
       (True
-       (match (Tuple (.diagnostic-request diagnostic) (.diagnostic-group diagnostic))
-         ((Tuple (Some id) (Some group))
+       (match #[(.diagnostic-request diagnostic) (.diagnostic-group diagnostic)]
+         (#[(Some id) (Some group)]
           (match (hm:lookup (cell:read (.store-requests store)) id)
             ((None) False)
             ((Some request)
@@ -237,9 +237,9 @@
 
   (declare store-all (DiagnosticStore -> List Diagnostic))
   (define (store-all store)
-    (let entries = (the (List (Tuple String (List Diagnostic)))
+    (let entries = (the (List #[String (List Diagnostic)])
                         (iter:collect! (hm:entries (cell:read (.store-notes store))))))
-    (list:concat (map (fn ((Tuple _ notes)) (list:reverse notes)) entries)))
+    (list:concat (map (fn (#[_ notes]) (list:reverse notes)) entries)))
 
   (declare severity-rank (Severity -> UFix))
   (define (severity-rank severity)
@@ -264,7 +264,7 @@
 
   (declare store-for-range (DiagnosticStore * String * UFix * UFix -> List Diagnostic))
   (define (store-for-range store file start end)
-    (list:filter (fn (d) (overlaps-range? (.diagnostic-start d) (.diagnostic-end d) start end))
+    (list:filter ƒd.(overlaps-range? (.diagnostic-start d) (.diagnostic-end d) start end)
                  (store-for-file store file)))
 
   (declare better-at-position? (Diagnostic * Diagnostic -> Boolean))
@@ -306,10 +306,10 @@
 
   (declare store-announcement-count (DiagnosticStore -> Integer))
   (define (store-announcement-count store)
-    (let requests = (the (List (Tuple Integer DiagnosticRequest))
+    (let requests = (the (List #[Integer DiagnosticRequest])
                          (iter:collect! (hm:entries (cell:read (.store-requests store))))))
     (rec count ((requests requests) (total 0))
       (match requests
         ((Nil) total)
-        ((Cons (Tuple _ request) rest)
+        ((Cons #[_ request] rest)
          (count rest (+ total (hm:count (.request-announcements request)))))))))

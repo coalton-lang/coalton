@@ -215,7 +215,7 @@ Returns True if size changed."
   (declare %loop (term:Terminal * (List DebugEntry) -> Void))
   (define (%loop term entries)
     (match (term:terminal-poll-input! term (Some 200))
-      ((Tuple bytes events)
+      (#[bytes events]
        (let resized = (%sync-size! term))
        (cond
          ((and (vec:empty? bytes) (list:null? events))

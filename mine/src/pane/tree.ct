@@ -53,7 +53,7 @@
     (root          (Cell (Optional TreeNode)))
     (selected      (Cell UFix))                          ; tree section selection
     (scroll        (Cell UFix))                          ; tree section scroll
-    (open-files    (Cell (List (Tuple String String))))   ; (display-name, path)
+    (open-files    (Cell (List #[String String])))       ; (display-name, path)
     (open-selected (Cell UFix))                          ; open files section selection
     (open-scroll   (Cell UFix))                          ; open files section scroll
     (in-open-sec   (Cell Boolean)))                      ; True = focus in open files
@@ -125,7 +125,7 @@ When a project tree exists, returns a fixed height so the tree never shifts."
 
   ;;; Open files management
 
-  (declare tree-pane-open-files (TreePane -> (List (Tuple String String))))
+  (declare tree-pane-open-files (TreePane -> (List #[String String])))
   (define (tree-pane-open-files tp)
     (cell:read (.open-files tp)))
 
@@ -133,9 +133,9 @@ When a project tree exists, returns a fixed height so the tree never shifts."
   (define (tree-pane-add-open-file! tp display-name fpath)
     "Add a loose file to the open files list (no duplicates by path)."
     (let existing = (cell:read (.open-files tp)))
-    (let already = (list:any (fn (entry) (== (snd entry) fpath)) existing))
+    (let already = (list:any ƒe.(== (snd e) fpath) existing))
     (unless already
-      (cell:write! (.open-files tp) (Cons (Tuple display-name fpath) existing))
+      (cell:write! (.open-files tp) (Cons #[display-name fpath] existing))
       ;; Adjust open-selected since we prepended at index 0
       ;; Only shift if there were already files (otherwise keep at 0 for the new file)
       (unless (== existing Nil)
@@ -147,8 +147,7 @@ When a project tree exists, returns a fixed height so the tree never shifts."
   (define (tree-pane-remove-open-file! tp fpath)
     "Remove a loose file by path."
     (cell:write! (.open-files tp)
-                 (list:filter (fn (entry) (not (== (snd entry) fpath)))
-                              (cell:read (.open-files tp))))
+                 (list:filter ƒe.(not (== (snd e) fpath)) (cell:read (.open-files tp))))
     ;; Clamp open-selected to bounds
     (let new-count = (length (cell:read (.open-files tp))))
     (when (and (> (cell:read (.open-selected tp)) 0)
@@ -178,8 +177,7 @@ When a project tree exists, returns a fixed height so the tree never shifts."
       ((TreeDir name children expanded)
        (Cons (FlatRow depth name True expanded "" False)
              (if expanded
-                 (concatmap (fn (child) (flatten-node child (+ depth 1)))
-                            children)
+                 (concatmap ƒc.(flatten-node c (+ depth 1)) children)
                  Nil)))))
 
   (declare flatten-tree (Optional TreeNode -> (List FlatRow)))
@@ -188,16 +186,16 @@ When a project tree exists, returns a fixed height so the tree never shifts."
       ((None) Nil)
       ((Some node) (flatten-node node 0))))
 
-  (declare %flatten-open-files ((List (Tuple String String)) -> (List FlatRow)))
+  (declare %flatten-open-files ((List #[String String]) -> (List FlatRow)))
   (define (%flatten-open-files files)
     "Convert open files list to FlatRows at depth 0, with number prefixes 1-9."
     (%flatten-open-files-aux files 1))
 
-  (declare %flatten-open-files-aux ((List (Tuple String String)) * UFix -> (List FlatRow)))
+  (declare %flatten-open-files-aux ((List #[String String]) * UFix -> (List FlatRow)))
   (define (%flatten-open-files-aux files num)
     (match files
       ((Nil) Nil)
-      ((Cons (Tuple name path) rest)
+      ((Cons #[name path] rest)
        (let prefix = (if (<= num 9)
                          (lisp (-> String) (num name)
                            (cl:format cl:nil "~D: ~A" num name))
@@ -266,31 +264,31 @@ When a project tree exists, returns a fixed height so the tree never shifts."
 
   ;;; Expand / collapse
 
-  (declare toggle-at-index (TreeNode * UFix * UFix -> (Tuple TreeNode UFix)))
+  (declare toggle-at-index (TreeNode * UFix * UFix -> #[TreeNode UFix]))
   (define (toggle-at-index node idx counter)
     (match node
       ((TreeFile name fpath)
-       (Tuple (TreeFile name fpath) (+ counter 1)))
+       #[(TreeFile name fpath) (+ counter 1)])
       ((TreeDir name children expanded)
        (cond
          ((== counter idx)
-          (Tuple (TreeDir name children (not expanded)) (+ counter 1)))
+          #[(TreeDir name children (not expanded)) (+ counter 1)])
          (expanded
           (match (toggle-children children idx (+ counter 1))
-            ((Tuple new-children final-counter)
-             (Tuple (TreeDir name new-children expanded) final-counter))))
-         (True (Tuple (TreeDir name children expanded) (+ counter 1)))))))
+            (#[new-children final-counter]
+             #[(TreeDir name new-children expanded) final-counter])))
+         (True #[(TreeDir name children expanded) (+ counter 1)])))))
 
-  (declare toggle-children ((List TreeNode) * UFix * UFix -> (Tuple (List TreeNode) UFix)))
+  (declare toggle-children ((List TreeNode) * UFix * UFix -> #[(List TreeNode) UFix]))
   (define (toggle-children children idx counter)
     (match children
-      ((Nil) (Tuple Nil counter))
+      ((Nil) #[Nil counter])
       ((Cons child rest)
        (match (toggle-at-index child idx counter)
-         ((Tuple new-child new-counter)
+         (#[new-child new-counter]
           (match (toggle-children rest idx new-counter)
-            ((Tuple new-rest final-counter)
-             (Tuple (Cons new-child new-rest) final-counter))))))))
+            (#[new-rest final-counter]
+             #[(Cons new-child new-rest) final-counter])))))))
 
   (declare tree-pane-toggle-expand! (TreePane -> Void))
   (define (tree-pane-toggle-expand! tp)
@@ -300,36 +298,36 @@ When a project tree exists, returns a fixed height so the tree never shifts."
         ((None) (values))
         ((Some node)
          (match (toggle-at-index node (cell:read (.selected tp)) 0)
-           ((Tuple new-root ___)
+           (#[new-root ___]
             (cell:write! (.root tp) (Some new-root))
             (values)))))))
 
   ;;; Selected node queries
 
-  (declare %node-at-index (TreeNode * UFix * UFix -> (Tuple (Optional TreeNode) UFix)))
+  (declare %node-at-index (TreeNode * UFix * UFix -> #[(Optional TreeNode) UFix]))
   (define (%node-at-index node idx counter)
     (match node
       ((TreeFile name fpath)
        (if (== counter idx)
-           (Tuple (Some (TreeFile name fpath)) (+ counter 1))
-           (Tuple None (+ counter 1))))
+           #[(Some (TreeFile name fpath)) (+ counter 1)]
+           #[None (+ counter 1)]))
       ((TreeDir name children expanded)
        (cond
          ((== counter idx)
-          (Tuple (Some (TreeDir name children expanded)) (+ counter 1)))
+          #[(Some (TreeDir name children expanded)) (+ counter 1)])
          (expanded
           (%nodes-at-index children idx (+ counter 1)))
-         (True (Tuple None (+ counter 1)))))))
+         (True #[None (+ counter 1)])))))
 
-  (declare %nodes-at-index ((List TreeNode) * UFix * UFix -> (Tuple (Optional TreeNode) UFix)))
+  (declare %nodes-at-index ((List TreeNode) * UFix * UFix -> #[(Optional TreeNode) UFix]))
   (define (%nodes-at-index children idx counter)
     (match children
-      ((Nil) (Tuple None counter))
+      ((Nil) #[None counter])
       ((Cons child rest)
        (match (%node-at-index child idx counter)
-         ((Tuple (Some found) new-counter)
-          (Tuple (Some found) new-counter))
-         ((Tuple (None) new-counter)
+         (#[(Some found) new-counter]
+          #[(Some found) new-counter])
+         (#[(None) new-counter]
           (%nodes-at-index rest idx new-counter))))))
 
   (declare tree-pane-selected-node (TreePane -> Optional TreeNode))
@@ -342,7 +340,7 @@ When a project tree exists, returns a fixed height so the tree never shifts."
        (let files = (cell:read (.open-files tp)))
        (if (< sel (length files))
            (match (list:nth sel files)
-             ((Tuple name fpath) (Some (TreeFile name fpath))))
+             (#[name fpath] (Some (TreeFile name fpath))))
            None))
       ;; In tree section (or open section is empty -> fall back to tree)
       (True
@@ -350,7 +348,7 @@ When a project tree exists, returns a fixed height so the tree never shifts."
          ((None) None)
          ((Some root-node)
           (match (%node-at-index root-node (cell:read (.selected tp)) 0)
-            ((Tuple result ____) result)))))))
+            (#[result ____] result)))))))
 
   (declare tree-pane-selected-path (TreePane -> Optional String))
   (define (tree-pane-selected-path tp)
@@ -387,7 +385,7 @@ Returns Some path for files, Some empty-string for dirs, None for miss."
        (let idx = (+ (cell:read (.open-scroll tp)) (- row 1)))
        (cell:write! (.open-selected tp) idx)
        (match (list:nth idx (cell:read (.open-files tp)))
-         ((Tuple _name fpath) (Some fpath))))
+         (#[_name fpath] (Some fpath))))
       ;; Click in open files section - empty area
       ((< row (+ 1 open-h))
        (when (> (length (cell:read (.open-files tp))) 0)
@@ -669,7 +667,7 @@ hidden while the pane was shorter reappear when it grows."
       (render:draw-scrollbar scr sb-col (.rect-y tree-rect) tree-h (length tree-rows) tree-scr
                              track-s thumb-s)))
 
-  (declare tree-pane-open-scrollbar (TreePane * UFix -> Optional (Tuple UFix UFix)))
+  (declare tree-pane-open-scrollbar (TreePane * UFix -> Optional #[UFix UFix]))
   (define (tree-pane-open-scrollbar tp height)
     "Return the first row, within a pane of HEIGHT rows, and the length of the
 Open Files scrollbar, if that section has more files than rows."
@@ -677,10 +675,10 @@ Open Files scrollbar, if that section has more files than rows."
     (let content-h = (if (> height chrome) (- height chrome) 0))
     (let open-h = (%open-section-height tp content-h))
     (if (and (> open-h 0) (> (length (cell:read (.open-files tp))) open-h))
-        (Some (Tuple 1 open-h))
+        (Some #[1 open-h])
         None))
 
-  (declare tree-pane-tree-scrollbar (TreePane * UFix -> Optional (Tuple UFix UFix)))
+  (declare tree-pane-tree-scrollbar (TreePane * UFix -> Optional #[UFix UFix]))
   (define (tree-pane-tree-scrollbar tp height)
     "Return the first row, within a pane of HEIGHT rows, and the length of the
 Project Tree scrollbar, if that section has more rows than fit."
@@ -689,7 +687,7 @@ Project Tree scrollbar, if that section has more rows than fit."
     (let open-h = (%open-section-height tp content-h))
     (let tree-h = (if (> content-h open-h) (- content-h open-h) 0))
     (if (and (> tree-h 0) (> (length (flatten-tree (cell:read (.root tp)))) tree-h))
-        (Some (Tuple (+ chrome open-h) tree-h))
+        (Some #[(+ chrome open-h) tree-h])
         None))
 
   (declare tree-pane-drag-open-scrollbar! (TreePane * UFix * UFix -> Void))
@@ -732,7 +730,7 @@ top file shown, as dragging the Project Tree scrollbar does."
   ;;; Collapsed strip rendering
 
   (declare %find-current-file-index
-    ((List (Tuple String String)) * (Optional String) * UFix -> (Optional UFix)))
+    ((List #[String String]) * (Optional String) * UFix -> (Optional UFix)))
   (define (%find-current-file-index files current-path idx)
     "Find the 0-based index of CURRENT-PATH in the open files list."
     (match current-path
@@ -740,7 +738,7 @@ top file shown, as dragging the Project Tree scrollbar does."
       ((Some path)
        (match files
          ((Nil) None)
-         ((Cons (Tuple _ fpath) rest)
+         ((Cons #[_ fpath] rest)
           (if (== fpath path)
               (Some idx)
               (%find-current-file-index rest (Some path) (+ idx 1))))))))

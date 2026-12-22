@@ -218,7 +218,7 @@ in a package matching SYSTEM-NAME."
     (%draw-progress term lines done?)
     (term:terminal-flush term)
     (when done?
-      (dialogs:wait-for-dismiss term (fn (t) (%draw-progress t lines True)))))
+      (dialogs:wait-for-dismiss term ƒt.(%draw-progress t lines True))))
 
   (declare run! (term:Terminal * String * String * String * String * lifecycle:CompilerMode * List String -> Result String String))
   (define (run! term asd output log-path entry mode project-roots)

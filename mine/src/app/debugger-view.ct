@@ -58,7 +58,7 @@
     (let restarts = (msg:debugger-restarts snapshot))
     (let lines = (str:split #\Newline (msg:debugger-condition snapshot)))
     (list:concat
-     [(list:concatMap (fn (line) (wrap-line line columns)) lines)
+     [(list:concatMap ƒs.(wrap-line s columns) lines)
       [(TextRow "" text-style) (TextRow "  Restarts:" header-style)]
       (choice-rows restarts 0 restart-label restart-style)
       [(TextRow "  " header-style) (TextRow "  Backtrace:" header-style)]

@@ -80,7 +80,7 @@
     "Read the absolute buffer position of the cursor."
     (cell:read (.pos cs)))
 
-  (declare cursor-line-col (CursorState * gap:GapBuffer -> (Tuple UFix UFix)))
+  (declare cursor-line-col (CursorState * gap:GapBuffer -> #[UFix UFix]))
   (define (cursor-line-col cs gb)
     "Return the (line, column) of the cursor in the given gap buffer."
     (gap:gap-pos-to-line-col gb (cursor-position cs)))
@@ -103,7 +103,7 @@
   (define (update-target-col-from-pos! cs gb)
     "Update target-col to match the current visual column (tab-aware)."
     (match (gap:gap-pos-to-line-col gb (cursor-position cs))
-      ((Tuple line col)
+      (#[line col]
        (let text = (gap:gap-line-text gb line))
        (let tab-w = (lisp (-> UFix) () mine/buffer/gap::*tab-width*))
        (set-target-col! cs (gap:visual-col text col tab-w)))))
@@ -200,7 +200,7 @@
   (define (cursor-move-up! gb cs)
     "Move cursor up one line, preserving the visual target column."
     (match (gap:gap-pos-to-line-col gb (cursor-position cs))
-      ((Tuple line _col)
+      (#[line _col]
        (when (> line 0)
          (let prev-line = (- line 1))
          (let prev-start = (gap:gap-line-to-pos gb prev-line))
@@ -214,7 +214,7 @@
   (define (cursor-move-down! gb cs)
     "Move cursor down one line, preserving the visual target column."
     (match (gap:gap-pos-to-line-col gb (cursor-position cs))
-      ((Tuple line _col)
+      (#[line _col]
        (let total-lines = (gap:gap-line-count gb))
        (when (< (+ line 1) total-lines)
          (let next-line = (+ line 1))
@@ -231,7 +231,7 @@
   (define (cursor-move-to-line-start! gb cs)
     "Move cursor to the start of the current line."
     (match (gap:gap-pos-to-line-col gb (cursor-position cs))
-      ((Tuple line _col)
+      (#[line _col]
        (set-pos! cs (gap:gap-line-to-pos gb line))
        (update-target-col-from-pos! cs gb))))
 
@@ -239,7 +239,7 @@
   (define (cursor-move-to-line-end! gb cs)
     "Move cursor to the end of the current line (before newline)."
     (match (gap:gap-pos-to-line-col gb (cursor-position cs))
-      ((Tuple line _col)
+      (#[line _col]
        (let line-start = (gap:gap-line-to-pos gb line))
        (let line-text = (gap:gap-line-text gb line))
        (let line-len = (str:length line-text))
@@ -269,7 +269,7 @@ Note: caller should clamp new-pos to buffer length."
   (define (cursor-move-page-up! gb cs height)
     "Move cursor up by `height` lines."
     (match (gap:gap-pos-to-line-col gb (cursor-position cs))
-      ((Tuple line _col)
+      (#[line _col]
        (let target-line = (if (>= line height) (- line height) 0))
        (let target-start = (gap:gap-line-to-pos gb target-line))
        (let target-text = (gap:gap-line-text gb target-line))
@@ -282,7 +282,7 @@ Note: caller should clamp new-pos to buffer length."
   (define (cursor-move-page-down! gb cs height)
     "Move cursor down by `height` lines."
     (match (gap:gap-pos-to-line-col gb (cursor-position cs))
-      ((Tuple line _col)
+      (#[line _col]
        (let total-lines = (gap:gap-line-count gb))
        (let target-line = (min (+ line height) (- total-lines 1)))
        (let target-start = (gap:gap-line-to-pos gb target-line))

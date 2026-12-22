@@ -311,9 +311,9 @@ and character literals."
   (define (%escaped-quote-before? gb pos)
     "True if the two chars before POS are an escaped string quote."
     (and (> pos 1)
-         (match (Tuple (gap:gap-char-at gb (- pos 2))
-                       (gap:gap-char-at gb (- pos 1)))
-           ((Tuple (Some #\\) (Some #\"))
+         (match #[(gap:gap-char-at gb (- pos 2))
+                  (gap:gap-char-at gb (- pos 1))]
+           (#[(Some #\\) (Some #\")]
             (%escaped-at? gb (- pos 1) False))
            (_ False))))
 
@@ -321,9 +321,9 @@ and character literals."
   (define (%escaped-quote-at? gb pos)
     "True if POS is the backslash starting an escaped string quote."
     (and (< (+ pos 1) (gap:gap-length gb))
-         (match (Tuple (gap:gap-char-at gb pos)
-                       (gap:gap-char-at gb (+ pos 1)))
-           ((Tuple (Some #\\) (Some #\"))
+         (match #[(gap:gap-char-at gb pos)
+                  (gap:gap-char-at gb (+ pos 1))]
+           (#[(Some #\\) (Some #\")]
             (%escaped-at? gb (+ pos 1) False))
            (_ False))))
 
@@ -351,7 +351,7 @@ and character literals."
   (define (record-delete! buffer start end cursor-before)
     (let gb = (buf:buffer-gap buffer))
     (match (gap:gap-expand-range-to-editor-units gb start end)
-      ((Tuple del-start del-end)
+      (#[del-start del-end]
        (when (> del-end del-start)
          (buf:buffer-replace-range! buffer (buf:buffer-undo buffer)
                                     del-start del-end "" cursor-before del-start)
@@ -387,7 +387,7 @@ and character literals."
     "Insert \"()\" with cursor between the parens.
 Inside strings or line comments, insert a literal open paren."
     (undo:with-undo-group! (buf:buffer-undo buffer)
-      (fn () (cursor:cursor-position cs))
+      ƒ.(cursor:cursor-position cs)
       (fn ()
         (let gb = (buf:buffer-gap buffer))
         (let p = (cursor:cursor-position cs))
@@ -406,7 +406,7 @@ Inside strings or line comments, insert a literal open paren."
     "Move past the closing paren of the enclosing form.
 Inside strings or line comments, insert a literal close paren."
     (undo:with-undo-group! (buf:buffer-undo buffer)
-      (fn () (cursor:cursor-position cs))
+      ƒ.(cursor:cursor-position cs)
       (fn ()
         (let gb = (buf:buffer-gap buffer))
         (let p = (cursor:cursor-position cs))
@@ -437,7 +437,7 @@ Inside strings or line comments, insert a literal close paren."
     "Insert \"[]\" with cursor between the brackets.
 Inside strings or line comments, insert a literal open bracket."
     (undo:with-undo-group! (buf:buffer-undo buffer)
-      (fn () (cursor:cursor-position cs))
+      ƒ.(cursor:cursor-position cs)
       (fn ()
         (let gb = (buf:buffer-gap buffer))
         (let p = (cursor:cursor-position cs))
@@ -503,7 +503,7 @@ Inside strings or line comments, insert a literal close bracket."
     "Insert a pair of double-quotes, escape quotes inside strings,
 or move past a closing string quote."
     (undo:with-undo-group! (buf:buffer-undo buffer)
-      (fn () (cursor:cursor-position cs))
+      ƒ.(cursor:cursor-position cs)
       (fn ()
         (let gb = (buf:buffer-gap buffer))
         (let p = (cursor:cursor-position cs))
@@ -534,7 +534,7 @@ or move past a closing string quote."
     "Delete backward, preserving paren/string balance.
 Inside strings, parens are treated as normal characters."
     (undo:with-undo-group! (buf:buffer-undo buffer)
-      (fn () (cursor:cursor-position cs))
+      ƒ.(cursor:cursor-position cs)
       (fn ()
         (let gb = (buf:buffer-gap buffer))
         (let raw-p = (cursor:cursor-position cs))
@@ -652,7 +652,7 @@ Inside strings, parens are treated as normal characters."
   (define (paredit-backspace-word! buffer cs)
     "Delete backward to the previous word boundary without deleting delimiters."
     (undo:with-undo-group! (buf:buffer-undo buffer)
-      (fn () (cursor:cursor-position cs))
+      ƒ.(cursor:cursor-position cs)
       (fn ()
         (let gb = (buf:buffer-gap buffer))
         (let probe = (cursor:cursor-new))
@@ -665,7 +665,7 @@ Inside strings, parens are treated as normal characters."
     "Delete forward, preserving paren/string balance.
 Inside strings, parens are treated as normal characters."
     (undo:with-undo-group! (buf:buffer-undo buffer)
-      (fn () (cursor:cursor-position cs))
+      ƒ.(cursor:cursor-position cs)
       (fn ()
         (let gb = (buf:buffer-gap buffer))
         (let raw-p = (cursor:cursor-position cs))
@@ -775,16 +775,16 @@ Inside strings, parens are treated as normal characters."
     (%ensure-syntax-map! gb)
     (%scan-enclosing-list-open gb p 0 0))
 
-  (declare %current-delimiter-open (gap:GapBuffer * UFix -> Optional (Tuple UFix Char)))
+  (declare %current-delimiter-open (gap:GapBuffer * UFix -> Optional #[UFix Char]))
   (define (%current-delimiter-open gb p)
     "Find the current delimiter at point, preferring strings over lists."
     (match (%current-string-open gb p)
-      ((Some open-pos) (Some (Tuple open-pos #\")))
+      ((Some open-pos) (Some #[open-pos #\"]))
       ((None)
        (match (%current-list-open gb p)
          ((Some open-pos)
           (match (gap:gap-char-at gb open-pos)
-            ((Some open-ch) (Some (Tuple open-pos open-ch)))
+            ((Some open-ch) (Some #[open-pos open-ch]))
             ((None) None)))
          ((None) None)))))
 
@@ -819,8 +819,8 @@ Inside strings, parens are treated as normal characters."
   (declare %needs-space-between? (Optional Char * Optional Char -> Boolean))
   (define (%needs-space-between? left-ch right-ch)
     "True when adjacent characters would merge two sexps without a space."
-    (match (Tuple left-ch right-ch)
-      ((Tuple (Some left) (Some right))
+    (match #[left-ch right-ch]
+      (#[(Some left) (Some right)]
        (and (not (delimiter? left))
             (not (delimiter? right))))
       (_ False)))
@@ -840,7 +840,7 @@ instead of collapsing it to a space."
       ((%string-contains-newline? between-ws) between-ws)
       (True fallback)))
 
-  (declare paredit-forward-join-newline-range (gap:GapBuffer * UFix -> Optional (Tuple UFix UFix)))
+  (declare paredit-forward-join-newline-range (gap:GapBuffer * UFix -> Optional #[UFix UFix]))
   (define (paredit-forward-join-newline-range gb p)
     "Return the buffer span touched by a forward join when it preserves a newline."
     (match (%current-list-open gb p)
@@ -860,14 +860,14 @@ instead of collapsing it to a space."
              (let fallback-separator = (if (> tail-start (+ open-pos 1)) " " ""))
              (let separator = (%forward-join-separator tail-ws between-ws fallback-separator))
              (if (%string-contains-newline? separator)
-                 (Some (Tuple tail-start after-next))
+                 (Some #[tail-start after-next])
                  None))))))))
 
   (declare paredit-forward-join! (buf:Buffer * cursor:CursorState -> Void))
   (define (paredit-forward-join! buffer cs)
     "Move the closing delimiter of the enclosing form past the next sexp."
     (undo:with-undo-group! (buf:buffer-undo buffer)
-      (fn () (cursor:cursor-position cs))
+      ƒ.(cursor:cursor-position cs)
       (fn ()
         (let gb = (buf:buffer-gap buffer))
         (let p = (cursor:cursor-position cs))
@@ -903,7 +903,7 @@ instead of collapsing it to a space."
   (define (paredit-forward-leave! buffer cs)
     "Move the closing delimiter of the enclosing form before the last sexp."
     (undo:with-undo-group! (buf:buffer-undo buffer)
-      (fn () (cursor:cursor-position cs))
+      ƒ.(cursor:cursor-position cs)
       (fn ()
         (let gb = (buf:buffer-gap buffer))
         (let p = (cursor:cursor-position cs))
@@ -935,7 +935,7 @@ instead of collapsing it to a space."
   (define (paredit-backward-join! buffer cs)
     "Move the opening delimiter of the enclosing form past the previous sexp."
     (undo:with-undo-group! (buf:buffer-undo buffer)
-      (fn () (cursor:cursor-position cs))
+      ƒ.(cursor:cursor-position cs)
       (fn ()
         (let gb = (buf:buffer-gap buffer))
         (let p = (cursor:cursor-position cs))
@@ -971,7 +971,7 @@ instead of collapsing it to a space."
   (define (paredit-backward-leave! buffer cs)
     "Move the opening delimiter of the enclosing form past the first sexp."
     (undo:with-undo-group! (buf:buffer-undo buffer)
-      (fn () (cursor:cursor-position cs))
+      ƒ.(cursor:cursor-position cs)
       (fn ()
         (let gb = (buf:buffer-gap buffer))
         (let p = (cursor:cursor-position cs))
@@ -1011,13 +1011,13 @@ instead of collapsing it to a space."
   (define (paredit-shed! buffer cs)
     "Remove the enclosing delimiters, shedding contents into parent."
     (undo:with-undo-group! (buf:buffer-undo buffer)
-      (fn () (cursor:cursor-position cs))
+      ƒ.(cursor:cursor-position cs)
       (fn ()
         (let gb = (buf:buffer-gap buffer))
         (let p = (cursor:cursor-position cs))
         (match (%current-delimiter-open gb p)
           ((None) (values))
-          ((Some (Tuple open-pos _open-ch))
+          ((Some #[open-pos _open-ch])
            (match (%matching-close-for gb open-pos)
              ((None) (values))
              ((Some close-pos)
@@ -1054,14 +1054,14 @@ instead of collapsing it to a space."
   (define (paredit-split! buffer cs)
     "Split the current delimiter at point into two sibling forms."
     (undo:with-undo-group! (buf:buffer-undo buffer)
-      (fn () (cursor:cursor-position cs))
+      ƒ.(cursor:cursor-position cs)
       (fn ()
         (let gb = (buf:buffer-gap buffer))
         (let p = (cursor:cursor-position cs))
         (let buf-len = (gap:gap-length gb))
         (match (%current-delimiter-open gb p)
           ((None) (values))
-          ((Some (Tuple open-pos open-ch))
+          ((Some #[open-pos open-ch])
            (match (%matching-close-for gb open-pos)
              ((None) (values))
              ((Some close-pos)
@@ -1088,13 +1088,13 @@ instead of collapsing it to a space."
   (define (paredit-delete-enclosing! buffer cs)
     "Delete the enclosing S-expression including its delimiters."
     (undo:with-undo-group! (buf:buffer-undo buffer)
-      (fn () (cursor:cursor-position cs))
+      ƒ.(cursor:cursor-position cs)
       (fn ()
         (let gb = (buf:buffer-gap buffer))
         (let p = (cursor:cursor-position cs))
         (match (%current-delimiter-open gb p)
           ((None) (values))
-          ((Some (Tuple open-pos _open-ch))
+          ((Some #[open-pos _open-ch])
            (match (%matching-close-for gb open-pos)
              ((None) (values))
              ((Some close-pos)

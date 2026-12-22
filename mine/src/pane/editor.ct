@@ -65,16 +65,16 @@
     "Immutable inputs for one editor render pass."
     (erc-mode buf:BufferMode)
     (erc-spans (List RenderSpan))
-    (erc-quick (Optional (Tuple UFix UFix)))
+    (erc-quick (Optional #[UFix UFix]))
     (erc-search (Optional find:Search)))
 
   (define-struct LineRenderContext
     (lrc-editor EditorRenderContext)
     (lrc-spans (List RenderSpan))
-    (lrc-parens (Optional (Tuple UFix UFix)))
+    (lrc-parens (Optional #[UFix UFix]))
     (lrc-next-match (Cell UFix)))
 
-  (declare line-render-context (EditorRenderContext * UFix * UFix * Optional (Tuple UFix UFix) -> LineRenderContext))
+  (declare line-render-context (EditorRenderContext * UFix * UFix * Optional #[UFix UFix] -> LineRenderContext))
   (define (line-render-context context start end parens)
     (LineRenderContext context
       (list:filter (fn (span)
@@ -86,7 +86,7 @@
 
   (declare line-diagnostic-rank (LineRenderContext -> UFix))
   (define (line-diagnostic-rank context)
-    (fold (fn (rank span) (max rank (.rs-rank span))) 0 (.lrc-spans context)))
+    (fold ƒrs.(max r (.rs-rank s)) 0 (.lrc-spans context)))
 
   (declare render-lexer-mode (buf:BufferMode -> UFix))
   (define (render-lexer-mode mode)
@@ -141,7 +141,7 @@
     (cell:write! (.rendered-lines ep) (vec:new))
     (values))
 
-  (declare editor-pane-cursor-position (EditorPane * gap:GapBuffer * cursor:CursorState * wt:Rect -> Optional (Tuple UFix UFix)))
+  (declare editor-pane-cursor-position (EditorPane * gap:GapBuffer * cursor:CursorState * wt:Rect -> Optional #[UFix UFix]))
   (define (editor-pane-cursor-position ep gb cs rect)
     "Return the visible cursor in screen coordinates, using the actual pane rectangle."
     (let gutter = (editor-pane-gutter-width ep gb))
@@ -151,7 +151,7 @@
     (let wrap-w = (if (editor-pane-line-wrap? ep) text-width 0))
     (let tab-w = (lisp (-> UFix) () mine/buffer/gap::*tab-width*))
     (match (cursor:cursor-line-col cs gb)
-      ((Tuple line col)
+      (#[line col]
        (let scroll-row = (editor-pane-scroll-row ep))
        (when (< line scroll-row) (return None))
        (let raw-row = (cursor-screen-row-offset gb scroll-row line col wrap-w tab-w))
@@ -165,23 +165,23 @@
        (if (or (>= row (.rect-height rect))
                (or (< vcol origin) (>= (- vcol origin) text-width)))
            None
-           (Some (Tuple (+ (+ (.rect-x rect) gutter) (- vcol origin))
-                        (+ (.rect-y rect) row)))))))
+           (Some #[(+ (+ (.rect-x rect) gutter) (- vcol origin))
+                   (+ (.rect-y rect) row)])))))
 
-  (declare editor-pane-completion-anchor (EditorPane * gap:GapBuffer * cursor:CursorState * wt:Rect * String -> Optional (Tuple UFix UFix)))
+  (declare editor-pane-completion-anchor (EditorPane * gap:GapBuffer * cursor:CursorState * wt:Rect * String -> Optional #[UFix UFix]))
   (define (editor-pane-completion-anchor ep gb cs rect prefix)
     (match (editor-pane-cursor-position ep gb cs rect)
       ((None) None)
-      ((Some (Tuple x y))
+      ((Some #[x y])
        (match (cursor:cursor-line-col cs gb)
-         ((Tuple line col)
+         (#[line col]
           (let tab-w = (lisp (-> UFix) () mine/buffer/gap::*tab-width*))
           (let text = (gap:gap-line-text gb line))
           (let prefix-start = (if (>= col (str:length prefix)) (- col (str:length prefix)) 0))
           (let prefix-width = (- (gap:visual-col text col tab-w)
                                 (gap:visual-col text prefix-start tab-w)))
           (let left = (+ (.rect-x rect) (editor-pane-gutter-width ep gb)))
-          (Some (Tuple (if (> (- x left) prefix-width) (- x prefix-width) left) y)))))))
+          (Some #[(if (> (- x left) prefix-width) (- x prefix-width) left) y]))))))
 
   (declare editor-pane-new (Void -> EditorPane))
   (define (editor-pane-new)
@@ -411,22 +411,22 @@ cursor at (CUR-LINE, CUR-COL). WRAP-W=0 disables wrapping."
        (let pts = (wrap-points text wrap-w tab-w))
        (+ above (segment-for-col pts cur-col)))))
 
-  (declare %segment-bounds ((vec:Vector UFix) * UFix -> (Tuple UFix UFix)))
+  (declare %segment-bounds ((vec:Vector UFix) * UFix -> #[UFix UFix]))
   (define (%segment-bounds pts seg)
     "Return (start, end) char offsets of segment SEG from wrap-points PTS."
     (let s = (lisp (-> UFix) (pts seg) (cl:aref pts seg)))
     (let e = (lisp (-> UFix) (pts seg) (cl:aref pts (cl:1+ seg))))
-    (Tuple s e))
+    #[s e])
 
-  (declare wrapped-line-and-segment (Vector UFix * UFix -> Tuple UFix UFix))
+  (declare wrapped-line-and-segment (Vector UFix * UFix -> #[UFix UFix]))
   (define (wrapped-line-and-segment rows row)
     ;; The first start strictly after ROW belongs to the following line.
     (let line = (- (find:lower-bound rows (+ row 1)) 1))
-    (Tuple line (- row (vec:index-unsafe line rows))))
+    #[line (- row (vec:index-unsafe line rows))])
 
   (declare screen-row-to-line-seg
     (gap:GapBuffer * UFix * UFix * UFix * UFix
-     -> (Optional (Tuple4 UFix UFix UFix UFix))))
+     -> (Optional #[UFix UFix UFix UFix])))
   (define (screen-row-to-line-seg gb sr target-row wrap-w tab-w)
     "Given viewport scroll-row SR and a row offset TARGET-ROW, return
 (line, seg-char-start, seg-char-end, seg-start-vcol) for the content at
@@ -441,18 +441,18 @@ disables wrapping (segment is the whole line)."
          (True
           (let text = (gap:gap-line-text gb ln))
           (let tl = (lisp (-> UFix) (text) (cl:length text)))
-          (Some (Tuple4 ln 0 tl 0)))))
+          (Some #[ln 0 tl 0]))))
       ((>= sr line-count) None)
       (True
        (let rows = (wrapped-row-starts gb wrap-w tab-w))
        (let origin = (vec:index-unsafe sr rows))
        (when (>= target-row (- (vec:last-unsafe rows) origin)) (return None))
        (match (wrapped-line-and-segment rows (+ origin target-row))
-         ((Tuple line segment)
+         (#[line segment]
           (let text = (gap:gap-line-text gb line))
           (match (%segment-bounds (wrap-points text wrap-w tab-w) segment)
-            ((Tuple start end)
-             (Some (Tuple4 line start end (gap:visual-col text start tab-w))))))))))
+            (#[start end]
+             (Some #[line start end (gap:visual-col text start tab-w)]))))))))
 
   ;;; Wrap-aware vertical movement
 
@@ -498,7 +498,7 @@ disables wrapping (segment is the whole line)."
        (let rows = (wrapped-row-starts gb width tab-width))
        (let target = (min row (- (vec:last-unsafe rows) 1)))
        (match (wrapped-line-and-segment rows target)
-         ((Tuple line segment)
+         (#[line segment]
           (cell:write! (.scroll-row ep) line)
           (cell:write! (.scroll-segment ep) segment)
           (values))))))
@@ -513,7 +513,7 @@ disables wrapping (segment is the whole line)."
     (let left = (+ (.rect-x rect) (editor-pane-gutter-width ep gb)))
     (let column = (if (>= x left) (- x left) 0))
     (match (screen-row-to-line-seg gb 0 row width tab-width)
-      ((Some (Tuple4 line start end origin))
+      ((Some #[line start end origin])
        (let target = (+ column (if (== width 0) (editor-pane-scroll-col ep) origin)))
        (let char = (gap:char-for-vcol (gap:gap-line-text gb line) target tab-width))
        (+ (gap:gap-line-to-pos gb line) (max start (min end char))))
@@ -530,7 +530,7 @@ disables wrapping (segment is the whole line)."
     (let width = (pane-wrap-width ep gb rect))
     (let tab-width = (lisp (-> UFix) () mine/buffer/gap::*tab-width*))
     (match (cursor:cursor-line-col cs gb)
-      ((Tuple line column)
+      (#[line column]
        (let current = (cursor-screen-row-offset gb 0 line column width tab-width))
        (let target-row = (max offset (min current (+ offset (- height 1)))))
        (unless (== target-row current)
@@ -538,7 +538,7 @@ disables wrapping (segment is the whole line)."
          (let current-origin = (wrap-seg-start-vcol gb line column width tab-width))
          (let target-x = (if (>= previous-target current-origin) (- previous-target current-origin) 0))
          (match (screen-row-to-line-seg gb 0 target-row width tab-width)
-           ((Some (Tuple4 target-line start end origin))
+           ((Some #[target-line start end origin])
             (let text = (gap:gap-line-text gb target-line))
             (let target-column = (if (== width 0) previous-target (+ origin target-x)))
             (let maximum = (if (and (< end (str:length text)) (> end start)) (- end 1) end))
@@ -561,7 +561,7 @@ preserve display-x stickiness across subsequent vertical moves."
     (let seg-count = (if (> n 1) (- n 1) 1))
     (let is-last = (== new-seg (- seg-count 1)))
     (match (%segment-bounds new-pts new-seg)
-      ((Tuple seg-start seg-end)
+      (#[seg-start seg-end]
        (let seg-start-vcol = (gap:visual-col new-text seg-start tab-w))
        (let desired-vcol = (+ seg-start-vcol tgt-disp-x))
        (let raw-col = (gap:char-for-vcol new-text desired-vcol tab-w))
@@ -580,12 +580,12 @@ preserve display-x stickiness across subsequent vertical moves."
 line, moves to last segment of previous line."
     (let tab-w = (lisp (-> UFix) () mine/buffer/gap::*tab-width*))
     (match (gap:gap-pos-to-line-col gb (cursor:cursor-position cs))
-      ((Tuple cur-line cur-col)
+      (#[cur-line cur-col]
        (let cur-text = (gap:gap-line-text gb cur-line))
        (let cur-pts = (wrap-points cur-text wrap-w tab-w))
        (let cur-seg = (segment-for-col cur-pts cur-col))
        (match (%segment-bounds cur-pts cur-seg)
-         ((Tuple cur-seg-start _)
+         (#[cur-seg-start _]
           (let cur-seg-start-vcol = (gap:visual-col cur-text cur-seg-start tab-w))
           (let tc = (cell:read (.target-col cs)))
           (let tgt-disp-x = (if (>= tc cur-seg-start-vcol)
@@ -611,14 +611,14 @@ line, moves to first segment of next line."
     (let tab-w = (lisp (-> UFix) () mine/buffer/gap::*tab-width*))
     (let line-count = (gap:gap-line-count gb))
     (match (gap:gap-pos-to-line-col gb (cursor:cursor-position cs))
-      ((Tuple cur-line cur-col)
+      (#[cur-line cur-col]
        (let cur-text = (gap:gap-line-text gb cur-line))
        (let cur-pts = (wrap-points cur-text wrap-w tab-w))
        (let cur-n = (vec:length cur-pts))
        (let cur-seg-count = (if (> cur-n 1) (- cur-n 1) 1))
        (let cur-seg = (segment-for-col cur-pts cur-col))
        (match (%segment-bounds cur-pts cur-seg)
-         ((Tuple cur-seg-start _)
+         (#[cur-seg-start _]
           (let cur-seg-start-vcol = (gap:visual-col cur-text cur-seg-start tab-w))
           (let tc = (cell:read (.target-col cs)))
           (let tgt-disp-x = (if (>= tc cur-seg-start-vcol)
@@ -744,7 +744,7 @@ scroll-col is pinned to 0 and vertical scroll is computed in screen rows."
               (some? (.erc-quick (.lrc-editor context))))
       (return False))
     (match (.lrc-parens context)
-      ((Some (Tuple a b))
+      ((Some #[a b])
        (when (or (and (>= a start) (< a end)) (and (>= b start) (< b end)))
          (return False)))
       ((None) (values)))
@@ -815,7 +815,7 @@ segments) and highlights the current visual row."
     (let paren-match =
       (let ((closing-before
               (if (> cur-pos 0)
-                  (map (fn (open-pos) (Tuple (- cur-pos 1) open-pos))
+                  (map ƒp.#[(- cur-pos 1) p]
                        (match (gap:gap-char-at gb (- cur-pos 1))
                          ((Some #\)) (paredit:scan-matching-open-paren gb (- cur-pos 1)))
                          ((Some #\]) (paredit:scan-matching-open-bracket gb (- cur-pos 1)))
@@ -824,7 +824,7 @@ segments) and highlights the current visual row."
         (match closing-before
           ((Some pair) (Some pair))
           ((None)
-           (map (fn (close-pos) (Tuple cur-pos close-pos))
+           (map ƒp.#[cur-pos p]
                 (match (gap:gap-char-at gb cur-pos)
                   ((Some #\() (paredit:find-matching-close gb cur-pos))
                   ((Some #\[) (paredit:scan-matching-bracket gb cur-pos))
@@ -960,7 +960,7 @@ segments) and highlights the current visual row."
             (cl:incf screen-row))))
       (cl:values))
     (match (editor-pane-cursor-position ep gb cs rect)
-      ((Some (Tuple x y)) (screen:screen-set-cursor scr y x))
+      ((Some #[x y]) (screen:screen-set-cursor scr y x))
       ((None) (screen:screen-hide-cursor scr))))
 
   (declare editor-pane-render-scrollbar (EditorPane * screen:Screen * wt:Rect * gap:GapBuffer -> Void))
@@ -1031,7 +1031,7 @@ segments) and highlights the current visual row."
   (define (%paren-match? context abs-pos)
     "True if ABS-POS is one of the matched bracket positions."
     (match (.lrc-parens context)
-      ((Some (Tuple a b)) (or (== abs-pos a) (== abs-pos b)))
+      ((Some #[a b]) (or (== abs-pos a) (== abs-pos b)))
       ((None) False)))
 
   (declare %diagnostic-rank-at (LineRenderContext * UFix -> UFix))
@@ -1049,7 +1049,7 @@ segments) and highlights the current visual row."
   (define (%quick-result-highlight? context abs-pos)
     "Return True when ABS-POS is inside the transient Quick Result range."
     (match (.erc-quick context)
-      ((Some (Tuple start end)) (and (>= abs-pos start) (< abs-pos end)))
+      ((Some #[start end]) (and (>= abs-pos start) (< abs-pos end)))
       ((None) False)))
 
   (declare %diagnostic-style (color:Style * UFix -> color:Style))

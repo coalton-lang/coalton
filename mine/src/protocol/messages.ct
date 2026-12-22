@@ -232,14 +232,14 @@
   (define (%decode-restart expr)
     (match expr
       ((wire:SList (Cons index (Cons (wire:SString name) (Cons (wire:SString report) (Nil)))))
-       (map (fn (number) (Restart number name report)) (%decode-ufix index)))
+       (map ƒn.(Restart n name report) (%decode-ufix index)))
       (_ None)))
 
   (declare %decode-frame (wire:SExpr -> Optional StackFrame))
   (define (%decode-frame expr)
     (match expr
       ((wire:SList (Cons index (Cons (wire:SString description) (Nil))))
-       (map (fn (number) (StackFrame number description)) (%decode-ufix index)))
+       (map ƒn.(StackFrame n description) (%decode-ufix index)))
       (_ None)))
 
   (declare %decode-return (List wire:SExpr -> Optional Response))
@@ -308,8 +308,7 @@
          ((== tag ":IO-REQUEST")
           (match fields
             ((Cons rid (Cons (wire:SString prompt) (Nil)))
-             (map (fn (request-id) (ResponseInput (InputRequest request-id prompt)))
-                  (%decode-request-id rid)))
+             (map ƒr.(ResponseInput (InputRequest r prompt)) (%decode-request-id rid)))
             (_ None)))
          ((== tag ":CONNECTION-LOST")
           (match fields ((Nil) (Some ResponseConnectionLost)) (_ None)))

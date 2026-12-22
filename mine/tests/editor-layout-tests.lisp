@@ -32,16 +32,16 @@
     [(.iv-scroll viewport) (.iv-cursor-row viewport)
      (.iv-cursor-col viewport) (.iv-line-scroll viewport)])
 
-  (declare viewport-cursor (input:InputWidget * wt:Rect -> Optional (Tuple UFix UFix)))
+  (declare viewport-cursor (input:InputWidget * wt:Rect -> Optional #[UFix UFix]))
   (define (viewport-cursor iw rect) (.iv-cursor (input:input-widget-viewport iw rect)))
 
   (declare highlight-index (mine/syntax/lexer:SourceHighlight -> Vector (List mine/syntax/context:SourceToken)))
   (define (highlight-index highlight) (.highlight-tails highlight))
 
-  (declare screen-cursor (screen:Screen -> Tuple UFix UFix))
+  (declare screen-cursor (screen:Screen -> #[UFix UFix]))
   (define (screen-cursor scr)
-    (Tuple (cell:read (.screen-cursor-col scr))
-           (cell:read (.screen-cursor-row scr))))
+    #[(cell:read (.screen-cursor-col scr))
+      (cell:read (.screen-cursor-row scr))])
 
   (declare screen-cell-background (screen:Screen * UFix * UFix -> color:Color))
   (define (screen-cell-background scr x y)
@@ -76,14 +76,15 @@
   (declare prompt-with-completions! (state:MineState -> mini:Minibuffer))
   (define (prompt-with-completions! st)
     (let mb = (.ms-minibuffer st))
-    (mini:minibuffer-prompt-with-completion! mb "> " "" (fn (_) (values))
-      (fn (text) (Tuple text ["界a" "b" "c" "d" "e"])))
+    (mini:minibuffer-prompt-with-completion! mb "> " ""
+                                             ƒ_.(values)
+                                             ƒs.#[s ["界a" "b" "c" "d" "e"]])
     (mini:minibuffer-set-footer-hint! mb "Hint")
     mb)
 
   (declare find-positions (state:MineState -> Optional (Vector UFix)))
   (define (find-positions st)
-    (map (fn (search) (.positions search))
+    (map ƒs.(.positions s)
          (cell:read (.find-results (.ms-minibuffer st))))))
 
 (named-readtables:in-readtable :standard)

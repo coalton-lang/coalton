@@ -21,7 +21,7 @@
   (declare resize-sequence-emits-resize? (Void -> Boolean))
   (define (resize-sequence-emits-resize?)
     (match (input:parse-input [27 91 56 59 52 48 59 49 50 48 116])
-      ((Tuple events remainder)
+      (#[events remainder]
        (and (== (vec:length remainder) 0)
             (match events
               ((Cons (input:IEvResize cols rows) (Nil))
@@ -31,7 +31,7 @@
   (declare resize-sequence-consumes-before-next-key? (Void -> Boolean))
   (define (resize-sequence-consumes-before-next-key?)
     (match (input:parse-input [27 91 56 59 52 48 59 49 50 48 116 97])
-      ((Tuple events remainder)
+      (#[events remainder]
        (and (== (vec:length remainder) 0)
             (match events
               ((Cons (input:IEvResize cols rows)
@@ -43,7 +43,7 @@
   (declare partial-resize-sequence-is-preserved? (Void -> Boolean))
   (define (partial-resize-sequence-is-preserved?)
     (match (input:parse-input [27 91 56 59 52])
-      ((Tuple events remainder)
+      (#[events remainder]
        (and (== (vec:length remainder) 5)
             (match events
               ((Nil) True)

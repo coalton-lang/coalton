@@ -64,7 +64,7 @@ If the file does not exist, creates an empty buffer with that path (not written 
                       (True (Ok (buf:buffer-new-file bid path))))
                ((Err message) (Err message))
                ((Ok buffer)
-                (cell:update! (fn (buffers) (hm:insert buffers n buffer)) (.buffers mgr))
+                (cell:update! ƒm.(hm:insert m n buffer) (.buffers mgr))
                 (cell:write! (.next-id mgr) (+ n 1))
                 (Ok buffer))))))))))
 
@@ -95,7 +95,7 @@ Returns True if closed successfully."
     "Close a buffer unconditionally, discarding any unsaved changes."
     (match bid
       ((buf:BufferId n)
-       (cell:update! (fn (buffers) (hm:remove buffers n)) (.buffers mgr))
+       (cell:update! ƒm.(hm:remove m n) (.buffers mgr))
        (match (cell:read (.current mgr))
          ((Some cur)
           (when (== cur bid)
@@ -132,7 +132,7 @@ Returns True if closed successfully."
        (rec collect ((entries (hm:entries (cell:read (.buffers mgr)))) (found Nil))
          (match (iter:next! entries)
            ((None) found)
-           ((Some (Tuple _ buffer))
+           ((Some #[_ buffer])
             (let document = (buf:buffer-document-key buffer))
             (let inside? = (and (<= (str:length key) (str:length document))
                                 (== key (str:substring document 0 (str:length key)))))
@@ -166,10 +166,10 @@ Returns True if closed successfully."
     "Find a buffer by its stable document key."
     (find-by-document-key-in (hm:entries (cell:read (.buffers mgr))) document-key))
 
-  (declare find-by-document-key-in (iter:Iterator (Tuple UFix buf:Buffer) * String -> Optional buf:Buffer))
+  (declare find-by-document-key-in (iter:Iterator #[UFix buf:Buffer] * String -> Optional buf:Buffer))
   (define (find-by-document-key-in entries document-key)
     (match (iter:next! entries)
-      ((Some (Tuple _ buf))
+      ((Some #[_ buf])
        (if (== (buf:buffer-document-key buf) document-key)
            (Some buf)
            (find-by-document-key-in entries document-key)))

@@ -463,7 +463,7 @@
        ;; Text input
        (let insert = (fn (s)
                        (match (str:split-at cursor-pos text)
-                         ((Tuple before after)
+                         (#[before after]
                           (%text-input-loop terminal title description
                                             (<> before (<> s after))
                                             (+ cursor-pos (str:length s)) False 0 Nil)))))
@@ -472,7 +472,7 @@
          ((input:IEvKey (input:KeyEscape) _) "")
          ((input:IEvKey (input:KeyTab) _)
           (match (comp:complete-directory-path text)
-            ((Tuple completed new-cands)
+            (#[completed new-cands]
              (let new-len = (lisp (-> UFix) (completed) (cl:length completed)))
              (%text-input-loop terminal title description
                                completed new-len False 0 new-cands))))

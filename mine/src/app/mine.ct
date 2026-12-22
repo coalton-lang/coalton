@@ -200,7 +200,7 @@
        (let req-id = (next-request-id! st))
        (let sent? = (%send-background! st req-id (msg:ReqCoaltonTypeOf req-id symbol package)
                                        (requests:PendingHint symbol package)))
-       (requests:request-set-hint-context! cache (if sent? (Some (Tuple symbol package)) None))
+       (requests:request-set-hint-context! cache (if sent? (Some #[symbol package]) None))
        (requests:request-set-hint-id! cache (if sent? (Some (msg:request-id-value req-id)) None)))
       ((None)
        (requests:request-set-hint-context! cache None)
@@ -274,7 +274,7 @@
 
 ;;; Render
 
-  (declare %quick-result-highlight-range (MineState * String -> Optional (Tuple UFix UFix)))
+  (declare %quick-result-highlight-range (MineState * String -> Optional #[UFix UFix]))
   (declare render-app (MineState * term:Terminal &key (:starting-mode (Optional lifecycle:CompilerMode)) -> Void))
   (define (render-app st term &key (starting-mode None))
     "Render the full IDE layout to the terminal screen."
@@ -311,7 +311,7 @@
          (when (> tree-body-h 0)
            (let tree-rect = (wt:Rect 0 1 tree-w tree-body-h))
            (tree:tree-pane-render (.ms-tree st) scr tree-rect tree-focused
-                                  (fn (fpath) (mgr:bufmgr-path-dirty? (.ms-bufmgr st) fpath))
+                                  ƒp.(mgr:bufmgr-path-dirty? (.ms-bufmgr st) p)
                                   diagnostics:rank-for-file
                                   (cell:read (.ms-preview-path st))))
          (when tree-focused
@@ -414,7 +414,7 @@
       ((Some msg)
        (cell:write! (.ms-pending-error st) None)
        (render-app st term)
-       (dialogs:alert-dialog term "Error" msg Nil (fn (t) (render-app st t)))
+       (dialogs:alert-dialog term "Error" msg Nil ƒt.(render-app st t))
        (render-app st term)
        (term:terminal-flush term)
        True)))
@@ -545,10 +545,10 @@
                                                   (cell:read (.ms-content-x st))
                                                   (cell:read (.screen-width scr))
                                                   (cell:read (.screen-height scr))))
-    (match (Tuple (mgr:bufmgr-current (.ms-bufmgr st)) (.cg-editor geometry))
-      ((Tuple (Some buf) (Some rect))
+    (match #[(mgr:bufmgr-current (.ms-bufmgr st)) (.cg-editor geometry)]
+      (#[(Some buf) (Some rect)]
        (match (editor:editor-pane-cursor-position (.ms-editor st) (buf:buffer-gap buf) (.ms-cursor st) rect)
-         ((Some (Tuple x y)) (screen:screen-set-cursor scr y x))
+         ((Some #[x y]) (screen:screen-set-cursor scr y x))
          ((None) (screen:screen-hide-cursor scr))))
       (_ (screen:screen-hide-cursor scr))))
 
@@ -576,7 +576,7 @@
        (let mod-str = (if (buf:buffer-dirty? buf) " [modified]" ""))
        (let gb = (buf:buffer-gap buf))
        (match (cursor:cursor-line-col (.ms-cursor st) gb)
-         ((Tuple cur-line cur-col)
+         (#[cur-line cur-col]
           (let left = (<> " " (<> fname (<> mod-str (<> "  " mode-str)))))
           (screen:screen-set-string scr y x left val-style)
           (let tab-w = (lisp (-> UFix) () mine/buffer/gap::*tab-width*))
@@ -1034,7 +1034,7 @@ Return False on cancellation or a failed save."
        (render-app st term)
        (and (dialogs:confirm-dialog term "Project files have unsaved changes."
                                     button "Cancel" help-lines
-                                    (fn (t) (render-app st t)))
+                                    ƒt.(render-app st t))
             (%save-documents! st term unsaved)))))
 
   (declare beam-project! (MineState * term:Terminal -> Void))
@@ -1098,7 +1098,7 @@ Return False on cancellation or a failed save."
          ((Some initialization-id)
           (unless (== id initialization-id)
             (cell:write! (.ms-after-initialization st)
-                         (Some (Tuple request (%request-inherits-package? st request))))
+                         (Some #[request (%request-inherits-package? st request)]))
             (cell:write! (.ms-active-request st) (Some initialization-id))
             (cell:write! (.ms-busy-activity st) (Some "Initializing"))
             (return True)))
@@ -1146,7 +1146,7 @@ Return False on cancellation or a failed save."
     (cell:write! (.ms-after-initialization st) None)
     (match deferred
       ((None) (values))
-      ((Some (Tuple original inherit-package))
+      ((Some #[original inherit-package])
        (match (msg:request-foreground-id original)
          ((None) (values))
          ((Some request-id)
@@ -1188,7 +1188,7 @@ Return False on cancellation or a failed save."
       ((None) (values))
       ((Some snapshot)
        (cond
-         ((list:any (fn (restart) (== restart-idx (msg:restart-index restart)))
+         ((list:any ƒr.(== restart-idx (msg:restart-index r))
                     (msg:debugger-restarts snapshot))
           (when (%send-control-request! st (msg:ReqDebugRestart (msg:debugger-request-id snapshot) restart-idx))
             (cell:write! (.ms-debugger-active st) False)
@@ -1327,7 +1327,7 @@ Return False on cancellation or a failed save."
                  "Restart" "Cancel"
                  ["REPL definitions and running work will be lost."
                   "Open files and unsaved edits will be kept."]
-                 (fn (t) (render-app st t)))
+                 ƒt.(render-app st t))
           (return (values))))
       (ensure-repl-visible! st))
     (repl:repl-pane-append-system! (.ms-repl st) ";; Restarting runtime...")
@@ -1463,7 +1463,7 @@ Return False on cancellation or a failed save."
     (match (cell:read (.ms-quick-result-request-id st))
       ((Some target-id)
        (match (cell:read (.ms-after-initialization st))
-         ((Some (Tuple request _))
+         ((Some #[request _])
           (when (== (msg:request-foreground-id request) (Some target-id))
             (cell:write! (.ms-after-initialization st) None)
             (cell:write! (.ms-quick-result-request-id st) None)
@@ -1564,14 +1564,14 @@ If the buffer has unsaved changes, writes to a temp file for compilation."
                (cl:concatenate 'cl:string (cl:subseq first-line 0 max-len) "...")
                first-line))))
 
-  (declare %find-compile-target (gap:GapBuffer * UFix -> Optional (Tuple UFix UFix)))
+  (declare %find-compile-target (gap:GapBuffer * UFix -> Optional #[UFix UFix]))
   (define (%find-compile-target gb pos)
     "Find the compile target form around POS.
 Finds the depth-0 form containing POS. If it is a progn or
 coalton-toplevel wrapper, descends to find the sub-form containing POS."
     (source:source-compile-form-range (source:scan-source (gap:gap-to-string gb)) pos))
 
-  (declare %find-quick-result-target (gap:GapBuffer * UFix -> Optional (Tuple UFix UFix)))
+  (declare %find-quick-result-target (gap:GapBuffer * UFix -> Optional #[UFix UFix]))
   (define (%find-quick-result-target gb pos)
     "Find the smallest enclosing list form around POS for Quick Result."
     (source:source-smallest-list-range (source:scan-source (gap:gap-to-string gb)) pos))
@@ -1581,7 +1581,7 @@ coalton-toplevel wrapper, descends to find the sub-form containing POS."
     "Find the package from the nearest preceding (in-package ...) form."
     (source:source-package-before (source:scan-source (gap:gap-to-string gb)) pos))
 
-  (declare %active-selection-range (gap:GapBuffer * cursor:CursorState -> Optional (Tuple UFix UFix)))
+  (declare %active-selection-range (gap:GapBuffer * cursor:CursorState -> Optional #[UFix UFix]))
   (define (%active-selection-range gb cs)
     "Return the active non-empty editor-unit selection range, if any."
     (match (cursor:cursor-selection-anchor cs)
@@ -1592,9 +1592,9 @@ coalton-toplevel wrapper, descends to find the sub-form containing POS."
        (let sel-end = (max anchor cur))
        (if (> sel-end sel-start)
            (match (gap:gap-expand-range-to-editor-units gb sel-start sel-end)
-             ((Tuple unit-start unit-end)
+             (#[unit-start unit-end]
               (if (> unit-end unit-start)
-                  (Some (Tuple unit-start unit-end))
+                  (Some #[unit-start unit-end])
                   None)))
            None))))
 
@@ -1615,7 +1615,7 @@ Uses the preceding (in-package ...) form to determine the compilation package."
        (match form-range
          ((None)
           (repl:repl-pane-append-system! (.ms-repl st) ";; No enclosing form found"))
-         ((Some (Tuple form-start form-end))
+         ((Some #[form-start form-end])
           (let form-text = (gap:gap-substring gb form-start form-end))
           (let preview = (%truncate-line form-text 60))
           ;; Determine package: use preceding in-package, fall back to REPL package
@@ -1663,7 +1663,7 @@ Uses the preceding (in-package ...) form to determine the compilation package."
          ((None)
           (%clear-quick-result! st)
           (%show-quick-result-error! st "Error" "No enclosing form found"))
-         ((Some (Tuple target-start target-end))
+         ((Some #[target-start target-end])
           (let target-text = (gap:gap-substring gb target-start target-end))
           (let pkg = (match (%find-buffer-package gb target-start)
                        ((Some p) p)
@@ -1765,7 +1765,7 @@ Uses the preceding (in-package ...) form to determine the compilation package."
     (when (or (mgr:bufmgr-any-dirty? bm)
               (and setup (or (some? (mgr:bufmgr-current bm)) (%repl-visible? st))))
       (render-app st term)
-      (let redraw = (fn (t) (render-app st t)))
+      (let redraw = ƒt.(render-app st t))
       (let confirmed =
         (if setup
             (dialogs:confirm-dialog term "Start the Setup Wizard?" "Yes, proceed" "No, cancel"
@@ -1795,7 +1795,7 @@ Uses the preceding (in-package ...) form to determine the compilation package."
       ((Some buf)
        (let gb = (buf:buffer-gap buf))
        (match (%active-selection-range gb (.ms-cursor st))
-         ((Some (Tuple sel-start sel-end))
+         ((Some #[sel-start sel-end])
           (%copy-text! st (gap:gap-substring gb sel-start sel-end)))
          ((None) False)))
       ((None) False)))
@@ -1807,7 +1807,7 @@ Return False, changing nothing, when no non-empty selection is active."
     (match (mgr:bufmgr-current (.ms-bufmgr st))
       ((Some buf)
        (match (%active-selection-range (buf:buffer-gap buf) (.ms-cursor st))
-         ((Some (Tuple sel-start sel-end))
+         ((Some #[sel-start sel-end])
           (%commit-preview! st)
           (ops:replace-range! buf (buf:buffer-undo buf) (.ms-cursor st)
                               sel-start sel-end "" sel-start)
@@ -1825,7 +1825,7 @@ Return False, changing nothing, when no non-empty selection is active."
     "Insert at the cursor or replace the selection in one undo step."
     (let tree = (buf:buffer-undo buffer))
     (match (%active-selection-range (buf:buffer-gap buffer) cs)
-      ((Some (Tuple start end))
+      ((Some #[start end])
        (ops:replace-range! buffer tree cs start end text (+ start (str:length text))))
       ((None) (ops:insert-string! buffer tree cs text))))
 
@@ -2006,11 +2006,11 @@ or when the package it names does not exist yet."
   (define (reindent-line! st buffer tree cs)
     "Reindent the current line to the canonical indentation level."
     (undo:with-undo-group! tree
-      (fn () (cursor:cursor-position cs))
+      ƒ.(cursor:cursor-position cs)
       (fn ()
         (let gb = (buf:buffer-gap buffer))
         (match (cursor:cursor-line-col cs gb)
-          ((Tuple line _col)
+          (#[line _col]
            (match (%target-indent-for-line! st buffer line)
              ((None) (values))
              ((Some target-indent)
@@ -2019,7 +2019,7 @@ or when the package it names does not exist yet."
   (declare %line-at-position (gap:GapBuffer * UFix -> UFix))
   (define (%line-at-position gb pos)
     (match (gap:gap-pos-to-line-col gb pos)
-      ((Tuple line _col) line)))
+      (#[line _col] line)))
 
   (declare %reindent-line-range! (MineState * buf:Buffer * undo:UndoTree * cursor:CursorState * UFix * UFix -> Void))
   (define (%reindent-line-range! st buffer tree cs line end-line)
@@ -2030,7 +2030,7 @@ or when the package it names does not exist yet."
       ((None) (values))
       ((Some mode)
        (let context = (source:scan-source (gap:gap-to-string gb)))
-       (let groups = (cell:new (the (List (Tuple String (List String))) Nil)))
+       (let groups = (cell:new (the (List #[String (List String)]) Nil)))
        (rec collect ((current line))
          (when (and (<= current end-line) (< current line-count))
            (let prepared = (indent:prepare-indent-from-source context mode (gap:gap-line-to-pos gb current) False))
@@ -2040,12 +2040,12 @@ or when the package it names does not exist yet."
              (let previous = (match (list:lookup package (cell:read groups))
                                ((Some found) found) ((None) Nil)))
              (cell:write! groups
-                          (Cons (Tuple package (list:union heads previous))
-                                (filter (fn ((Tuple key _)) (not (== key package))) (cell:read groups)))))
+                          (Cons #[package (list:union heads previous)]
+                                (filter (fn (#[key _]) (not (== key package))) (cell:read groups)))))
            (collect (+ current 1))))
        (let batches = (cell:read groups))
        (let fallback = (%indent-default-package st buffer))
-       (let rules = (lisp (-> (List (Tuple String (List indent:IndentRuleEntry)))) (st batches fallback)
+       (let rules = (lisp (-> (List #[String (List indent:IndentRuleEntry)])) (st batches fallback)
                        (%request-indent-rule-batches st batches fallback)))
        (rec apply-lines ((current line))
          (when (and (<= current end-line) (< current line-count))
@@ -2066,11 +2066,11 @@ or when the package it names does not exist yet."
     (match (paredit:paredit-forward-join-newline-range gb (cursor:cursor-position cs))
       ((None)
        (paredit:paredit-forward-join! buffer cs))
-      ((Some (Tuple range-start range-end))
+      ((Some #[range-start range-end])
        (let start-line = (%line-at-position gb range-start))
        (let end-line = (%line-at-position gb range-end))
        (undo:with-undo-group! tree
-         (fn () (cursor:cursor-position cs))
+         ƒ.(cursor:cursor-position cs)
          (fn ()
            (paredit:paredit-forward-join! buffer cs)
            (%reindent-line-range! st buffer tree cs start-line end-line))))))
@@ -2083,12 +2083,12 @@ or when the package it names does not exist yet."
     (let gb = (buf:buffer-gap buffer))
     (let newline = (newline:line-ending-string (%buffer-line-ending gb)))
     (undo:with-undo-group! tree
-      (fn () (cursor:cursor-position cs))
+      ƒ.(cursor:cursor-position cs)
       (fn ()
         (%insert-editor-text! buffer cs newline)
         (let pos = (cursor:cursor-position cs))
         (match (cursor:cursor-line-col cs gb)
-          ((Tuple line _col)
+          (#[line _col]
            (let target-indent =
              (cond
                ((%cursor-before-close-paren? gb cs)
@@ -2114,14 +2114,14 @@ or when the package it names does not exist yet."
 
   (declare move-editor-page! (MineState * Boolean -> Void))
   (define (move-editor-page! st down?)
-    (let size = (lisp (-> Tuple UFix UFix) ()
+    (let size = (lisp (-> #[UFix UFix]) ()
                   (cl:multiple-value-bind (rows cols) (mine/bindings/terminal:terminal-get-size)
-                    (Tuple cols rows))))
+                    #[cols rows])))
     (let current-layout = (cell:read (.ms-layout st)))
     (let content-x = (if (%layout-tree-visible? current-layout) (+ (%tree-width st (fst size)) 1) 0))
     (let geometry = (layout:center-screen-geometry (.ml-center current-layout) content-x (fst size) (snd size)))
-    (match (Tuple (mgr:bufmgr-current (.ms-bufmgr st)) (.cg-editor geometry))
-      ((Tuple (Some buffer) (Some rect))
+    (match #[(mgr:bufmgr-current (.ms-bufmgr st)) (.cg-editor geometry)]
+      (#[(Some buffer) (Some rect)]
        (cursor:cursor-release-shift-selection! (.ms-cursor st))
        (editor:editor-cursor-page! (.ms-editor st) (buf:buffer-gap buffer) (.ms-cursor st) rect down?))
       (_ (values))))
@@ -2141,32 +2141,32 @@ or when the package it names does not exist yet."
           (cursor:cursor-extend-shift-selection! cs from))
          (True
           ;; Plain Left/Right collapse to the corresponding edge, without an extra step.
-          (match (Tuple3 key modifier (cursor:cursor-release-shift-selection! cs))
-            ((Tuple3 (input:KeyLeft) (input:ModNone) (Some anchor))
+          (match #[key modifier (cursor:cursor-release-shift-selection! cs)]
+            (#[(input:KeyLeft) (input:ModNone) (Some anchor)]
              (cursor:cursor-move-to-buffer-position! gb cs (min from anchor)))
-            ((Tuple3 (input:KeyRight) (input:ModNone) (Some anchor))
+            (#[(input:KeyRight) (input:ModNone) (Some anchor)]
              (cursor:cursor-move-to-buffer-position! gb cs (max from anchor)))
             (_ (motion gb cs))))))))
 
   (declare %type-editor-char! (MineState * buf:Buffer * Char -> Void))
   (define (%type-editor-char! st buffer ch)
     (let cs = (.ms-cursor st))
-    (let edit = (match (Tuple (%structural-edit? st buffer) ch)
-                  ((Tuple (True) #\() paredit:paredit-open-paren!)
-                  ((Tuple (True) #\)) paredit:paredit-close-paren!)
-                  ((Tuple (True) #\[) paredit:paredit-open-bracket!)
-                  ((Tuple (True) #\]) paredit:paredit-close-bracket!)
-                  ((Tuple (True) #\") paredit:paredit-doublequote!)
+    (let edit = (match #[(%structural-edit? st buffer) ch]
+                  (#[(True) #\(] paredit:paredit-open-paren!)
+                  (#[(True) #\)] paredit:paredit-close-paren!)
+                  (#[(True) #\[] paredit:paredit-open-bracket!)
+                  (#[(True) #\]] paredit:paredit-close-bracket!)
+                  (#[(True) #\"] paredit:paredit-doublequote!)
                   (_ (return (%insert-editor-text! buffer cs (into ch))))))
     (match (%active-selection-range (buf:buffer-gap buffer) cs)
       ((None)
        (cursor:cursor-clear-selection! cs)
        (edit buffer cs))
-      ((Some (Tuple start end))
+      ((Some #[start end])
        ;; Let paredit see the context at the start of the replaced range.
        (let tree = (buf:buffer-undo buffer))
        (undo:with-undo-group! tree
-         (fn () (cursor:cursor-position cs))
+         ƒ.(cursor:cursor-position cs)
          (fn ()
            (ops:replace-range! buffer tree cs start end "" start)
            (edit buffer cs))))))
@@ -2175,41 +2175,35 @@ or when the package it names does not exist yet."
   (define (handle-editor-key st key modifier)
     "Handle a key event when the editor pane is focused."
     (let cs = (.ms-cursor st))
-    (let move = (fn (motion) (%move-editor-cursor! st key modifier motion)))
+    (let move = ƒm.(%move-editor-cursor! st key modifier m))
     (match key
       ;; Arrow keys: Ctrl+Left/Right -> word motion, Alt+arrows -> paredit
       ((input:KeyRight)
        (cond
          ((== modifier input:ModAlt)
-          (%paredit-if-lisp st
-                            (fn (buffer) (paredit-forward-join-and-indent! st buffer))))
+          (%paredit-if-lisp st ƒb.(paredit-forward-join-and-indent! st b)))
          ((== modifier input:ModAltShift)
-          (%paredit-if-lisp st
-                            (fn (buffer) (paredit:paredit-backward-leave! buffer cs))))
+          (%paredit-if-lisp st ƒb.(paredit:paredit-backward-leave! b cs)))
          ((input:ctrl-modifier? modifier) (move cursor:cursor-move-word-right!))
          (True (move cursor:cursor-move-right!))))
       ((input:KeyLeft)
        (cond
          ((== modifier input:ModAlt)
-          (%paredit-if-lisp st
-                            (fn (buffer) (paredit:paredit-forward-leave! buffer cs))))
+          (%paredit-if-lisp st ƒb.(paredit:paredit-forward-leave! b cs)))
          ((== modifier input:ModAltShift)
-          (%paredit-if-lisp st
-                            (fn (buffer) (paredit:paredit-backward-join! buffer cs))))
+          (%paredit-if-lisp st ƒb.(paredit:paredit-backward-join! b cs)))
          ((input:ctrl-modifier? modifier) (move cursor:cursor-move-word-left!))
          (True (move cursor:cursor-move-left!))))
       ((input:KeyUp)
        (cond
          ((== modifier input:ModAlt)
-          (%paredit-if-lisp st
-                            (fn (buffer) (paredit:paredit-shed! buffer cs))))
-         (True (move (fn (gb cursor) (editor:editor-cursor-move-up! (.ms-editor st) gb cursor))))))
+          (%paredit-if-lisp st ƒb.(paredit:paredit-shed! b cs)))
+         (True (move ƒgc.(editor:editor-cursor-move-up! (.ms-editor st) g c)))))
       ((input:KeyDown)
        (cond
          ((== modifier input:ModAlt)
-          (%paredit-if-lisp st
-                            (fn (buffer) (paredit:paredit-split! buffer cs))))
-         (True (move (fn (gb cursor) (editor:editor-cursor-move-down! (.ms-editor st) gb cursor))))))
+          (%paredit-if-lisp st ƒb.(paredit:paredit-split! b cs)))
+         (True (move ƒgc.(editor:editor-cursor-move-down! (.ms-editor st) g c)))))
       ((input:KeyHome) (move cursor:cursor-move-to-line-start!))
       ((input:KeyEnd) (move cursor:cursor-move-to-line-end!))
 
@@ -2302,7 +2296,7 @@ or when the package it names does not exist yet."
              (let gb = (buf:buffer-gap buf))
              (let old-pos = (cursor:cursor-position (.ms-cursor st)))
              (match (cursor:cursor-line-col (.ms-cursor st) gb)
-               ((Tuple line _col)
+               (#[line _col]
                 (let old-line-text = (gap:gap-line-text gb line))
                 (reindent-line! st buf (buf:buffer-undo buf) (.ms-cursor st))
                 (when (and (== old-pos (cursor:cursor-position (.ms-cursor st)))
@@ -2384,10 +2378,10 @@ or when the package it names does not exist yet."
     (match ch
       ;; Alt+f -> forward sexp
       (#\f (%paredit-if-lisp st
-                             (fn (buffer) (paredit:paredit-forward-sexp! (buf:buffer-gap buffer) (.ms-cursor st)))))
+                             ƒb.(paredit:paredit-forward-sexp! (buf:buffer-gap b) (.ms-cursor st))))
       ;; Alt+b -> backward sexp
       (#\b (%paredit-if-lisp st
-                             (fn (buffer) (paredit:paredit-backward-sexp! (buf:buffer-gap buffer) (.ms-cursor st)))))
+                             ƒb.(paredit:paredit-backward-sexp! (buf:buffer-gap b) (.ms-cursor st))))
       ;; Alt+k -> compile and load file
       (#\k (compile-file! st))
       ;; Alt+c -> beam toplevel form at cursor
@@ -2610,8 +2604,8 @@ or when the package it names does not exist yet."
   (declare %ctrl-digit? (input:Key * input:Modifier -> (Optional UFix)))
   (define (%ctrl-digit? key mod)
     "Check if key+mod is Ctrl+1 through Ctrl+9 (CSI u). Returns 0-based index."
-    (match (Tuple key mod)
-      ((Tuple (input:KeyChar ch) (input:ModCtrl))
+    (match #[key mod]
+      (#[(input:KeyChar ch) (input:ModCtrl)]
        (str:substring-index (into ch) "123456789"))
       (_ None)))
 
@@ -2622,7 +2616,7 @@ or when the package it names does not exist yet."
     (when (< idx (length files))
       (let entry = (list:nth idx files))
       (match entry
-        ((Tuple _name fpath)
+        (#[_name fpath]
          (%switch-to-open-file! st fpath)
          (%show-editor! st)))))
 
@@ -2735,7 +2729,7 @@ or when the package it names does not exist yet."
        (let extend? = (> (str:length common) (str:length prefix)))
        (when extend? (%completion-accept! st common))
        (let is-repl = (== (.origin snapshot) requests:ReplOrigin))
-       (let (Tuple col row) = (nav:completion-anchor st is-repl (if extend? common prefix)))
+       (let #[col row] = (nav:completion-anchor st is-repl (if extend? common prefix)))
        (complete:completion-open! popup candidates col row))
       (_ (values))))
 
@@ -2850,8 +2844,8 @@ or when the package it names does not exist yet."
          (True
           (repl:repl-pane-scroll-output-down! (.ms-repl st) (lisp (-> UFix) (delta) delta)))))
       ((layout:optional-rect-contains? (.cg-editor geometry) col row)
-       (match (Tuple (.cg-editor geometry) (mgr:bufmgr-current (.ms-bufmgr st)))
-         ((Tuple (Some rect) (Some buffer))
+       (match #[(.cg-editor geometry) (mgr:bufmgr-current (.ms-bufmgr st))]
+         (#[(Some rect) (Some buffer)]
           (let total = (editor:editor-pane-total-screen-rows (.ms-editor st) (buf:buffer-gap buffer) rect))
           (let height = (.rect-height rect))
           (let current = (editor:editor-pane-scroll-screen-row (.ms-editor st) (buf:buffer-gap buffer) rect))
@@ -2866,8 +2860,8 @@ or when the package it names does not exist yet."
     (wt:Rect (- (+ (.rect-x rect) (.rect-width rect)) 1) (.rect-y rect) 1 (.rect-height rect)))
 
   (declare %tree-section-scrollbar (MineState * term:Terminal
-                                    * (tree:TreePane * UFix -> Optional (Tuple UFix UFix))
-                                    -> Optional (Tuple3 wt:Rect UFix UFix)))
+                                    * (tree:TreePane * UFix -> Optional #[UFix UFix])
+                                    -> Optional #[wt:Rect UFix UFix]))
   (define (%tree-section-scrollbar st term section-scrollbar)
     "Return the screen column of a tree pane section's scrollbar, its first row
 within the pane body, and the body's height, if the pane is shown and
@@ -2879,43 +2873,43 @@ SECTION-SCROLLBAR finds that the section can scroll."
              (and (%tree-expanded? st) (> tree-w 0)))
         (match (section-scrollbar (.ms-tree st) body-h)
           ;; The pane body starts on screen row 1.
-          ((Some (Tuple first length))
-           (Some (Tuple3 (wt:Rect (- tree-w 1) (+ 1 first) 1 length) first body-h)))
+          ((Some #[first length])
+           (Some #[(wt:Rect (- tree-w 1) (+ 1 first) 1 length) first body-h]))
           ((None) None))
         None))
 
   (declare %scrollbar (MineState * term:Terminal * ScrollbarGrab
-                       -> Optional (Tuple wt:Rect (UFix -> Void))))
+                       -> Optional #[wt:Rect (UFix -> Void)]))
   (define (%scrollbar st term target)
     "Return TARGET's scrollbar, if it is drawn, and a function that scrolls its pane
 to a row offset within the bar. Uses the same rectangles as the renderers."
     (match target
       ((GrabOpenFilesScrollbar)
        (match (%tree-section-scrollbar st term tree:tree-pane-open-scrollbar)
-         ((Some (Tuple3 bar _first _body-h))
-          (Some (Tuple bar (fn (offset)
-                             (tree:tree-pane-drag-open-scrollbar! (.ms-tree st) offset
-                                                                  (.rect-height bar))))))
+         ((Some #[bar _first _body-h])
+          (Some #[bar (fn (offset)
+                        (tree:tree-pane-drag-open-scrollbar! (.ms-tree st) offset
+                                                             (.rect-height bar)))]))
          ((None) None)))
       ((GrabTreeScrollbar)
        (match (%tree-section-scrollbar st term tree:tree-pane-tree-scrollbar)
-         ((Some (Tuple3 bar first body-h))
-          (Some (Tuple bar (fn (offset)
-                             (tree:tree-pane-scrollbar-drag-at! (.ms-tree st) (+ first offset)
-                                                                body-h)))))
+         ((Some #[bar first body-h])
+          (Some #[bar (fn (offset)
+                        (tree:tree-pane-scrollbar-drag-at! (.ms-tree st) (+ first offset)
+                                                           body-h))]))
          ((None) None)))
       ((GrabEditorScrollbar)
-       (match (Tuple (.cg-editor (center-geometry-for-terminal st term))
-                     (mgr:bufmgr-current (.ms-bufmgr st)))
-         ((Tuple (Some rect) (Some buffer))
+       (match #[(.cg-editor (center-geometry-for-terminal st term))
+                (mgr:bufmgr-current (.ms-bufmgr st))]
+         (#[(Some rect) (Some buffer)]
           (let gb = (buf:buffer-gap buffer))
           (let height = (.rect-height rect))
           (let total = (editor:editor-pane-total-screen-rows (.ms-editor st) gb rect))
           (if (and (and (> height 0) (> total height))
                    (> (.rect-width rect) (+ (editor:editor-pane-gutter-width (.ms-editor st) gb) 1)))
-              (Some (Tuple (%rightmost-column rect)
-                           (fn (offset)
-                             (%scroll-editor-to! st rect (render:scrollbar-offset-at offset total height)))))
+              (Some #[(%rightmost-column rect)
+                      (fn (offset)
+                        (%scroll-editor-to! st rect (render:scrollbar-offset-at offset total height)))])
               None))
          (_ None)))
       ((GrabReplScrollbar)
@@ -2927,12 +2921,12 @@ to a row offset within the bar. Uses the same rectangles as the renderers."
                            (cell:read (.ms-debugger-total st))
                            (repl:repl-pane-output-line-count (.ms-repl st))))
           (if (and (and (> height 0) (> total height)) (> (.rect-width rect) 1))
-              (Some (Tuple (%rightmost-column rect)
-                           (fn (offset)
-                             (if debugger?
-                                 (dbg-set-scroll! st (render:scrollbar-offset-at offset total height))
-                                 (repl:repl-pane-set-output-scroll!
-                                  (.ms-repl st) (render:scrollbar-offset-at offset total height))))))
+              (Some #[(%rightmost-column rect)
+                      (fn (offset)
+                        (if debugger?
+                            (dbg-set-scroll! st (render:scrollbar-offset-at offset total height))
+                            (repl:repl-pane-set-output-scroll!
+                             (.ms-repl st) (render:scrollbar-offset-at offset total height))))])
               None))
          ((None) None)))))
 
@@ -2940,7 +2934,7 @@ to a row offset within the bar. Uses the same rectangles as the renderers."
   (define (%scroll-to-scrollbar-row! st term target row)
     "Scroll TARGET's pane to ROW on its scrollbar, clamping ROW to the bar."
     (match (%scrollbar st term target)
-      ((Some (Tuple bar scroll-to!))
+      ((Some #[bar scroll-to!])
        (let top = (.rect-y bar))
        (let bottom = (- (+ top (.rect-height bar)) 1))
        (scroll-to! (- (max top (min row bottom)) top))
@@ -2953,7 +2947,7 @@ to a row offset within the bar. Uses the same rectangles as the renderers."
 The grab lasts until the mouse button is released; see SCROLLBAR-DRAG-GRABBED!."
     (let target = (list:find (fn (candidate)
                                (match (%scrollbar st term candidate)
-                                 ((Some (Tuple bar _)) (layout:rect-contains? bar col row))
+                                 ((Some #[bar _]) (layout:rect-contains? bar col row))
                                  ((None) False)))
                              (make-list GrabOpenFilesScrollbar GrabTreeScrollbar
                                         GrabEditorScrollbar GrabReplScrollbar)))
@@ -3063,7 +3057,7 @@ Return False on cancellation or after reporting a failed save."
          (render-app st term)
          (unless (dialogs:confirm-dialog term "Parent folders do not exist."
                                          "Create Folders and Save" "Cancel" [path-label]
-                                         (fn (t) (render-app st t)))
+                                         ƒt.(render-app st t))
            (status:statusbar-set-message! (.ms-status st) "Save cancelled")
            (return False))
          (buf:buffer-save-if-unchanged! buf (buf:buffer-disk-text buf) :create-parents True))
@@ -3072,9 +3066,9 @@ Return False on cancellation or after reporting a failed save."
       (match initial-result
         ((Err (buf:SaveConflict current))
          (let message =
-           (match (Tuple (buf:buffer-disk-text buf) current)
-             ((Tuple _ (None)) "File was deleted from disk.")
-             ((Tuple (None) _) "File was created on disk.")
+           (match #[(buf:buffer-disk-text buf) current]
+             (#[_ (None)] "File was deleted from disk.")
+             (#[(None) _] "File was created on disk.")
              (_ "File changed on disk.")))
          (let button = (if (coalton/optional:some? current) "Overwrite" "Recreate"))
          (let path = (buf:buffer-document-key buf))
@@ -3082,7 +3076,7 @@ Return False on cancellation or after reporting a failed save."
                           path (buf:buffer-name buf)))
          (render-app st term)
          (unless (dialogs:confirm-dialog term message button "Cancel" [label]
-                                         (fn (t) (render-app st t)))
+                                         ƒt.(render-app st t))
            (status:statusbar-set-message! (.ms-status st) "Save cancelled")
            (return False))
          ;; Consent applies to this version, not to another edit during the dialog.
@@ -3117,7 +3111,7 @@ Return False on cancellation or after reporting a failed save."
   (declare %save-documents! (MineState * term:Terminal * List buf:Buffer -> Boolean))
   (define (%save-documents! st term buffers)
     "Stop at the first cancelled or failed save."
-    (list:all (fn (buf) (%save-document! st term buf)) buffers))
+    (list:all ƒb.(%save-document! st term b) buffers))
 
   (declare save-current-file! (MineState * term:Terminal -> Void))
   (define (save-current-file! st term)
@@ -3138,7 +3132,7 @@ Return False on cancellation or after reporting a failed save."
         ((None) (lisp (-> String) () (cl:namestring (cl:truename "."))))))
     (mini:minibuffer-prompt-with-completion! (.ms-minibuffer st)
                                              "Open File: " start-dir
-                                             (fn (path) (open-loose-file! st path))
+                                             ƒp.(open-loose-file! st p)
                                              complete:complete-file-path)
     (mini:minibuffer-set-footer-hint! (.ms-minibuffer st)
                                       "Tab to complete, Enter to open, Ctrl+g to cancel"))
@@ -3261,7 +3255,7 @@ Enter or Space inserts the matching Unicode character at the cursor."
       (True
        (mini:minibuffer-prompt-symbol-picker! (.ms-minibuffer st)
                                               "Symbol \\"
-                                              (fn (name) (%finish-symbol-input! st name))
+                                              ƒn.(%finish-symbol-input! st n)
                                               symbols:latex-symbol-completion)
        (mini:minibuffer-set-footer-hint! (.ms-minibuffer st)
                                          "Tab to complete, Enter or Space to insert, Ctrl+g to cancel"))))
@@ -3295,7 +3289,7 @@ Enter or Space inserts the matching Unicode character at the cursor."
     (when (buf:buffer-dirty? buf)
       (render-app st term)
       (unless (dialogs:confirm-dialog term "File has unsaved changes." "Discard" "Cancel" Nil
-                                      (fn (t) (render-app st t)))
+                                      ƒt.(render-app st t))
         (return (values))))
     (%do-close-buffer! st buf))
 
@@ -3359,7 +3353,7 @@ Enter or Space inserts the matching Unicode character at the cursor."
             ((buf:buffer-dirty? buf)
              (render-app st term)
              (when (dialogs:confirm-dialog term "Discard changes and reload?" "Reload" "Cancel" Nil
-                                           (fn (t) (render-app st t)))
+                                           ƒt.(render-app st t))
                (%do-refresh-file! st fpath)))
             (True
              (%do-refresh-file! st fpath))))
@@ -3429,9 +3423,9 @@ Enter or Space inserts the matching Unicode character at the cursor."
 
   (define (open-project-selection! st path)
     "Open a project selection, resolving directories with a single .asd file."
-    (match (lisp (-> (Tuple UFix String)) (path)
+    (match (lisp (-> #[UFix String]) (path)
              (%resolve-project-selection-impl path))
-      ((Tuple code payload)
+      (#[code payload]
        (cond
          ((== code 2)
           (user-error! st payload))
@@ -3510,7 +3504,7 @@ Enter or Space inserts the matching Unicode character at the cursor."
               ((None) (values))
               ((Some path)
                (let listed? =
-                 (list:any (fn ((Tuple _ listed-path))
+                 (list:any (fn (#[_ listed-path])
                              (match (mgr:bufmgr-find-by-path manager listed-path)
                                ((Some listed) (== (buf:buffer-id listed) (buf:buffer-id buffer)))
                                ((None) False)))
@@ -3524,7 +3518,7 @@ Enter or Space inserts the matching Unicode character at the cursor."
     (rec remove-closed ((files (tree:tree-pane-open-files (.ms-tree st))))
       (match files
         ((Nil) (values))
-        ((Cons (Tuple _ path) rest)
+        ((Cons #[_ path] rest)
          (match (mgr:bufmgr-find-by-path manager path)
            ((Some _) (values))
            ((None) (tree:tree-pane-remove-open-file! (.ms-tree st) path)))
@@ -3533,7 +3527,7 @@ Enter or Space inserts the matching Unicode character at the cursor."
       ((Some _) (values))
       ((None)
        (match (tree:tree-pane-open-files (.ms-tree st))
-         ((Cons (Tuple _ path) _) (%switch-to-open-file! st path))
+         ((Cons #[_ path] _) (%switch-to-open-file! st path))
          ((Nil) (values)))))
     (values))
 
@@ -3602,7 +3596,7 @@ Enter or Space inserts the matching Unicode character at the cursor."
                                "Create"
                                "Cancel"
                                help-lines
-                               (fn (t) (render-app st t))))))
+                               ƒt.(render-app st t)))))
 
   (declare dispatch-menu-action! (MineState * term:Terminal * menubar:MenuAction -> Void))
   (define (dispatch-menu-action! st term action)
@@ -3622,14 +3616,14 @@ Enter or Space inserts the matching Unicode character at the cursor."
          (render-app st term)
          (term:terminal-flush term)
          (match (dialogs:new-project-dialog term (.ms-config st))
-           ((Some (Tuple name (Tuple location is-coalton)))
+           ((Some #[name #[location is-coalton]])
             (create-new-project! st name location is-coalton))
            ((None) (values)))))
       ((menubar:ActionOpenProject)
        (let default-dir = (dialogs:new-project-default-location (.ms-config st)))
        (mini:minibuffer-prompt-with-completion! (.ms-minibuffer st)
                                                 "Open Project (.asd): " default-dir
-                                                (fn (path) (open-project-selection! st path))
+                                                ƒp.(open-project-selection! st p)
                                                 complete:complete-project-path)
        (mini:minibuffer-set-footer-hint! (.ms-minibuffer st)
                                          "Tab to complete, Enter to open, Ctrl+g to cancel"))
@@ -3690,7 +3684,7 @@ Enter or Space inserts the matching Unicode character at the cursor."
                                      (make-list "Tapes are pre-compiled files, and are cached"
                                                 "to make compilation faster. They can sometimes"
                                                 "go stale undetected and cause confusing errors.")
-                                     (fn (t) (render-app st t)))
+                                     ƒt.(render-app st t))
          (clean-cache!)
          (status:statusbar-set-message! (.ms-status st) "Tape cache emptied")))
       ((menubar:ActionSetupWizard)
@@ -3924,9 +3918,9 @@ TreeFile other than an .asd file, which the tree lists before the sources."
     "Entry point for the mine IDE."
     (let args = (lisp (-> (List String)) ()
                   (cl:mapcar #'cl:identity miser-sys:*command-line*)))
-    (let best-effort = (any (fn (a) (== a "--best-effort")) args))
+    (let best-effort = (any ƒa.(== a "--best-effort") args))
     (cond
-      ((any (fn (a) (== a "--print-font-config")) args)
+      ((any ƒa.(== a "--print-font-config") args)
        (match (cfg:load-config ".mine")
          ((Ok config)
           (let text = (cfg:font-config config))
@@ -3945,8 +3939,8 @@ TreeFile other than an .asd file, which the tree lists before the sources."
        (when best-effort
          (term:set-best-effort!))
        (clipboard:initialize-clipboard!)
-       (%tui-loop (filter (fn (a) (and (/= a "--setup") (/= a "--best-effort"))) args)
-                  (any (fn (a) (== a "--setup")) args)))))
+       (%tui-loop (filter ƒa.(and (/= a "--setup") (/= a "--best-effort")) args)
+                  (any ƒa.(== a "--setup") args)))))
 
   (declare %tui-loop ((List String) * Boolean -> Void))
   (define (%tui-loop args setup?)
@@ -3968,7 +3962,7 @@ TreeFile other than an .asd file, which the tree lists before the sources."
     (let loaded = (cfg:load-config path))
     ;; A malformed file must reach the alert, never the setup writer.
     (let settings = (if setup?
-                        (map (fn (config) (setup:run-setup path config)) loaded)
+                        (map ƒc.(setup:run-setup path c) loaded)
                         loaded))
     (let term = (term:terminal-init))
     (lisp (-> Void) (args term settings)
@@ -4020,7 +4014,7 @@ TreeFile other than an .asd file, which the tree lists before the sources."
     "Show a config error alert and wait for a key press."
     (%draw-config-error term msg)
     (term:terminal-flush term)
-    (dialogs:wait-for-dismiss term (fn (t) (%draw-config-error t msg)))
+    (dialogs:wait-for-dismiss term ƒt.(%draw-config-error t msg))
     (values))
 
   (declare %run-tui-with-terminal
@@ -4047,7 +4041,7 @@ TreeFile other than an .asd file, which the tree lists before the sources."
   (declare %run-tui-session ((List String) * term:Terminal * MineState -> Void))
   (define (%run-tui-session args term st)
     (start-update-check! st)
-    (match (list:find (fn (a) (not (str:substring? "--" a))) (list:cdr args))
+    (match (list:find ƒa.(not (str:substring? "--" a)) (list:cdr args))
       ((None) (values))
       ((Some path)
        (cond
@@ -4206,7 +4200,7 @@ FALLBACK-PACKAGE-NAME applies while PACKAGE-NAME does not exist in the runtime."
                                (cl:mapcar #'%indent-rule-from-spec
                                           (mine/protocol/server::%indent-rule-specs-for-heads
                                            heads package fallback-package-name)))))
-         (Tuple package rules)))
+         #[package rules]))
      batches)))
 
 (cl:defun %coalton-optional-value-or-nil (value)
@@ -4244,7 +4238,7 @@ FALLBACK-PACKAGE-NAME applies while PACKAGE-NAME does not exist in the runtime."
          text))
 
 (cl:defun %resolve-project-selection-impl (text)
-  "Return (Tuple code payload) for an Open Project selection.
+  "Return #[code payload] for an Open Project selection.
 Code 0/1 => payload is the path to open. Code 2 => payload is an error message."
   (cl:handler-case
       (cl:let* ((expanded (%expand-project-input-path text))
@@ -4265,12 +4259,12 @@ Code 0/1 => payload is the path to open. Code 2 => payload is an error message."
                                  :key #'cl:namestring)))
              (cl:cond
                ((cl:null asd-files)
-                (Tuple 2 (cl:format cl:nil "No .asd file found in: ~A" text)))
+                #[2 (cl:format cl:nil "No .asd file found in: ~A" text)])
                ((cl:null (cl:rest asd-files))
-                (Tuple 1 (cl:namestring (cl:first asd-files))))
+                #[1 (cl:namestring (cl:first asd-files))])
                (cl:t
-                (Tuple 2 (cl:format cl:nil "Multiple .asd files found in: ~A" text))))))
+                #[2 (cl:format cl:nil "Multiple .asd files found in: ~A" text)]))))
           (cl:t
-           (Tuple 0 expanded))))
+           #[0 expanded])))
     (cl:error ()
-      (Tuple 0 text))))
+      #[0 text])))
