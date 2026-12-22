@@ -1,6 +1,7 @@
 (cl:defpackage #:mine/syntax/context
   (:use #:coalton #:coalton-prelude)
   (:local-nicknames
+   (#:show #:coalton/show)
    (#:str #:coalton/string)
    (#:list #:coalton/list)
    (#:cell #:coalton/cell)
@@ -8,7 +9,7 @@
   (:export
    #:SourceClass #:SourceCode #:SourceString #:SourceLineComment
    #:SourceBlockComment #:SourceCharacter #:SourceEscapedSymbol
-   #:Delimiter #:ParenDelimiter #:BracketDelimiter #:VectorDelimiter
+   #:Delimiter #:ParenDelimiter #:BracketDelimiter #:VectorDelimiter #:TupleDelimiter
    #:Completeness #:SourceComplete #:SourceIncomplete #:SourceMalformed
    #:TokenKind #:SymbolToken #:StringToken #:CharacterToken
    #:OpenToken #:CloseToken #:PrefixToken #:CommentToken #:MalformedToken
@@ -39,7 +40,7 @@
   (repr :enum)
   (derive Eq)
   (define-type Delimiter
-    ParenDelimiter BracketDelimiter VectorDelimiter)
+    ParenDelimiter BracketDelimiter VectorDelimiter TupleDelimiter)
 
   (repr :enum)
   (derive Eq)
@@ -209,6 +210,7 @@
   (define open-bracket (OpenToken BracketDelimiter))
   (define close-bracket (CloseToken BracketDelimiter))
   (define open-vector (OpenToken VectorDelimiter))
+  (define open-tuple (OpenToken TupleDelimiter))
   (define prefix (PrefixToken 1))
   (define feature-prefix (PrefixToken 2))
   (define line-comment (CommentToken SourceLineComment))
@@ -257,6 +259,8 @@
                             (plain-atom-end text (+ first-char 1))))
                        ((None) len)))
           (SourceToken CharacterToken pos end (< first-char len)))
+         ((char-at? text (+ pos 1) #\[)
+          (SourceToken open-tuple pos (+ pos 2) True))
          ((char-at? text dispatch #\()
           (SourceToken open-vector pos (+ dispatch 1) True))
          ((or (char-at? text dispatch #\+) (char-at? text dispatch #\-))
@@ -288,7 +292,8 @@
   (declare compatible-close? (Delimiter * Delimiter -> Boolean))
   (define (compatible-close? open close)
     (or (== open close)
-        (and (== open VectorDelimiter) (== close ParenDelimiter))))
+        (or (and (== open VectorDelimiter) (== close ParenDelimiter))
+            (and (== open TupleDelimiter) (== close BracketDelimiter)))))
 
   ;; Parsing only groups token spans. Malformed close delimiters are retained
   ;; as a status so the REPL can submit them and show a reader error immediately.
@@ -686,9 +691,11 @@
     (let pair =
       (match (.form-kind form)
         ((DelimitedForm delimiter)
-         (let open = (if (== delimiter VectorDelimiter)
-                         (dispatch-letter-pos (.source-text context) (+ (.form-start form) 1))
-                         (.form-start form)))
+         (let open = (match delimiter
+                       ((VectorDelimiter)
+                        (dispatch-letter-pos (.source-text context) (+ (.form-start form) 1)))
+                       ((TupleDelimiter) (+ (.form-start form) 1))
+                       (_ (.form-start form))))
          (let close = (if (> (.form-end form) 0) (- (.form-end form) 1) 0))
          (cond
            ((not (.form-complete form)) None)
@@ -766,16 +773,18 @@
   (declare source-symbol-name (String -> String))
   (define (source-symbol-name text)
     "Decode symbol escapes without interning or reading any form."
-    (rec scan ((pos 0) (bars False) (acc ""))
+    (let (values write! finish!) = (show:make-string-builder))
+    (rec scan ((pos 0) (bars False))
       (match (str:ref text pos)
-        ((None) acc)
+        ((None) (finish!))
         ((Some #\\)
          (match (str:ref text (+ pos 1))
-           ((Some ch) (scan (+ pos 2) bars (<> acc (into ch))))
-           ((None) acc)))
-        ((Some #\|) (scan (+ pos 1) (not bars) acc))
+           ((Some ch) (write! (into ch)) (scan (+ pos 2) bars))
+           ((None) (finish!))))
+        ((Some #\|) (scan (+ pos 1) (not bars)))
         ((Some ch)
-         (scan (+ pos 1) bars (<> acc (into (if bars ch (uppercase-char ch)))))))))
+         (write! (into (if bars ch (uppercase-char ch))))
+         (scan (+ pos 1) bars)))))
 
   (declare source-symbol-parts (String -> #[(Optional String) String]))
   (define (source-symbol-parts text)
@@ -806,15 +815,17 @@
 
   (declare string-value (String -> String))
   (define (string-value text)
-    (rec scan ((pos 1) (acc ""))
-      (if (>= (+ pos 1) (str:length text)) acc
+    (let (values write! finish!) = (show:make-string-builder))
+    (rec scan ((pos 1))
+      (if (>= (+ pos 1) (str:length text))
+          (finish!)
           (match (str:ref text pos)
             ((Some #\\)
              (match (str:ref text (+ pos 1))
-               ((Some ch) (scan (+ pos 2) (<> acc (into ch))))
-               ((None) acc)))
-            ((Some ch) (scan (+ pos 1) (<> acc (into ch))))
-            ((None) acc)))))
+               ((Some ch) (write! (into ch)) (scan (+ pos 2)))
+               ((None) (finish!))))
+            ((Some ch) (write! (into ch)) (scan (+ pos 1)))
+            ((None) (finish!))))))
 
   (declare package-argument (SourceContext * SourceForm -> Optional String))
   (define (package-argument context form)
