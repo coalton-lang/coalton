@@ -1,0 +1,49 @@
+(cl:defpackage #:mine/text/prefix
+  (:use #:coalton #:coalton-prelude)
+  (:local-nicknames
+   (#:str #:coalton/string))
+  (:export
+   #:string-prefix?
+   #:common-prefix
+   #:complete-prefix))
+
+(in-package #:mine/text/prefix)
+
+(coalton-toplevel
+
+  (declare shared-prefix-length (String * UFix * String -> UFix))
+  (define (shared-prefix-length first limit other)
+    "Return how many of the first LIMIT characters of FIRST also begin OTHER."
+    (let end = (min limit (str:length other)))
+    (rec scan ((pos 0))
+      (if (and (< pos end)
+               (== (str:ref-unchecked first pos) (str:ref-unchecked other pos)))
+          (scan (+ pos 1))
+          pos)))
+
+  (declare string-prefix? (String * String -> Boolean))
+  (define (string-prefix? prefix text)
+    "True if TEXT starts with PREFIX (case-sensitive)."
+    (let n = (str:length prefix))
+    (== (shared-prefix-length prefix n text) n))
+
+  (declare common-prefix (List String -> String))
+  (define (common-prefix strings)
+    "Return the longest prefix shared by all STRINGS, or an empty string if there are none."
+    (match strings
+      ((Nil) "")
+      ((Cons first rest)
+       (str:substring first 0
+                      (fold (fn (limit other) (shared-prefix-length first limit other))
+                            (str:length first)
+                            rest)))))
+
+  (declare complete-prefix (String * List String -> Optional (Tuple String (List String))))
+  (define (complete-prefix prefix names)
+    "Extend PREFIX as far as the NAMES that start with it agree, or return None without a match.
+The second value lists the matching names, in order, when there are several to choose from."
+    (let matches = (filter (fn (name) (string-prefix? prefix name)) names))
+    (match matches
+      ((Nil) None)
+      ((Cons name (Nil)) (Some (Tuple name Nil)))
+      (_ (Some (Tuple (common-prefix matches) matches))))))

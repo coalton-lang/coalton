@@ -10,7 +10,8 @@
    (#:render #:mine/widget/render)
    (#:gap #:mine/buffer/gap)
    (#:source #:mine/syntax/context)
-   (#:cellw #:mine/text/width))
+   (#:cellw #:mine/text/width)
+   (#:prefix #:mine/text/prefix))
   (:export
    #:complete-file-path
    #:complete-directory-path
@@ -125,7 +126,7 @@
       (True
        (let decoded-prefix = (source:source-symbol-name new-prefix))
        (let filtered = (list:filter
-                         (fn (c) (%string-prefix? decoded-prefix (source:source-symbol-name (.cand-name c))))
+                         (fn (c) (prefix:string-prefix? decoded-prefix (source:source-symbol-name (.cand-name c))))
                          (cell:read (.cs-all cs))))
        (cond
          ((<= (list:length filtered) 1)
@@ -157,29 +158,7 @@ Comments, literals, and escaped symbols use the shared source context."
   (declare common-prefix ((List Candidate) -> String))
   (define (common-prefix candidates)
     "Compute the longest common prefix of all candidate names."
-    (match candidates
-      ((Nil) "")
-      ((Cons first (Nil)) (.cand-name first))
-      ((Cons first rest)
-       (rec scan ((prefix (.cand-name first)) (remaining rest))
-         (match remaining
-           ((Nil) prefix)
-           ((Cons item more)
-            (let name = (.cand-name item))
-            (let limit = (min (str:length prefix) (str:length name)))
-            (let end =
-              (rec shared ((pos 0))
-                (if (and (< pos limit) (== (str:ref prefix pos) (str:ref name pos)))
-                    (shared (+ pos 1)) pos)))
-            (scan (str:substring prefix 0 end) more)))))))
-
-;;; Helpers
-
-  (declare %string-prefix? (String * String -> Boolean))
-  (define (%string-prefix? prefix str)
-    "True if STR starts with PREFIX (case-sensitive)."
-    (and (<= (str:length prefix) (str:length str))
-         (== prefix (str:substring str 0 (str:length prefix)))))
+    (prefix:common-prefix (map .cand-name candidates)))
 
 ;;; Rendering
 
@@ -243,117 +222,85 @@ Comments, literals, and escaped symbols use the shared source context."
 
 ;;; Path completion
 
+  (declare %home-directory (Void -> Optional String))
+  (define (%home-directory)
+    "Return the user's home directory with its final slash, or None if it is unknown."
+    (lisp (-> Optional String) ()
+      (cl:let ((home (cl:user-homedir-pathname)))
+        (cl:if home (Some (cl:namestring home)) None))))
+
+  (declare %directory-entries (String -> List String))
+  (define (%directory-entries directory)
+    "List the names in DIRECTORY, or none if it cannot be read. Subdirectories end in a slash."
+    (lisp (-> List String) (directory)
+      (%list-directory directory)))
+
+  (declare %directory-entry? (String -> Boolean))
+  (define (%directory-entry? name)
+    (some? (str:strip-suffix "/" name)))
+
+  (declare %project-entry? (String -> Boolean))
+  (define (%project-entry? name)
+    "True if NAME is a directory or an .asd file."
+    (or (%directory-entry? name)
+        (some? (str:strip-suffix ".asd" (str:downcase name)))))
+
+  (declare %split-path (String -> Tuple String String))
+  (define (%split-path path)
+    "Split PATH after its last slash, into a directory and the start of a name."
+    (rec scan ((end (str:length path)))
+      (if (or (== end 0) (== (str:ref-unchecked path (- end 1)) #\/))
+          (str:split-at end path)
+          (scan (- end 1)))))
+
+  (declare %complete-name ((String -> Boolean) * String -> Optional (Tuple String (List String))))
+  (define (%complete-name entry? path)
+    "Complete the last part of PATH to names satisfying ENTRY?, or return None without a match.
+The second value lists the names in order when there are several."
+    (let (Tuple directory name) = (%split-path path))
+    (map (fn ((Tuple completed names))
+           (Tuple (<> directory completed) (list:sort names)))
+         (prefix:complete-prefix name (filter entry? (%directory-entries directory)))))
+
+  (declare %complete-path ((String -> Boolean) * String -> Tuple String (List String)))
+  (define (%complete-path entry? text)
+    "Complete TEXT to names satisfying ENTRY?, or return it unchanged without a match.
+A leading ~ stands for the home directory, and stays when the completed path is inside it."
+    (with-default (Tuple text Nil)
+      (match (str:strip-prefix "~" text)
+        ((None) (%complete-name entry? text))
+        ((Some rest)
+         (do
+          (home <- (%home-directory))
+          (let base = (with-default home (str:strip-suffix "/" home)))
+          ((Tuple path names) <- (%complete-name entry? (<> base rest)))
+          (let shown = (match (str:strip-prefix home path)
+                         ((Some inside) (<> "~/" inside))
+                         ((None) path)))
+          (pure (Tuple shown names)))))))
+
   (declare complete-file-path (String -> (Tuple String (List String))))
   (define (complete-file-path text)
     "Tab-complete a file path. Returns (completed-text, candidates)."
-    (lisp (-> (Tuple String (List String))) (text)
-      (%complete-path-impl text #'%allow-any-path-entry-p)))
+    (%complete-path (const True) text))
 
   (declare complete-directory-path (String -> (Tuple String (List String))))
   (define (complete-directory-path text)
     "Tab-complete a path using only directories as candidates."
-    (lisp (-> (Tuple String (List String))) (text)
-      (%complete-path-impl text #'%directory-entry-p)))
+    (%complete-path %directory-entry? text))
 
   (declare complete-project-path (String -> (Tuple String (List String))))
   (define (complete-project-path text)
     "Tab-complete a project path. Only directories and .asd files are candidates."
-    (lisp (-> (Tuple String (List String))) (text)
-      (%complete-path-impl text #'%allow-project-path-entry-p)))
-
-) ;; coalton-toplevel
-
-;;; CL implementations
-
-;;; Path completion
-
-(cl:defun %expand-user-path (text)
-  "Expand a leading ~ in TEXT to the user's home directory."
-  (cl:if (cl:and (cl:plusp (cl:length text))
-                 (cl:char= (cl:char text 0) #\~))
-         (cl:let ((home (cl:namestring (cl:user-homedir-pathname))))
-           (cl:concatenate 'cl:string
-             (cl:string-right-trim "/" home)
-             (cl:subseq text 1)))
-         text))
-
-(cl:defun %restore-user-path (original-text completed)
-  "Re-insert a leading ~ when ORIGINAL-TEXT used it."
-  (cl:if (cl:and (cl:plusp (cl:length original-text))
-                 (cl:char= (cl:char original-text 0) #\~))
-         (cl:let ((home (cl:namestring (cl:user-homedir-pathname))))
-           (cl:if (cl:and (cl:>= (cl:length completed) (cl:length home))
-                          (cl:string= home completed
-                                      :end2 (cl:length home)))
-                  (cl:concatenate 'cl:string "~/"
-                    (cl:subseq completed (cl:length home)))
-                  completed))
-         completed))
-
-(cl:defun %directory-entry-p (name)
-  "Return T when NAME is a directory entry display name."
-  (cl:and (cl:plusp (cl:length name))
-          (cl:char= (cl:char name (cl:1- (cl:length name))) #\/)))
-
-(cl:defun %asd-entry-p (name)
-  "Return T when NAME is an .asd file display name."
-  (cl:and (cl:not (%directory-entry-p name))
-          (cl:>= (cl:length name) 4)
-          (cl:string-equal ".asd"
-                           (cl:subseq name (cl:- (cl:length name) 4)))))
-
-(cl:defun %allow-any-path-entry-p (_name)
-  "Allow any path entry during completion."
-  (cl:declare (cl:ignore _name))
-  cl:t)
-
-(cl:defun %allow-project-path-entry-p (name)
-  "Allow only directories and .asd files during project completion."
-  (cl:or (%directory-entry-p name)
-         (%asd-entry-p name)))
-
-(cl:defun %complete-path-impl (text entry-allowed-p)
-  "Complete TEXT using ENTRY-ALLOWED-P to filter directory entries."
-  (cl:handler-case
-      (cl:let* ((expanded (%expand-user-path text))
-                ;; Split into directory and prefix parts
-                (dir-end (cl:or (cl:position #\/ expanded :from-end cl:t) -1))
-                (dir-part (cl:if (cl:>= dir-end 0)
-                                 (cl:subseq expanded 0 (cl:1+ dir-end))
-                                 ""))
-                (prefix (cl:if (cl:>= dir-end 0)
-                               (cl:subseq expanded (cl:1+ dir-end))
-                               expanded))
-                ;; List the directory
-                (search-dir (cl:if (cl:string= dir-part "")
-                                   (cl:namestring (cl:truename "."))
-                                   dir-part))
-                (entries (%list-directory search-dir))
-                ;; Filter by prefix
-                (matches (cl:remove-if-not
-                          (cl:lambda (name)
-                            (cl:and (cl:>= (cl:length name) (cl:length prefix))
-                                    (cl:string= prefix name
-                                                :end2 (cl:length prefix))
-                                    (cl:funcall entry-allowed-p name)))
-                          entries))
-                ;; Sort matches
-                (sorted (cl:sort matches #'cl:string<)))
-        ;; Compute common prefix of all matches
-        (cl:if (cl:null sorted)
-               (Tuple text coalton:Nil)
-               (cl:let* ((common (%file-common-prefix sorted))
-                         (completed (cl:concatenate 'cl:string dir-part common)))
-                 (Tuple (%restore-user-path text completed)
-                        (cl:if (cl:rest sorted) sorted coalton:Nil)))))
-    (cl:error ()
-      (Tuple text coalton:Nil))))
+    (%complete-path %project-entry? text)))
 
 (cl:defun %list-directory (dir-path)
-  "List file/directory names in DIR-PATH. Returns a list of name strings.
-Directories get a trailing /."
+  "List file/directory names in DIR-PATH, or in the current directory if it is empty.
+Returns a list of name strings. Directories get a trailing /."
   (cl:handler-case
-      (cl:let* ((dir (cl:pathname dir-path))
+      (cl:let* ((dir (cl:if (cl:string= dir-path "")
+                            (cl:truename ".")
+                            (cl:pathname dir-path)))
                 (wild (cl:make-pathname :name ':wild :type ':wild :defaults dir))
                 (entries (cl:directory wild :resolve-symlinks cl:nil)))
         (cl:remove cl:nil
@@ -374,16 +321,3 @@ Directories get a trailing /."
                (cl:error () cl:nil)))
            entries)))
     (cl:error () cl:nil)))
-
-(cl:defun %file-common-prefix (strings)
-  "Return the longest common prefix of a list of strings."
-  (cl:if (cl:null strings) ""
-         (cl:let ((first (cl:first strings)))
-           (cl:loop :for i :from 0 :below (cl:length first)
-                    :while (cl:every
-                            (cl:lambda (s)
-                              (cl:and (cl:< i (cl:length s))
-                                      (cl:char= (cl:char first i)
-                                                 (cl:char s i))))
-                            strings)
-                    :finally (cl:return (cl:subseq first 0 i))))))

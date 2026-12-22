@@ -349,6 +349,31 @@
                             "Switching runtime lost unsaved work")))))
           (app::%stop-runtime! state))))))
 
+(defun check-repl-shows-each-line-of-input-and-replies ()
+  ;; A final newline ends submitted input, but starts an empty line in a reply.
+  (%call-with-app-connection
+   (lambda (state connection output)
+     (declare (ignore connection))
+     (let ((pane (mine/app/state:get-repl-pane state))
+           (input (format nil "(list 1~%~%      2)~%")))
+       (loop :for (reply . lines)
+               :in `(((:ok ,(format nil "(:values (\"a~%b~%\"))")) "=> a" "  b" "  ")
+                     ((:ok ,(format nil "(:values (\"a~%b\" \"\"))")) "0> a" "   b" "1> ")
+                     ((:error ,(format nil "a~%b~%")) "ERROR: a" "b" ""))
+             :do (repl:repl-pane-clear-output! pane)
+                 (repl:repl-pane-paste-to-input! pane input)
+                 (app::repl-eval! state (%test-terminal 80 24))
+                 (%check (equal input (third (first (%app-sent-messages output))))
+                         "Displaying the input changed the evaluation request")
+                 (%receive-runtime-messages state (list ':return (%active-app-id state) reply))
+                 (let ((actual (repl:repl-pane-output-lines pane)))
+                   (%check (equal (list* "COALTON-USER> (list 1"
+                                         "              "
+                                         "                    2)"
+                                         lines)
+                                  actual)
+                           "The REPL showed ~S for ~S" actual reply)))))))
+
 (defun check-compile-temporary-belongs-to-compile-after-startup ()
   (with-test-directory (directory)
     (let* ((state (%test-state))
@@ -411,6 +436,7 @@
                   check-runtime-restart-resets-obsolete-package
                   check-runtime-restart-reports-progress-in-order
                   check-repl-compiler-mode-switch
+                  check-repl-shows-each-line-of-input-and-replies
                   check-compile-temporary-belongs-to-compile-after-startup))
     (format t "~&~A~%" test)
     (funcall test))

@@ -252,6 +252,37 @@
                            (mine-tests/editor-layout::screen-cell-background scr 12 12)))
               "Completion should flip above, shift left, and scroll to the selected wide name and signature"))))
 
+(defun check-line-wrapping ()
+  (loop :for (line width expected) :in '(("a  b" 4 ("a  b"))
+                                         ("aa  bb cc" 5 ("aa bb" "cc"))
+                                         ("a longword b" 4 ("a" "longword" "b"))
+                                         ("     " 3 ()))
+        :for actual = (mine/text/wrap:wrap-line line width)
+        :do (%check (equal expected actual)
+                    "Expected ~S to wrap to ~S at width ~D, got ~S" line expected width actual)))
+
+(defun check-tutorial-text-layout ()
+  (let ((scr (mine/term/screen:screen-new 40 7))
+        (rows (mine/app/tutorial::layout-text
+               (format nil "one two three~%~%Motion: (a|) --> press ) --> (a)|~%four") 8)))
+    (flet ((draw (max-row)
+             (cons (mine/app/tutorial::draw-rows! scr 1 2 rows max-row)
+                   (loop :for y :from 1 :below 7
+                         :collect (string-right-trim
+                                   " " (coerce (loop :for x :below 40
+                                                     :collect (mine-tests/editor-layout::screen-cell-character
+                                                               scr x y))
+                                               'string)))))
+           (color (x) (mine-tests/editor-layout::screen-cell-foreground scr x 4)))
+      (let ((drawn (draw 3)))
+        (%check (equal '(3 "  one two" "  three" "" "" "" "") drawn)
+                "Tutorial text did not stop at its last row: ~S" drawn))
+      (let ((drawn (draw 7)))
+        (%check (equal '(6 "  one two" "  three" "" "  Motion: (a|) → press ) → (a)|" "  four" "") drawn)
+                "Tutorial text should wrap around an unwrapped motion with arrows: ~S" drawn))
+      (%check (not (equalp (color 10) (color 17)))
+              "The key press in a motion should stand out from the code before it"))))
+
 (defun run-editor-layout-tests ()
   (dolist (test '(check-editor-center-layout-table
                   check-editor-input-viewport-matches-rendering
@@ -259,6 +290,8 @@
                   check-quick-result-popup-rows
                   check-debugger-viewport
                   check-completion-popup-placement
+                  check-line-wrapping
+                  check-tutorial-text-layout
                   check-editor-view-round-trip))
     (funcall test))
   t)
