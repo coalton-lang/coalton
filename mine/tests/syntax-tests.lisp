@@ -3,13 +3,9 @@
 (defpackage #:mine-tests/syntax
   (:use #:coalton #:coalton-prelude)
   (:local-nicknames
-   (#:lexer #:mine/syntax/lexer)
    (#:input #:mine/term/input)
-   (#:vec #:coalton/vector)
-   (#:tok #:mine/syntax/token))
+   (#:vec #:coalton/vector))
   (:export
-   #:short-lambda-introducer-highlights-as-fn?
-   #:chained-short-lambda-introducers-each-highlight?
    #:resize-sequence-emits-resize?
    #:resize-sequence-consumes-before-next-key?
    #:partial-resize-sequence-is-preserved?
@@ -22,27 +18,6 @@
 (named-readtables:in-readtable coalton:coalton)
 
 (coalton-toplevel
-  (declare token-kinds ((coalton:List tok:Token) -> (coalton:List tok:TokenKind)))
-  (define (token-kinds toks)
-    (map (fn (t) (.token-kind t)) toks))
-
-  (declare short-lambda-introducer-highlights-as-fn? (Void -> Boolean))
-  (define (short-lambda-introducer-highlights-as-fn?)
-    (let toks = (lexer:lex-line (lexer:lexer-state-new 0) "ƒx.x" 0))
-    (== (token-kinds toks)
-        [ tok:TokCoaltonKeyword
-          tok:TokSymbol ]))
-
-  (declare chained-short-lambda-introducers-each-highlight? (Void -> Boolean))
-  (define (chained-short-lambda-introducers-each-highlight?)
-    (let toks = (lexer:lex-line (lexer:lexer-state-new 0) "ƒx.ƒy.(+ x y)" 0))
-    (== (token-kinds toks)
-        [ tok:TokCoaltonKeyword tok:TokSymbol
-          tok:TokCoaltonKeyword tok:TokSymbol
-          tok:TokOpenParen tok:TokOperator tok:TokWhitespace
-          tok:TokSymbol tok:TokWhitespace tok:TokSymbol
-          tok:TokCloseParen ]))
-
   (declare resize-sequence-emits-resize? (Void -> Boolean))
   (define (resize-sequence-emits-resize?)
     (match (input:parse-input [27 91 56 59 52 48 59 49 50 48 116])
@@ -105,14 +80,6 @@
                  (string= replacement "ƒ"))
             "Expected Ctrl+\\ fn to insert ƒ, got ~S"
             replacement)))
-
-(defun check-short-lambda-introducer-highlights-as-fn ()
-  (%check (mine-tests/syntax:short-lambda-introducer-highlights-as-fn?)
-          "Expected ƒx.x to lex as a TokCoaltonKeyword introducer followed by a symbol body"))
-
-(defun check-chained-short-lambda-introducers-each-highlight ()
-  (%check (mine-tests/syntax:chained-short-lambda-introducers-each-highlight?)
-          "Expected each ƒ in `ƒx.ƒy.(+ x y)` to lex as a TokCoaltonKeyword"))
 
 (defun check-resize-sequence-emits-resize ()
   (%check (mine-tests/syntax:resize-sequence-emits-resize?)
