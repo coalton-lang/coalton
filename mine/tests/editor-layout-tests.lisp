@@ -253,7 +253,13 @@
       (%check (and (char= #\b (at 9 5)) (char= #\z (at 11 12)) (char= #\T (at 13 12))
                    (equalp mine/term/color:selection-bg
                            (mine-tests/editor-layout::screen-cell-background scr 12 12)))
-              "Completion should flip above, shift left, and scroll to the selected wide name and signature"))))
+              "Completion should flip above, shift left, and scroll to the selected wide name and signature")
+      (mine/term/screen:screen-clear scr)
+      (mine/app/completion:completion-open!
+       cs (list (mine/app/completion:Candidate "界z" "K" "0123456789abcdef")) 0 0)
+      (mine/app/completion:completion-render cs scr 12 6)
+      (%check (and (char= #\界 (at 1 2)) (char= #\z (at 3 2)))
+              "A long signature must not clip a wide candidate name out of a narrow popup"))))
 
 (defun check-minibuffer-completion-bounds ()
   (let* ((state (%test-state))

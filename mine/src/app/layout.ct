@@ -2,6 +2,7 @@
   (:use #:coalton #:coalton-prelude #:mine/app/state)
   (:local-nicknames
    (#:cell #:coalton/cell)
+   (#:complete #:mine/app/completion)
    (#:focus #:mine/widget/focus)
    (#:wt #:mine/widget/types)
    (#:repl #:mine/pane/repl)
@@ -96,8 +97,9 @@
           ((None) None))
         (match #[(.cg-editor geometry) (mgr:bufmgr-current (.ms-bufmgr st))]
           (#[(Some rect) (Some buffer)]
-           (editor:editor-pane-completion-anchor (.ms-editor st) (buf:buffer-gap buffer)
-                                                 (.ms-cursor st) rect prefix))
+           (let gb = (buf:buffer-gap buffer))
+           (editor:editor-pane-ensure-visible! (.ms-editor st) (.ms-cursor st) gb rect)
+           (editor:editor-pane-completion-anchor (.ms-editor st) gb (.ms-cursor st) rect prefix))
           (_ None))))
 
   (declare popup-content-width (UFix -> UFix))
@@ -132,6 +134,7 @@
 
   (declare show-editor! (MineState -> Void))
   (define (show-editor! st)
+    (complete:completion-dismiss! (.ms-completion st))
     (set-center-layout! st (center-focus-editor (center-layout st)))
     (focus:focus-switch! (.ms-focus st) focus:FocusEditor)
     (values)))
