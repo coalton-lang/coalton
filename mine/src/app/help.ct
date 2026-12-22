@@ -126,7 +126,7 @@ automatically based on each item's height."
      (Binding "Shift+Home/End"     "Select to line start / end")
      (Binding "Ctrl+Space"         "Toggle persistent selection")
      (Binding "Backspace / Delete" "Delete selection")
-     (Binding "Ctrl+c"             "Copy and deselect")
+     (Binding "Ctrl+c"             "Copy selection")
      (Binding "Ctrl+x"             "Cut selection")
      (Binding "Ctrl+v"             "Paste clipboard")
      (Tip "Type or paste to replace selected text. An arrow without Shift clears a selection started with Shift.")
