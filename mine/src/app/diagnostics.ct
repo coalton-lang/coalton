@@ -1,0 +1,338 @@
+(cl:defpackage #:mine/app/diagnostics
+  (:use #:coalton #:coalton-prelude #:mine/app/state)
+  (:local-nicknames
+   (#:bounded #:coalton/math/bounded)
+   (#:cell #:coalton/cell)
+   (#:hm #:coalton/hashmap)
+   (#:iter #:coalton/iterator)
+   (#:ord #:coalton/ordtree)
+   (#:str #:coalton/string)
+   (#:layout #:mine/app/layout)
+   (#:navigation #:mine/app/navigation)
+   (#:store #:mine/app/diagnostic-store)
+   (#:buf #:mine/buffer/buffer)
+   (#:mgr #:mine/buffer/manager)
+   (#:cursor #:mine/edit/cursor)
+   (#:editor #:mine/pane/editor)
+   (#:repl #:mine/pane/repl)
+   (#:tree #:mine/pane/tree)
+   (#:wire #:mine/protocol/wire)
+   (#:color #:mine/term/color)
+   (#:screen #:mine/term/screen)
+   (#:width #:mine/text/width)
+   (#:wrap #:mine/text/wrap)
+   (#:render #:mine/widget/render)
+   (#:wt #:mine/widget/types))
+  (:export
+   #:remap-runtime-source-filepath
+   #:clear-file! #:clear-all! #:track-request! #:forget-request! #:forget-all-requests!
+   #:clear-compile-file-remap! #:write-temp-for-compile!
+   #:receive! #:rank-for-file #:status-message #:render-spans #:render-popup
+   #:jump-adjacent! #:Direction #:Next #:Previous #:Scope #:Project #:Global))
+
+(in-package #:mine/app/diagnostics)
+
+(coalton-toplevel
+
+  (declare *diagnostic-store* store:DiagnosticStore)
+  (define *diagnostic-store* (store:diagnostic-store-new))
+
+  (declare remap-runtime-source-filepath (String -> String))
+  (define (remap-runtime-source-filepath file)
+    "Resolve a runtime definition's source name even after its snapshot has gone."
+    (store:store-remap-source-file *diagnostic-store* (buf:normalize-document-key file)))
+
+  (declare clear-file! (String -> Void))
+  (define (clear-file! file)
+    (unless (== file "")
+      (store:store-clear-file! *diagnostic-store* (buf:normalize-document-key file))))
+
+  (declare clear-all! (Void -> Void))
+  (define (clear-all!)
+    (store:store-clear-all! *diagnostic-store*))
+
+  ;;; Compile inputs belong to a request, not to the visible diagnostics.
+
+  (declare delete-compile-temporary! (String -> Void))
+  (define (delete-compile-temporary! file)
+    (lisp (-> Void) (file)
+      ;; COMPILE-FILE-PATHNAME is unavailable in the stripped editor.
+      (cl:let* ((type (cl:load-time-value (cl:pathname-type (cl:compile-file-pathname "input.lisp"))))
+                (output (cl:make-pathname :defaults file :type type)))
+        (cl:dolist (path (cl:list output file))
+          (cl:handler-case (uiop:delete-file-if-exists path)
+            (cl:file-error (condition)
+              (cl:warn "Could not remove private compile file ~A: ~A" path condition)))))
+      (cl:values)))
+
+  (declare clear-compile-file-remap! (Void -> Void))
+  (define (clear-compile-file-remap!)
+    (iter:for-each! delete-compile-temporary!
+                    (iter:into-iter (store:store-pending-temporary-files *diagnostic-store*)))
+    (store:store-clear-pending-remaps! *diagnostic-store*))
+
+  (declare write-temp-for-compile! (String * String -> String))
+  (define (write-temp-for-compile! text original-path)
+    "Attach a private snapshot of an unsaved document to the next request."
+    (clear-compile-file-remap!)
+    (let file =
+      (lisp (-> String) (text original-path)
+        (uiop:with-temporary-file (:stream stream :pathname path :prefix "mine-beam-"
+                                   :type (cl:pathname-type (cl:pathname original-path))
+                                   :direction ':output :keep cl:t
+                                   :external-format mine/utils/file-system:*source-external-format*)
+          (cl:write-string text stream)
+          (cl:namestring path))))
+    (store:store-add-remap! *diagnostic-store* (buf:normalize-document-key file)
+                            (buf:normalize-document-key original-path))
+    file)
+
+  (declare track-request! (Integer -> Void))
+  (define (track-request! request-id)
+    (store:store-track-request! *diagnostic-store* request-id))
+
+  (declare forget-request! (Integer -> Void))
+  (define (forget-request! request-id)
+    (iter:for-each! delete-compile-temporary!
+                    (iter:into-iter (store:store-request-temporary-files *diagnostic-store* request-id)))
+    (store:store-forget-request! *diagnostic-store* request-id))
+
+  (declare forget-all-requests! (Void -> Void))
+  (define (forget-all-requests!)
+    "Only ending a runtime session invalidates source names in loaded definitions."
+    (iter:for-each! forget-request! (iter:into-iter (store:store-request-ids *diagnostic-store*)))
+    (clear-compile-file-remap!)
+    (store:store-clear-source-aliases! *diagnostic-store*))
+
+  ;;; Runtime notifications
+
+  (declare diagnostic-fields (wire:SExpr -> Optional (hm:HashMap String wire:SExpr)))
+  (define (diagnostic-fields payload)
+    (do
+      (items <- (wire:sexpr-list-items payload))
+      (rec collect ((items items) (fields hm:empty))
+        (match items
+          ((Nil) (Some fields))
+          ((Cons (wire:SAtom name) (Cons value rest))
+           (collect rest (hm:adjoin fields (str:upcase name) value)))
+          (_ None)))))
+
+  (declare integer-field (wire:SExpr -> Optional Integer))
+  (define (integer-field value)
+    (match value ((wire:SInteger n) (Some n)) (_ None)))
+
+  (declare offset (wire:SExpr -> UFix))
+  (define (offset value)
+    (match value
+      ((wire:SInteger n) (with-default bounded:maxBound (tryInto (max 0 n))))
+      (_ 0)))
+
+  (declare decode-diagnostic (wire:SExpr -> Optional store:Diagnostic))
+  (define (decode-diagnostic payload)
+    (do
+      (fields <- (diagnostic-fields payload))
+      (let field = (fn (name) (with-default wire:SNil (hm:lookup fields name))))
+      (let tag = (fn (name) (match (field name) ((wire:SAtom s) (str:upcase s)) (_ ""))))
+      (let request = (integer-field (field ":REQUEST")))
+      (let file = (match (field ":FILE")
+                    ((wire:SString path)
+                     (store:store-remap-file *diagnostic-store* request (buf:normalize-document-key path)))
+                    (_ "")))
+      (let start = (offset (field ":START")))
+      (let end = (max start (offset (field ":END"))))
+      (let severity = (match (tag ":SEVERITY")
+                        (":ERROR" store:DiagnosticError)
+                        (":WARNING" store:DiagnosticWarning)
+                        (":STYLE-WARNING" store:DiagnosticStyleWarning)
+                        (":NOTE" store:DiagnosticNote)
+                        (_ store:DiagnosticUnknown)))
+      (let summary = (match (field ":SUMMARY") ((wire:SString s) s) (_ "")))
+      (let label = (match (field ":LABEL") ((wire:SString s) s) (_ summary)))
+      (let kind = (match (tag ":LABEL-KIND")
+                    (":PRIMARY" store:PrimaryLabel)
+                    (":SECONDARY" store:SecondaryLabel)
+                    (":HELP" store:HelpLabel)
+                    (_ store:UnknownLabel)))
+      (Some (store:Diagnostic file start end severity summary label kind request
+                              (integer-field (field ":GROUP"))))))
+
+  (declare severity-display (store:Severity -> String * String * color:Color))
+  (define (severity-display severity)
+    (match severity
+      ((store:DiagnosticError) (values "error" "Error" color:error-fg))
+      ((store:DiagnosticWarning) (values "warning" "Warning" color:warning-fg))
+      ((store:DiagnosticStyleWarning) (values "style-warning" "Style Warning" color:gold))
+      ((store:DiagnosticNote) (values "note" "Note" color:accent-fg))
+      ((store:DiagnosticUnknown) (values "diagnostic" "Diagnostic" color:border-fg))))
+
+  (declare receive! (repl:ReplPane * wire:SExpr -> Void))
+  (define (receive! pane payload)
+    (match (decode-diagnostic payload)
+      ((None) (repl:repl-pane-append-system! pane ";; Malformed diagnostic"))
+      ((Some note)
+       ;; A condition without a source still gets its one announcement.
+       (store:store-add! *diagnostic-store* note)
+       (when (store:store-announcement! *diagnostic-store* note)
+         (let (values name _ _) = (severity-display (.diagnostic-severity note)))
+         (repl:repl-pane-append-output!
+          pane (<> ";; " (<> name (<> ": " (str:substring (.diagnostic-summary note) 0 120)))))))))
+
+  ;;; Tree, status bar and editor
+
+  (declare rank-for-file (String -> UFix))
+  (define (rank-for-file path)
+    (store:store-rank-for-file *diagnostic-store* (buf:normalize-document-key path)))
+
+  (declare status-message (String * UFix * UFix * UFix -> String))
+  (define (status-message key position line-start line-end)
+    "Prefer the first summary at point, then the first on the line, in arrival order."
+    (let notes = (store:store-for-file *diagnostic-store* key))
+    (let first-summary =
+      (fn (matches?) (with-default "" (map store:diagnostic-summary (find matches? notes)))))
+    (let message =
+      (first-summary (fn (d) (store:contains-position? (.diagnostic-start d) (.diagnostic-end d) position))))
+    (if (== message "")
+        (first-summary (fn (d) (store:overlaps-range? (.diagnostic-start d) (.diagnostic-end d)
+                                                      line-start line-end)))
+        message))
+
+  (declare render-spans (String * UFix -> List editor:RenderSpan))
+  (define (render-spans key end)
+    (map (fn (d) (editor:RenderSpan (.diagnostic-start d) (.diagnostic-end d)
+                                    (store:severity-rank (.diagnostic-severity d))))
+         (store:store-for-range *diagnostic-store* key 0 end)))
+
+  ;;; Navigation
+
+  (define-type Direction Next Previous)
+  (define-type Scope Project Global)
+
+  (declare add-tree-files (ord:OrdTree String * tree:TreeNode -> ord:OrdTree String))
+  (define (add-tree-files files node)
+    (match node
+      ((tree:TreeFile _ path) (ord:adjoin files (buf:normalize-document-key path)))
+      ((tree:TreeDir _ children _) (fold add-tree-files files children))))
+
+  (declare project-documents (MineState -> ord:OrdTree String))
+  (define (project-documents st)
+    (let tree-files = (match (cell:read (.root (.ms-tree st)))
+                        ((Some root) (add-tree-files ord:empty root))
+                        ((None) ord:empty)))
+    (let files = (fold (fn (files (Tuple _ path)) (ord:adjoin files (buf:normalize-document-key path)))
+                       tree-files (tree:tree-pane-open-files (.ms-tree st))))
+    (match (mgr:bufmgr-current (.ms-bufmgr st))
+      ((Some buffer) (ord:adjoin files (buf:buffer-document-key buffer)))
+      ((None) files)))
+
+  (derive Eq Ord)
+  (define-type Location (Location String UFix UFix))
+
+  (declare diagnostic-location (store:Diagnostic -> Location))
+  (define (diagnostic-location note)
+    (Location (.diagnostic-file note) (.diagnostic-start note) (.diagnostic-end note)))
+
+  (declare current-location (MineState -> Optional Location))
+  (define (current-location st)
+    (do
+      (buffer <- (mgr:bufmgr-current (.ms-bufmgr st)))
+      (let file = (buf:buffer-document-key buffer))
+      (let pos = (cursor:cursor-position (.ms-cursor st)))
+      (Some (match (store:store-at-position *diagnostic-store* file pos)
+              ((Some note) (diagnostic-location note))
+              ((None) (Location file pos pos))))))
+
+  (declare jump-adjacent! (MineState * Direction * Scope -> Void))
+  (define (jump-adjacent! st direction scope)
+    "Visit distinct spans in document order, wrapping once and skipping unreachable targets."
+    (let in-scope? = (match scope
+                       ((Global) (fn (_) True))
+                       ((Project)
+                        (let files = (project-documents st))
+                        (fn (key) (some? (ord:lookup files key))))))
+    (let locations =
+      (fold (fn (locations note)
+              (if (in-scope? (.diagnostic-file note))
+                  (ord:adjoin locations (diagnostic-location note))
+                  locations))
+            ord:empty (store:store-all *diagnostic-store*)))
+    (when (ord:empty? locations)
+      (let message = (match scope ((Project) "No project diagnostics") ((Global) "No diagnostics")))
+      (return (user-error! st message)))
+    (let current = (current-location st))
+    (let ordered = (match direction ((Next) ord:increasing-order) ((Previous) ord:decreasing-order)))
+    (let ahead? =
+      (fn (target)
+        (match current
+          ((None) True)
+          ((Some here) (match direction ((Next) (> target here)) ((Previous) (< target here)))))))
+    (let targets = (iter:chain! (iter:filter! ahead? (ordered locations))
+                                (iter:filter! (compose not ahead?) (ordered locations))))
+    (let jump! = (fn ((Location file start _))
+                   (navigation:jump-to-document-key st file start :report-error? False)))
+    (unless (iter:any! jump! targets)
+      (user-error! st "No reachable diagnostics")))
+
+  ;;; Caret popup
+
+  (declare wrap-popup-line (UFix * String -> List String))
+  (define (wrap-popup-line columns line)
+    (let width = (max 1 columns))
+    ;; The shared wrapper isolates overlong words. Split those rows only.
+    (concatmap (fn (row)
+                 (if (<= (str:length row) width)
+                     [row]
+                     [(str:substring row start (+ start width))
+                      :for start :in (iter:range-increasing width 0 (str:length row))]))
+               (wrap:wrap-line line width)))
+
+  (declare popup-lines (store:Diagnostic * UFix * UFix -> List String))
+  (define (popup-lines note width limit)
+    (let summary = (.diagnostic-summary note))
+    (let label = (.diagnostic-label note))
+    (let text = (cond
+                  ((== summary "") label)
+                  ((or (== label "") (== label summary)) summary)
+                  (True (<> summary (<> (into #\Newline) label)))))
+    (let lines = (concatmap (fn (line) (wrap-popup-line width line)) (str:split #\Newline text)))
+    (let (Tuple kept rest) = (split-at (- limit 1) lines))
+    (match rest
+      ((Cons line (Cons _ _)) (append kept [(<> (str:substring line 0 (- width 3)) "...")]))
+      (_ (match lines ((Nil) [""]) (_ lines)))))
+
+  (declare available (UFix * UFix -> UFix))
+  (define (available size reserved)
+    (if (> size reserved) (- size reserved) 0))
+
+  (declare render-popup (MineState * screen:Screen * UFix * UFix -> Void))
+  (define (render-popup st scr cols rows)
+    "Show the best diagnostic covering point next to the editor caret."
+    (let diagnostic =
+      (do
+        (buffer <- (mgr:bufmgr-current (.ms-bufmgr st)))
+        (store:store-at-position *diagnostic-store* (buf:buffer-document-key buffer)
+                                 (cursor:cursor-position (.ms-cursor st)))))
+    (match diagnostic
+      ((None) (values))
+      ((Some note)
+       (let (values _ title fg) = (severity-display (.diagnostic-severity note)))
+       (let lines = (popup-lines note (layout:popup-content-width cols)
+                                      (max 2 (min 6 (available rows 6)))))
+       (let content-w = (fold (fn (w line) (max w (width:string-cell-width line)))
+                              (width:string-cell-width title) lines))
+       (let box-w = (min (+ content-w 2) (max 10 (available cols 2))))
+       (let box-h = (+ (length lines) 3))
+       (let box = (layout:caret-popup-rect st cols rows box-w box-h))
+       (let x = (.rect-x box))
+       (let y = (.rect-y box))
+       (let inner = (wt:Rect (+ x 1) (+ y 1) (- box-w 2) (- box-h 2)))
+       (let body = (color:Style color:text-fg color:panel-bg color:AttrNone))
+       (render:draw-box scr box (color:Style fg color:panel-bg color:AttrNone))
+       (render:fill-rect scr inner #\Space body)
+       (render:draw-text-clipped scr inner title (+ y 1) (+ x 1)
+                                 (color:Style fg color:panel-bg color:AttrBold))
+       (rec draw ((lines lines) (row (+ y 2)))
+         (match lines
+           ((Nil) (values))
+           ((Cons line rest)
+            (render:draw-text-clipped scr inner line row (+ x 1) body)
+            (draw rest (+ row 1)))))))))

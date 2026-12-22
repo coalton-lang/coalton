@@ -15,6 +15,15 @@
       (miser-concurrency:send-message mailbox message)))
   (app::process-protocol-messages! state))
 
+(defmacro with-test-diagnostics (&body body)
+  "Isolate an editor's diagnostics and release any outstanding compile snapshots."
+  `(coalton:coalton
+     (coalton:dynamic-bind ((diagnostics::*diagnostic-store* (store:diagnostic-store-new)))
+       (coalton:lisp (coalton:-> Void) ()
+         (unwind-protect (progn ,@body)
+           (diagnostics:forget-all-requests!))
+         (values)))))
+
 (defun %test-clipboard-command (form)
   "Run a real command without accessing the system clipboard."
   (list (namestring (miser-sys:executable-pathname))

@@ -2,6 +2,7 @@
   (:use #:coalton #:coalton-prelude)
   (:local-nicknames
    (#:gap #:mine/buffer/gap)
+   (#:prefix #:mine/text/prefix)
    (#:undo #:mine/edit/undo)
    (#:cell #:coalton/cell)
    (#:str #:coalton/string)
@@ -17,6 +18,7 @@
    #:SaveError #:SaveConflict #:SaveMissingDirectory #:SaveFailure
    #:buffer-replace-range! #:buffer-sync-dirty!
    #:buffer-id #:buffer-name #:buffer-path #:buffer-document-key
+   #:normalize-document-key #:unnamed-document-key?
    #:buffer-gap #:buffer-undo #:buffer-dirty? #:buffer-mode
    #:buffer-mark-dirty! #:buffer-mark-clean!))
 
@@ -271,17 +273,28 @@ for missing files keeps a document's identity when its file is created or delete
   (define (buffer-path buf)
     (cell:read (.path buf)))
 
+  (define unnamed-prefix "buffer://")
+
+  (declare unnamed-document-key? (String -> Boolean))
+  (define (unnamed-document-key? key)
+    (prefix:string-prefix? unnamed-prefix key))
+
+  (declare normalize-document-key (String -> String))
+  (define (normalize-document-key key)
+    "Resolve file identities, preserving unnamed buffers and the empty (no source) key."
+    (if (or (== key "") (unnamed-document-key? key))
+        key
+        (lisp (-> String) (key) (%normalize-file-document-key key))))
+
   (declare buffer-document-key (Buffer -> String))
   (define (buffer-document-key buf)
     "Return the stable document key for BUF."
     (match (buffer-path buf)
-      ((Some fpath)
-       (lisp (-> String) (fpath)
-         (cl:or (%normalize-file-document-key fpath) "")))
+      ((Some fpath) (normalize-document-key fpath))
       ((None)
        (match (buffer-id buf)
          ((BufferId n)
-          (<> "buffer://" (into n)))))))
+          (<> unnamed-prefix (into n)))))))
 
   (declare buffer-gap (Buffer -> gap:GapBuffer))
   (define (buffer-gap buf)

@@ -14,7 +14,7 @@
               'session:start-reader
               (lambda (state connection) (declare (ignore state connection)))
               (lambda () (funcall function state connection (cons output 0))))
-          (mine/app/diagnostics:forget-all-diagnostic-requests))))))
+          (diagnostics:forget-all-requests!))))))
 
 (defun %app-sent-messages (output)
   (let* ((stream (car output))
@@ -379,9 +379,7 @@
     (let* ((state (%test-state))
            (path (namestring (merge-pathnames "unsaved.lisp" directory)))
            (wire-path (merge-pathnames "protocol.bin" directory))
-           (initialization-id 9110)
-           (mine/app/diagnostics::*diagnostic-store*
-             (mine/app/diagnostic-store:diagnostic-store-new)))
+           (initialization-id 9110))
       (%write-utf8-file path "original")
       (app::open-loose-file! state path)
       (let ((buffer (%test-current-buffer state)))
@@ -389,39 +387,38 @@
                             (mine/app/state:get-cursor-state state) "unsaved ")
         (with-open-file (wire wire-path :direction ':output :element-type '(unsigned-byte 8))
           (let ((connection (mine/protocol/client::make-%connection :stream wire :active t)))
-            (unwind-protect
+            (with-test-diagnostics
+              (%call-with-replaced-runtime-function
+               'mine/protocol/lifecycle::%runtime-get-connection
+               (lambda (manager)
+                 (declare (ignore manager))
+                 ;; Model initialization being tracked while ensure-runtime!
+                 ;; establishes the first connection for this command.
+                 (diagnostics:track-request! initialization-id)
+                 (coalton:Some connection))
+               (lambda ()
                  (%call-with-replaced-runtime-function
-                  'mine/protocol/lifecycle::%runtime-get-connection
-                  (lambda (manager)
-                    (declare (ignore manager))
-                    ;; Model initialization being tracked while ensure-runtime!
-                    ;; establishes the first connection for this command.
-                    (mine/app/diagnostics:track-diagnostic-request initialization-id)
-                    (coalton:Some connection))
-                  (lambda ()
-                    (%call-with-replaced-runtime-function
-                     'session:start-reader
-                     (lambda (state connection) (declare (ignore state connection)) t)
-                     (lambda () (app::compile-file! state)))
-                    (let* ((request (app::%coalton-optional-value-or-nil
-                                     (coalton/cell:read (mine/app/state:get-active-request-cell state))))
-                           (compile-id (mine/protocol/messages:request-id-value request))
-                           (temporary-files
-                             (mine/app/diagnostic-store:store-request-temporary-files
-                              mine/app/diagnostics::*diagnostic-store* compile-id)))
-                      (%check (null (mine/app/diagnostic-store:store-request-temporary-files
-                                     mine/app/diagnostics::*diagnostic-store* initialization-id))
-                              "Initialization captured the pending compile source")
-                      (%check (= 1 (length temporary-files)) "Compile request did not own its source")
-                      (let ((temporary (first temporary-files)))
-                        (mine/app/diagnostics:forget-diagnostic-request initialization-id)
-                        (%check (probe-file temporary) "Completing initialization deleted compile input")
-                        (%check (string= (buf:buffer-document-key buffer)
-                                         (mine/app/diagnostics::remap-diagnostic-filepath temporary compile-id))
-                                "Compile diagnostic did not map to the unsaved document")
-                        (mine/app/diagnostics:forget-diagnostic-request compile-id)
-                        (%check (not (probe-file temporary)) "Completing compilation leaked its source")))))
-              (mine/app/diagnostics:forget-all-diagnostic-requests))))))))
+                  'session:start-reader
+                  (lambda (state connection) (declare (ignore state connection)) t)
+                  (lambda () (app::compile-file! state)))))
+              (let* ((request (app::%coalton-optional-value-or-nil
+                               (coalton/cell:read (mine/app/state:get-active-request-cell state))))
+                     (compile-id (mine/protocol/messages:request-id-value request))
+                     (temporary-files (store:store-request-temporary-files
+                                       diagnostics::*diagnostic-store* compile-id)))
+                (%check (null (store:store-request-temporary-files diagnostics::*diagnostic-store* initialization-id))
+                        "Initialization captured the pending compile source")
+                (%check (= 1 (length temporary-files)) "Compile request did not own its source")
+                (let ((temporary (first temporary-files)))
+                  (%receive-runtime-messages state (list ':return initialization-id '(:ok "done")))
+                  (%check (probe-file temporary) "Completing initialization deleted compile input")
+                  (%receive-runtime-messages
+                   state
+                   (list ':notify (list ':diagnostic ':file temporary ':request compile-id ':severity ':warning))
+                   (list ':return compile-id '(:ok "done")))
+                  (%check (= 3 (diagnostics:rank-for-file (buf:buffer-document-key buffer)))
+                          "Compile diagnostic did not map to the unsaved document")
+                  (%check (not (probe-file temporary)) "Completing compilation leaked its source"))))))))))
 
 (defun run-app-runtime-session-tests ()
   (dolist (test '(check-config-rejects-malformed-settings

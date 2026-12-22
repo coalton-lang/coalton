@@ -602,9 +602,7 @@
             "Expected empty buffer manager to return Coalton None, got ~S"
             current)
     (%check (null (mine/app/mine::%coalton-optional-value-or-nil current))
-            "Expected Coalton None to unwrap to CL NIL at app boundary")
-    (%check (null (mine/app/diagnostics::coalton-optional-value-or-nil current))
-            "Expected Coalton None to unwrap to CL NIL at diagnostics boundary")))
+            "Expected Coalton None to unwrap to CL NIL at app boundary")))
 
 (defun check-beam-system-emits-diagnostics-before-return ()
   (let* ((system-name (format nil "mine-beam-test-~A"

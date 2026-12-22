@@ -49,6 +49,7 @@
    (#:kbdbg #:mine/app/keyboard-debugger)
    (#:clipboard #:mine/app/clipboard)
    (#:complete #:mine/app/completion)
+   (#:diagnostics #:mine/app/diagnostics)
    (#:qr #:mine/app/quick-result)
    (#:popup #:mine/app/quick-result-popup)
    (#:debugger #:mine/app/debugger-view)
@@ -58,8 +59,7 @@
    (#:symbols #:mine/app/symbols)
    (#:cellw #:mine/text/width)
    (#:newline #:mine/text/newline)
-   (#:spinner #:mine/widget/spinner)
-   (#:hm #:coalton/hashmap))
+   (#:spinner #:mine/widget/spinner))
   (:export
    #:mine-main))
 
@@ -285,9 +285,7 @@
 
 ;;; Render
 
-  (declare render-diagnostic-popup (MineState * screen:Screen * UFix * UFix -> Void))
   (declare %quick-result-highlight-range (MineState * String -> Optional (Tuple UFix UFix)))
-  (declare %track-diagnostic-request! (msg:RequestId -> Void))
   (declare render-app (MineState * term:Terminal &key (:starting-mode (Optional lifecycle:CompilerMode)) -> Void))
   (define (render-app st term &key (starting-mode None))
     "Render the full IDE layout to the terminal screen."
@@ -325,9 +323,7 @@
            (let tree-rect = (wt:Rect 0 1 tree-w tree-body-h))
            (tree:tree-pane-render (.ms-tree st) scr tree-rect tree-focused
                                   (fn (fpath) (mgr:bufmgr-path-dirty? (.ms-bufmgr st) fpath))
-                                  (fn (fpath)
-                                    (lisp (-> UFix) (fpath)
-                                      (mine/app/diagnostics:diagnostic-rank-for-file fpath)))))
+                                  diagnostics:rank-for-file))
          (when tree-focused
            (render-tree-focus-help scr (wt:Rect 0 (+ 1 tree-body-h) tree-w 1)
                                    (%tree-frozen? st))))
@@ -390,26 +386,12 @@
        (let document-key = (map buf:buffer-document-key (mgr:bufmgr-current (.ms-bufmgr st))))
        ;; Prefer diagnostics at point, then diagnostics on the current line, then symbol info.
        (let diag-msg =
-         (match current-focus
-           ((focus:FocusRepl) "")
-           (_
-            (lisp (-> String) (cur-gb cur-line cur-pos document-key)
-              (cl:let ((key (%coalton-optional-value-or-nil document-key)))
-                (cl:if key
-                       (cl:let* ((line-start (mine/buffer/gap:gap-line-to-pos cur-gb cur-line))
-                                 (line-end (cl:+ line-start
-                                                 (cl:length (mine/buffer/gap:gap-line-text cur-gb cur-line))))
-                                 (msg (mine/app/diagnostics:diagnostics-message-for-position
-                                       key
-                                       cur-pos))
-                                 (line-msg (cl:if (cl:plusp (cl:length msg))
-                                                  msg
-                                                  (mine/app/diagnostics:diagnostics-message-for-range
-                                                   key
-                                                   line-start
-                                                   line-end))))
-                         (cl:if (cl:plusp (cl:length line-msg)) line-msg ""))
-                       ""))))))
+         (match (Tuple current-focus document-key)
+           ((Tuple (focus:FocusRepl) _) "")
+           ((Tuple _ (Some key))
+            (diagnostics:status-message key cur-pos (gap:gap-line-to-pos cur-gb cur-line)
+                                        (gap:gap-line-end-pos cur-gb cur-line)))
+           (_ "")))
        ;; Type hints: query subprocess asynchronously, display cached result
        (let repl-pkg = (cell:read (.ms-repl-package st)))
        (match current-focus
@@ -445,13 +427,8 @@
        (values))
       (_ (screen:screen-hide-cursor scr)))
     ;; Render a diagnostic popup when the caret is inside a highlighted span.
-    (when (and (match (focus:focus-current (.ms-focus st))
-                 ((focus:FocusEditor) True)
-                 (_ False))
-               (match (mgr:bufmgr-current (.ms-bufmgr st))
-                 ((Some _) True)
-                 ((None) False)))
-      (render-diagnostic-popup st scr cols rows))
+    (when (== current-focus focus:FocusEditor)
+      (diagnostics:render-popup st scr cols rows))
     ;; Render transient Quick Result popup.
     (popup:render st scr cols rows (spinner:spinner-char (.ms-spinner st)))
     ;; Render completion popup overlay
@@ -535,19 +512,6 @@
                                 footer-style))
     ;; Cursor is already positioned by input-widget-render
     (values))
-
-  (define (render-diagnostic-popup st scr cols rows)
-    "Render a near-cursor popup describing the diagnostic under point, if any."
-    (lisp (-> Void) (st scr cols rows)
-      (mine/app/diagnostics:render-diagnostic-popup-cl st scr cols rows)))
-
-  (define (%track-diagnostic-request! req-id)
-    "Record the current edit generation for a diagnostic-producing request."
-    (match req-id
-      ((msg:RequestId raw-id)
-       (lisp (-> Void) (raw-id)
-         (mine/app/diagnostics:track-diagnostic-request raw-id)
-         (cl:values)))))
 
 ;;; Welcome screen
 
@@ -653,10 +617,7 @@
     (match (mgr:bufmgr-current (.ms-bufmgr st))
       ((Some buf)
        (let document-key = (buf:buffer-document-key buf))
-       (let spans = (lisp (-> List editor:RenderSpan) (buf document-key)
-                      (editor:render-spans-from-triples
-                        (mine/app/diagnostics:line-diagnostic-spans
-                          document-key 0 (gap:gap-length (buf:buffer-gap buf))))))
+       (let spans = (diagnostics:render-spans document-key (gap:gap-length (buf:buffer-gap buf))))
        (let search = (mini:minibuffer-find-results! (.ms-minibuffer st) buf))
        (let context = (editor:EditorRenderContext (buf:buffer-mode buf) spans
                                                   (%quick-result-highlight-range st document-key)
@@ -1018,9 +979,7 @@ multiple values get 0>, 1>, etc."
   (define (handle-proto-msg! st msg)
     (match msg
       ((msg:ResponseReturn request-id result)
-       (lisp (-> Void) (request-id)
-         (mine/app/diagnostics:forget-diagnostic-request (msg:request-id-value request-id))
-         (cl:values))
+       (diagnostics:forget-request! (into (msg:request-id-value request-id)))
        (match (lifecycle:runtime-connection (.ms-runtime st))
          ((Some conn) (client:connection-finish-request! conn request-id))
          ((None) (values)))
@@ -1106,9 +1065,7 @@ multiple values get 0>, 1>, etc."
          (user-error! st text)
          (%focus-repl! st)))
       ((msg:ResponseDiagnostic diagnostic)
-       (lisp (-> Void) (st diagnostic)
-         (%receive-diagnostic st (wire:sexpr-to-raw diagnostic))
-         (cl:values)))
+       (diagnostics:receive! (.ms-repl st) diagnostic))
       ((msg:ResponseBackgroundConnectionLost)
        (lisp (-> Void) (st) (session:disconnect-background st)))
       ((msg:ResponseConnectionLost)
@@ -1141,10 +1098,8 @@ Uses a dedicated Beam request so diagnostics can stream independently."
                          ((None) "")))
        (repl:repl-pane-append-system! (.ms-repl st)
                                       (<> ";; Beaming project " (<> sys-name "...")))
-       (lisp (-> Void) ()
-         (mine/app/diagnostics:clear-all-diagnostics)
-         (mine/app/diagnostics:clear-compile-file-remap)
-         (cl:values))
+       (diagnostics:clear-all!)
+       (diagnostics:clear-compile-file-remap!)
        (match (ensure-runtime! st)
          ((None) (values))
          ((Some conn)
@@ -1232,7 +1187,7 @@ Return False on cancellation or a failed save."
   (define (%send-request! st conn request)
     (match (msg:request-foreground-id request)
       ((Some id)
-       (%track-diagnostic-request! id)
+       (diagnostics:track-request! (into (msg:request-id-value id)))
        (match (cell:read (.ms-initialization-request st))
          ((Some initialization-id)
           (unless (== id initialization-id)
@@ -1291,9 +1246,7 @@ Return False on cancellation or a failed save."
          ((Some request-id)
           (cond
             (failed
-             (lisp (-> Void) (request-id)
-               (mine/app/diagnostics:forget-diagnostic-request (msg:request-id-value request-id))
-               (cl:values))
+             (diagnostics:forget-request! (into (msg:request-id-value request-id)))
              (when (== (cell:read (.ms-quick-result-request-id st)) (Some request-id))
                (%show-quick-result-error! st "Initialization failed" "Deferred evaluation cancelled"))
              (cell:write! (.ms-quick-result-request-id st) None)
@@ -1403,9 +1356,8 @@ Return False on cancellation or a failed save."
   (declare %clear-runtime-session! (MineState -> Void))
   (define (%clear-runtime-session! st)
     "Clear state tied to the current runtime connection."
-    (lisp (-> Void) (st)
-      (mine/app/diagnostics:forget-all-diagnostic-requests)
-      (session:disconnect st))
+    (diagnostics:forget-all-requests!)
+    (lisp (-> Void) (st) (session:disconnect st))
     (%finish-foreground! st)
     (complete:completion-dismiss! (.ms-completion st))
     (cell:write! (.ms-repl-timing st) "")
@@ -1609,9 +1561,7 @@ Return False on cancellation or a failed save."
           (when (== (msg:request-foreground-id request) (Some target-id))
             (cell:write! (.ms-after-initialization st) None)
             (cell:write! (.ms-quick-result-request-id st) None)
-            (lisp (-> Void) (target-id)
-              (mine/app/diagnostics:forget-diagnostic-request (msg:request-id-value target-id))
-              (cl:values))
+            (diagnostics:forget-request! (into (msg:request-id-value target-id)))
             (%clear-quick-result! st)
             (return (values))))
          ((None) (values)))
@@ -1681,10 +1631,7 @@ If the buffer has unsaved changes, writes to a temp file for compilation."
                                          (if dirty
                                              (<> ";; Compiling (unsaved) " fpath)
                                              (<> ";; Compiling " fpath)))
-          ;; Clear previous diagnostics for this file
-          (lisp (-> Void) (fpath)
-            (mine/app/diagnostics:clear-diagnostics-for-file fpath)
-            (cl:values))
+          (diagnostics:clear-file! fpath)
           (match (ensure-runtime! st)
             ((None) (values))
             ((Some conn)
@@ -1693,13 +1640,9 @@ If the buffer has unsaved changes, writes to a temp file for compilation."
              (let compile-path =
                (cond
                  (dirty
-                  (let buf-text = (gap:gap-to-string (buf:buffer-gap buf)))
-                  (lisp (-> String) (buf-text fpath)
-                    (mine/app/diagnostics:write-temp-for-compile buf-text fpath)))
+                  (diagnostics:write-temp-for-compile! (gap:gap-to-string (buf:buffer-gap buf)) fpath))
                  (True
-                  (lisp (-> Void) ()
-                    (mine/app/diagnostics:clear-compile-file-remap)
-                    (cl:values))
+                  (diagnostics:clear-compile-file-remap!)
                   fpath)))
              (let req-id = (%begin-foreground! st conn (Some "Beam")))
              (%send-request! st conn (msg:ReqCompileFile req-id compile-path True))
@@ -1783,9 +1726,7 @@ Uses the preceding (in-package ...) form to determine the compilation package."
             (return (values)))
           (repl:repl-pane-append-output! (.ms-repl st)
                                          (<> ";; Compile in " (<> pkg (<> ": " (<> preview suffix)))))
-          (lisp (-> Void) (document-key)
-            (mine/app/diagnostics:clear-diagnostics-for-file document-key)
-            (cl:values))
+          (diagnostics:clear-file! document-key)
           (match (ensure-runtime! st)
             ((None) (values))
             ((Some conn)
@@ -2511,9 +2452,7 @@ or when the package it names does not exist yet."
 
   (declare %jump-to-source! (MineState * requests:SourceLocation -> Void))
   (define (%jump-to-source! st location)
-    (let file = (.document location))
-    (let key = (lisp (-> String) (file)
-                 (cl:or (mine/app/diagnostics:remap-runtime-source-filepath file) "")))
+    (let key = (diagnostics:remap-runtime-source-filepath (.document location)))
     (nav:jump-to-document-key st key (.position location))
     (values))
 
@@ -2532,87 +2471,6 @@ or when the package it names does not exist yet."
     (match (cell:pop! (.ms-jump-stack st))
       ((Some location) (%jump-to-source! st location))
       ((None) (user-error! st "Jump stack empty"))))
-
-  (declare %tree-file-paths (tree:TreeNode -> (List String)))
-  (define (%tree-file-paths node)
-    "Collect all file paths from a project tree node."
-    (match node
-      ((tree:TreeFile _ path) (make-list path))
-      ((tree:TreeDir _ children _)
-       (concatmap %tree-file-paths children))))
-
-  (declare normalize-document-key (String -> Optional String))
-  (define (normalize-document-key key)
-    "Normalize a document key or path for diagnostics lookup."
-    (lisp (-> (Optional String)) (key)
-      (cl:let ((normalized (mine/app/diagnostics::normalize-document-key key)))
-        (cl:if normalized (Some normalized) None))))
-
-  (declare diagnostic-scope-insert
-           (hm:HashMap String Boolean * String -> hm:HashMap String Boolean))
-  (define (diagnostic-scope-insert scope key)
-    "Insert KEY into SCOPE if it can be normalized to a diagnostic document key."
-    (match (normalize-document-key key)
-      ((Some document-key) (hm:insert scope document-key True))
-      ((None) scope)))
-
-  (declare diagnostic-scope-add-paths
-           ((List String) * hm:HashMap String Boolean -> hm:HashMap String Boolean))
-  (define (diagnostic-scope-add-paths paths scope)
-    "Insert each path from PATHS into SCOPE."
-    (match paths
-      ((Nil) scope)
-      ((Cons path rest)
-       (diagnostic-scope-add-paths rest (diagnostic-scope-insert scope path)))))
-
-  (declare diagnostic-scope (MineState -> hm:HashMap String Boolean))
-  (define (diagnostic-scope st)
-    "Build a set of document keys in scope (project tree + open files)."
-    (let tree-paths =
-      (match (cell:read (.root (.ms-tree st)))
-        ((Some root) (%tree-file-paths root))
-        ((None) Nil)))
-    (let open-paths =
-      (map (fn (entry) (match entry ((Tuple _ path) path)))
-           (tree:tree-pane-open-files (.ms-tree st))))
-    (let current-document-key =
-      (match (mgr:bufmgr-current (.ms-bufmgr st))
-        ((Some buf) (Some (buf:buffer-document-key buf)))
-        ((None) None)))
-    (let scope = (diagnostic-scope-add-paths (append tree-paths open-paths) hm:empty))
-    (match current-document-key
-      ((Some key) (diagnostic-scope-insert scope key))
-      ((None) scope)))
-
-  (declare jump-next-diagnostic! (MineState -> Void))
-  (define (jump-next-diagnostic! st)
-    "Jump to the next diagnostic in project/open files."
-    (let scope = (diagnostic-scope st))
-    (lisp (-> Void) (st scope)
-      (mine/app/diagnostics:jump-adjacent-diagnostic st 1 scope)
-      (cl:values)))
-
-  (declare jump-prev-diagnostic! (MineState -> Void))
-  (define (jump-prev-diagnostic! st)
-    "Jump to the previous diagnostic in project/open files."
-    (let scope = (diagnostic-scope st))
-    (lisp (-> Void) (st scope)
-      (mine/app/diagnostics:jump-adjacent-diagnostic st -1 scope)
-      (cl:values)))
-
-  (declare jump-next-diagnostic-global! (MineState -> Void))
-  (define (jump-next-diagnostic-global! st)
-    "Jump to the next diagnostic across all files."
-    (lisp (-> Void) (st)
-      (mine/app/diagnostics:jump-adjacent-diagnostic st 1)
-      (cl:values)))
-
-  (declare jump-prev-diagnostic-global! (MineState -> Void))
-  (define (jump-prev-diagnostic-global! st)
-    "Jump to the previous diagnostic across all files."
-    (lisp (-> Void) (st)
-      (mine/app/diagnostics:jump-adjacent-diagnostic st -1)
-      (cl:values)))
 
   (declare handle-alt-key! (MineState * Char -> Void))
   (define (handle-alt-key! st ch)
@@ -2634,14 +2492,10 @@ or when the package it names does not exist yet."
       (#\. (jump-to-definition! st))
       ;; Alt+, -> jump back
       (#\, (jump-back! st))
-      ;; Alt+[ -> previous diagnostic (project/open files)
-      (#\[ (jump-prev-diagnostic! st))
-      ;; Alt+] -> next diagnostic (project/open files)
-      (#\] (jump-next-diagnostic! st))
-      ;; Alt+{ -> previous diagnostic (all files)
-      (#\{ (jump-prev-diagnostic-global! st))
-      ;; Alt+} -> next diagnostic (all files)
-      (#\} (jump-next-diagnostic-global! st))
+      (#\[ (diagnostics:jump-adjacent! st diagnostics:Previous diagnostics:Project))
+      (#\] (diagnostics:jump-adjacent! st diagnostics:Next diagnostics:Project))
+      (#\{ (diagnostics:jump-adjacent! st diagnostics:Previous diagnostics:Global))
+      (#\} (diagnostics:jump-adjacent! st diagnostics:Next diagnostics:Global))
       (_ (values))))
 
 ;;; Event handling -- REPL keys
@@ -3336,7 +3190,7 @@ Return False on cancellation or after reporting a failed save."
        (status:statusbar-set-message! (.ms-status st) "Saved")
        (match (cell:read (.ms-project-asd-path st))
          ((Some asd-path)
-          (when (== (Some (buf:buffer-document-key buf)) (normalize-document-key asd-path))
+          (when (== (buf:buffer-document-key buf) (buf:normalize-document-key asd-path))
             (match (parser:parse-asd-to-tree asd-path)
               ((Some root-node)
                (let open? = (tree:tree-pane-in-open-section? (.ms-tree st)))
@@ -3912,9 +3766,7 @@ Enter or Space inserts the matching Unicode character at the cursor."
       ((menubar:ActionBeamToplevelForm) (beam-toplevel-form! st))
       ((menubar:ActionQuickResult) (quick-result-form! st))
       ((menubar:ActionClearDiagnostics)
-       (lisp (-> Void) ()
-         (mine/app/diagnostics:clear-all-diagnostics)
-         (cl:values))
+       (diagnostics:clear-all!)
        (status:statusbar-set-message! (.ms-status st) "Diagnostics cleared"))
       ((menubar:ActionJumpToDefinition) (jump-to-definition! st))
       ((menubar:ActionJumpBack) (jump-back! st))
@@ -4290,8 +4142,7 @@ TreeFile other than an .asd file, which the tree lists before the sources."
                      (cfg:default-config))))
     ;; Invalidate diagnostic storage when the document changes.
     (lisp (-> Void) ()
-      (cl:setf mine/buffer/buffer::*buffer-dirty-hook*
-               #'mine/app/diagnostics:invalidate-diagnostics-for-file)
+      (cl:setf mine/buffer/buffer::*buffer-dirty-hook* #'diagnostics:clear-file!)
       (cl:values))
     ;; Create application state
     (let st = (mine-state-new config))
@@ -4401,16 +4252,6 @@ TreeFile other than an .asd file, which the tree lists before the sources."
       ((input:IEvNone) None))))
 
 ;;; Runtime replies
-
-(cl:defun %receive-diagnostic (st diagnostic)
-  (cl:unless (mine/app/diagnostics:diagnostic-stale-p diagnostic)
-    (mine/app/diagnostics:store-diagnostic diagnostic)
-    (cl:when (mine/app/diagnostics:diagnostic-announcement-p diagnostic)
-      (repl:repl-pane-append-output!
-       (mine/app/state:get-repl-pane st)
-       (cl:format cl:nil ";; ~(~A~): ~A" (cl:getf diagnostic ':severity)
-                  (cl:subseq (cl:or (cl:getf diagnostic ':summary) "") 0
-                             (cl:min (cl:length (cl:or (cl:getf diagnostic ':summary) "")) 120)))))))
 
 (cl:defun %decode-result-values-cl (text)
   "Decode TEXT into a Coalton list of printed value strings."
@@ -4566,5 +4407,3 @@ Code 0/1 => payload is the path to open. Code 2 => payload is an error message."
            (Tuple 0 expanded))))
     (cl:error ()
       (Tuple 0 text))))
-
-;;; Diagnostics helpers live in app/diagnostics.lisp.

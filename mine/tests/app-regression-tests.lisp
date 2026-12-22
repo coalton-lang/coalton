@@ -9,22 +9,19 @@
     (%check (null *source-read-marker*) "Source inspection executed a reader form")))
 
 (defun check-mailbox-preserves-diagnostic-generations ()
-  (let* ((state (%test-state))
-         (key "buffer://mailbox-regression")
-         (diagnostic (list ':request 7001 ':file key ':start 0 ':end 1
-                           ':severity ':error ':summary "obsolete" ':label-kind ':primary)))
-    (unwind-protect
-         (progn
-           (mine/app/diagnostics:track-diagnostic-request 7001)
-           (mine/app/diagnostics:invalidate-diagnostics-for-file key)
-           (%check (mine/app/diagnostics:diagnostic-stale-p diagnostic)
-                   "Expected diagnostic to be stale before draining")
-           (%receive-runtime-messages state (list ':notify (cons ':diagnostic diagnostic))
-                                      '(:return 7001 (:ok "done")))
-           (%check (null (mine/app/diagnostics:line-diagnostic-spans key 0 2))
-                   "A stale diagnostic was restored while draining the mailbox"))
-      (mine/app/diagnostics:forget-diagnostic-request 7001)
-      (mine/app/diagnostics:clear-diagnostics-for-file key))))
+  (with-test-diagnostics
+    (let ((state (%test-state))
+          (key "buffer://mailbox-regression"))
+      (diagnostics:track-request! 7001)
+      (diagnostics:clear-file! key)
+      (%receive-runtime-messages
+       state
+       (list ':notify (list ':diagnostic ':request 7001 ':file key ':start 0 ':end 1
+                            ':severity ':error ':summary "obsolete" ':label-kind ':primary))
+       '(:return 7001 (:ok "done")))
+      (%check (and (null (store:store-for-file diagnostics::*diagnostic-store* key))
+                   (zerop (repl:repl-pane-output-line-count (mine/app/state:get-repl-pane state))))
+              "Draining the mailbox stored or announced an invalidated diagnostic"))))
 
 (defun check-mailbox-replies-run-in-arrival-order ()
   (let ((state (%test-state)))
@@ -921,9 +918,7 @@
   (with-test-directory (directory)
     (let* ((state (%test-state))
            (path (namestring (merge-pathnames "definition.lisp" directory)))
-           (caller-path (namestring (merge-pathnames "caller.lisp" directory)))
-           (mine/app/diagnostics::*diagnostic-store*
-             (mine/app/diagnostic-store:diagnostic-store-new)))
+           (caller-path (namestring (merge-pathnames "caller.lisp" directory))))
       (%write-utf8-file path "(defun target () 42)")
       (%write-utf8-file caller-path "(target)")
       (app::open-loose-file! state path)
@@ -931,39 +926,36 @@
             (cursor (mine/app/state:get-cursor-state state)))
         (ops:insert-string! buffer (buf:buffer-undo buffer) cursor
                             (format nil ";; unsaved~%"))
-        (let* ((snapshot (gap:gap-to-string (buf:buffer-gap buffer)))
-               (offset (search "(defun" snapshot))
-               (temporary (mine/app/diagnostics:write-temp-for-compile
-                           snapshot (buf:buffer-document-key buffer))))
-          (unwind-protect
-               (progn
-                 (mine/app/diagnostics:track-diagnostic-request 9120)
-                 (mine/app/diagnostics:forget-diagnostic-request 9120)
-                 (%check (not (probe-file temporary)) "Finished compile retained its snapshot")
-                 (app::open-loose-file! state caller-path)
-                 (let ((caller (%test-current-buffer state)))
-                   (requests:request-register!
-                    (mine/app/state:get-requests state) 9121
-                    (requests:PendingDefinition (requests:SourceLocation (buf:buffer-document-key caller) 2)))
-                   (cursor:cursor-move-to-position! cursor 5)
-                   (%receive-runtime-messages
-                    state `(:return 9121 (:ok (((:file . ,temporary) (:form-path) (:offset . ,offset))))))
-                   (%check (eq buffer (%test-current-buffer state))
-                           "Definition lookup opened a snapshot instead of reusing its document")
-                   (%check (and (buf:buffer-dirty? buffer)
-                                (string= snapshot (gap:gap-to-string (buf:buffer-gap buffer))))
-                           "Definition lookup replaced unsaved edits")
-                   (%check (= offset (cursor:cursor-position cursor))
-                           "Definition lookup lost the compiled character offset")
-                   (%check (null (app::%coalton-optional-value-or-nil
-                                  (mine/buffer/manager:bufmgr-find-by-path
-                                   (mine/app/state:get-bufmgr state) temporary)))
-                           "Definition lookup created an empty snapshot buffer")
-                   (app::jump-back! state)
-                   (%check (and (eq caller (%test-current-buffer state))
-                                (= 2 (cursor:cursor-position cursor)))
-                           "Jump back did not restore the calling document")))
-            (mine/app/diagnostics:forget-all-diagnostic-requests)))))))
+        (with-test-diagnostics
+          (let* ((snapshot (gap:gap-to-string (buf:buffer-gap buffer)))
+                 (offset (search "(defun" snapshot))
+                 (temporary (diagnostics:write-temp-for-compile! snapshot (buf:buffer-document-key buffer))))
+            (diagnostics:track-request! 9120)
+            (diagnostics:forget-request! 9120)
+            (%check (not (probe-file temporary)) "Finished compile retained its snapshot")
+            (app::open-loose-file! state caller-path)
+            (let ((caller (%test-current-buffer state)))
+              (requests:request-register!
+               (mine/app/state:get-requests state) 9121
+               (requests:PendingDefinition (requests:SourceLocation (buf:buffer-document-key caller) 2)))
+              (cursor:cursor-move-to-position! cursor 5)
+              (%receive-runtime-messages
+               state `(:return 9121 (:ok (((:file . ,temporary) (:form-path) (:offset . ,offset))))))
+              (%check (eq buffer (%test-current-buffer state))
+                      "Definition lookup opened a snapshot instead of reusing its document")
+              (%check (and (buf:buffer-dirty? buffer)
+                           (string= snapshot (gap:gap-to-string (buf:buffer-gap buffer))))
+                      "Definition lookup replaced unsaved edits")
+              (%check (= offset (cursor:cursor-position cursor))
+                      "Definition lookup lost the compiled character offset")
+              (%check (null (app::%coalton-optional-value-or-nil
+                             (mine/buffer/manager:bufmgr-find-by-path
+                              (mine/app/state:get-bufmgr state) temporary)))
+                      "Definition lookup created an empty snapshot buffer")
+              (app::jump-back! state)
+              (%check (and (eq caller (%test-current-buffer state))
+                           (= 2 (cursor:cursor-position cursor)))
+                      "Jump back did not restore the calling document"))))))))
 
 (defun check-definition-reply-offsets ()
   (with-test-directory (directory)
@@ -991,58 +983,50 @@
 
 (defun check-runtime-session-shutdown-releases-compile-temporaries ()
   (dolist (exit '(:return :throw :error))
-    (let* ((state (%test-state))
-           (mine/app/diagnostics::*diagnostic-store*
-             (mine/app/diagnostic-store:diagnostic-store-new))
-           (temporary nil)
-           (pending nil)
-           (stopped nil)
-           (failure (make-condition 'simple-error :format-control "Expected TUI failure")))
-      (unwind-protect
-           (progn
-             (setf temporary (mine/app/diagnostics:write-temp-for-compile "(owned)" "buffer://1"))
-             (mine/app/diagnostics:track-diagnostic-request 9130)
-             (setf pending (mine/app/diagnostics:write-temp-for-compile "(pending)" "buffer://2"))
+    (with-test-diagnostics
+      (let ((state (%test-state))
+            (temporary (diagnostics:write-temp-for-compile! "(owned)" "buffer://1"))
+            (stopped nil)
+            (failure (make-condition 'simple-error :format-control "Expected TUI failure")))
+        (diagnostics:track-request! 9130)
+        (let ((pending (diagnostics:write-temp-for-compile! "(pending)" "buffer://2")))
+          (dolist (file (list temporary pending))
+            (%write-utf8-file (compile-file-pathname file) "private output"))
+          (%call-with-replaced-runtime-function
+           'mine/protocol/lifecycle::%runtime-do-stop
+           (lambda (manager)
+             (%check (eq manager (mine/app/state:get-runtime-mgr state))
+                     "Shutdown stopped the wrong runtime")
              (dolist (file (list temporary pending))
-               (%write-utf8-file (compile-file-pathname file) "private output"))
-             (%call-with-replaced-runtime-function
-              'mine/protocol/lifecycle::%runtime-do-stop
-              (lambda (manager)
-                (%check (eq manager (mine/app/state:get-runtime-mgr state))
-                        "Shutdown stopped the wrong runtime")
-                (dolist (file (list temporary pending))
-                  (%check (and (probe-file file) (probe-file (compile-file-pathname file)))
-                          "Shutdown deleted compile files before stopping the runtime"))
-                (setf stopped t))
-              (lambda ()
-                (let ((result
-                        (handler-case
-                            (catch 'tui-exit
-                              (app::%call-with-runtime-session
-                               state
-                               (lambda ()
-                                 (ecase exit
-                                   (:return ':return)
-                                   (:throw (throw 'tui-exit ':throw))
-                                   (:error (error failure))))))
-                          (error (condition)
-                            (if (eq condition failure) ':error (error condition))))))
-                  (%check (eq exit result) "Shutdown changed the session's exit outcome"))))
-             (%check stopped "Shutdown did not stop the runtime")
-             (dolist (file (list temporary pending))
-               (%check (not (probe-file file)) "Shutdown leaked a compile input on ~S" exit)
-               (%check (not (probe-file (compile-file-pathname file)))
-                       "Shutdown leaked a compiled output on ~S" exit)
-               (%check (string= (mine/app/diagnostics::normalize-document-key file)
-                                (mine/app/diagnostics:remap-runtime-source-filepath file))
-                       "Shutdown retained a runtime source alias"))
-             (%check (zerop (mine/app/diagnostic-store:store-request-count
-                             mine/app/diagnostics::*diagnostic-store*))
-                     "Shutdown retained diagnostic requests")
-             (%check (null (mine/app/diagnostic-store:store-pending-temporary-files
-                           mine/app/diagnostics::*diagnostic-store*))
-                     "Shutdown retained pending compile inputs"))
-        (mine/app/diagnostics:forget-all-diagnostic-requests)))))
+               (%check (and (probe-file file) (probe-file (compile-file-pathname file)))
+                       "Shutdown deleted compile files before stopping the runtime"))
+             (setf stopped t))
+           (lambda ()
+             (let ((result
+                     (handler-case
+                         (catch 'tui-exit
+                           (app::%call-with-runtime-session
+                            state
+                            (lambda ()
+                              (ecase exit
+                                (:return ':return)
+                                (:throw (throw 'tui-exit ':throw))
+                                (:error (error failure))))))
+                       (error (condition)
+                         (if (eq condition failure) ':error (error condition))))))
+               (%check (eq exit result) "Shutdown changed the session's exit outcome"))))
+          (%check stopped "Shutdown did not stop the runtime")
+          (dolist (file (list temporary pending))
+            (%check (not (probe-file file)) "Shutdown leaked a compile input on ~S" exit)
+            (%check (not (probe-file (compile-file-pathname file)))
+                    "Shutdown leaked a compiled output on ~S" exit)
+            (%check (string= (buf:normalize-document-key file)
+                            (diagnostics:remap-runtime-source-filepath file))
+                    "Shutdown retained a runtime source alias"))
+          (%check (zerop (store:store-request-count diagnostics::*diagnostic-store*))
+                  "Shutdown retained diagnostic requests")
+          (%check (null (store:store-pending-temporary-files diagnostics::*diagnostic-store*))
+                  "Shutdown retained pending compile inputs"))))))
 
 (defun run-app-regression-tests ()
   (dolist (test '(check-package-inspection-does-not-evaluate-source

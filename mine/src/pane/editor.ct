@@ -28,7 +28,7 @@
    #:editor-pane-set-buffer!
    #:editor-pane-render-with-context
    #:RenderSpan
-   #:EditorRenderContext #:render-spans-from-triples
+   #:EditorRenderContext
    #:editor-pane-ensure-visible!
    #:editor-pane-scroll-row
    #:editor-pane-scroll-col
@@ -55,18 +55,10 @@
 
 (in-package #:mine/pane/editor)
 
-(cl:defun %diagnostic-rank-cl (severity)
-  (cl:cond
-    ((cl:eq severity ':error) 4)
-    ((cl:eq severity ':warning) 3)
-    ((cl:eq severity ':style-warning) 2)
-    ((cl:eq severity ':note) 1)
-    (cl:t 0)))
-
 (coalton-toplevel
 
   (define-struct RenderSpan
-    "A document span and visual diagnostic severity, independent of native storage."
+    "A document span and its diagnostic severity rank."
     (rs-start UFix)
     (rs-end UFix)
     (rs-rank UFix))
@@ -1226,10 +1218,3 @@ line)."
        (%draw-hl-tokens rest scr y text-x text text-len
                         default-style def-bg vcol-map scroll-vcol vis-vcol-end
                         line-buf-offset sel-start sel-end context)))))
-
-(cl:defun render-spans-from-triples (triples)
-  "Adapt native diagnostic (start end severity) triples to the renderer's typed view."
-  (cl:mapcar (cl:lambda (triple)
-               (cl:destructuring-bind (start end severity) triple
-                 (RenderSpan start end (%diagnostic-rank-cl severity))))
-             triples))
