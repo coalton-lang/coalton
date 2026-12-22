@@ -15,8 +15,7 @@
    (#:str #:coalton/string)
    (#:widget-text #:mine/widget/text)
    (#:widget-input #:mine/widget/input)
-   (#:input #:mine/term/input)
-   (#:ev #:mine/event/types))
+   (#:input #:mine/term/input))
   (:export
    #:ReplPane
    #:repl-pane-new

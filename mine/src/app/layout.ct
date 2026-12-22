@@ -15,6 +15,7 @@
    #:rect-contains? #:optional-rect-contains?
    #:completion-anchor
    #:popup-content-width #:caret-popup-rect
+   #:center-layout #:set-center-layout!
    #:show-editor!))
 
 (in-package #:mine/app/layout)
@@ -88,7 +89,7 @@
   (declare completion-anchor (MineState * Boolean * String * UFix * UFix -> Optional (Tuple UFix UFix)))
   (define (completion-anchor st is-repl prefix cols rows)
     "Find the completion origin through the same layout and viewport used to draw."
-    (let geometry = (center-screen-geometry (.ml-center (cell:read (.ms-layout st)))
+    (let geometry = (center-screen-geometry (center-layout st)
                                             (cell:read (.ms-content-x st)) cols rows))
     (if is-repl
         (match (.cg-repl geometry)

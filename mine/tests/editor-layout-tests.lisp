@@ -2,6 +2,7 @@
   (:use #:coalton #:coalton-prelude)
   (:local-nicknames
    (#:layout #:mine/app/layout)
+   (#:mini #:mine/pane/minibuffer)
    (#:wt #:mine/widget/types)
    (#:input #:mine/widget/input)
    (#:color #:mine/term/color)
@@ -78,6 +79,14 @@
 
   (declare back-buffer (screen:Screen -> Vector screen:ScreenCell))
   (define (back-buffer scr) (cell:read (.screen-back scr)))
+
+  (declare prompt-with-completions! (state:MineState -> mini:Minibuffer))
+  (define (prompt-with-completions! st)
+    (let mb = (.ms-minibuffer st))
+    (mini:minibuffer-prompt-with-completion! mb "> " "" (fn (_) (values))
+      (fn (text) (Tuple text ["界a" "b" "c" "d" "e"])))
+    (mini:minibuffer-set-footer-hint! mb "Hint")
+    mb)
 
   (declare find-positions (state:MineState -> Optional (Vector UFix)))
   (define (find-positions st)
@@ -252,6 +261,32 @@
                            (mine-tests/editor-layout::screen-cell-background scr 12 12)))
               "Completion should flip above, shift left, and scroll to the selected wide name and signature"))))
 
+(defun check-minibuffer-completion-bounds ()
+  (let* ((state (%test-state))
+         (mb (mine-tests/editor-layout::prompt-with-completions! state))
+         (handler (app::make-handler state (%test-terminal 17 12))))
+    (flet ((draw (cols rows)
+             (let ((scr (mine/term/screen:screen-new cols rows)))
+               (mine/pane/minibuffer:minibuffer-render mb scr cols rows)
+               scr))
+           (at (scr x y) (mine-tests/editor-layout::screen-cell-character scr x y))
+           (click (x y)
+             (funcall handler (input:IEvMouse input:MousePress input:MouseLeft x y))
+             (mine/pane/minibuffer:minibuffer-active? mb)))
+      (funcall handler (input:IEvKey input:KeyTab input:ModNone))
+      (draw 0 0)
+      (%check (char= #\> (at (draw 5 2) 0 0)) "A tiny terminal lost the input prompt")
+      ;; The wide name makes each column five cells, so only two fit per row.
+      (let ((short (draw 17 8))
+            (scr (draw 17 12)))
+        (%check (and (char= #\b (at scr 9 6)) (char= #\e (at scr 4 8))
+                     (char= #\H (at scr 4 9)))
+                "The wrapped candidates should end just above the footer")
+        (%check (and (char= #\d (at short 9 5)) (char= #\H (at short 4 6)))
+                "The footer should take priority over clipped completion rows"))
+      (%check (and (click 4 8) (click 4 9) (click 4 10) (not (click 4 11)))
+              "Only a click outside the candidates, footer and border should dismiss the prompt"))))
+
 (defun check-line-wrapping ()
   (loop :for (line width expected) :in '(("a  b" 4 ("a  b"))
                                          ("aa  bb cc" 5 ("aa bb" "cc"))
@@ -290,6 +325,7 @@
                   check-quick-result-popup-rows
                   check-debugger-viewport
                   check-completion-popup-placement
+                  check-minibuffer-completion-bounds
                   check-line-wrapping
                   check-tutorial-text-layout
                   check-editor-view-round-trip))
@@ -343,7 +379,7 @@
         (gap:gap-reset! gb "aAa--AA")
         (mine/pane/editor:editor-pane-toggle-line-wrap! ep)
         (flet ((press (key)
-                 (funcall handler (mine/event/types:EvKey key input:ModNone))
+                 (funcall handler (input:IEvKey key input:ModNone))
                  (cursor:cursor-position cs))
                (positions ()
                  (app::%coalton-optional-value-or-nil (mine-tests/editor-layout::find-positions state)))
@@ -378,7 +414,7 @@
            (handler (app::make-handler state (%test-terminal 40 12)))
            (cs (mine/app/state:get-cursor-state state)))
       (app::open-loose-file! state (namestring (merge-pathnames "before.txt" directory)))
-      (flet ((press (key) (funcall handler (mine/event/types:EvKey key input:ModNone)))
+      (flet ((press (key) (funcall handler (input:IEvKey key input:ModNone)))
              (positions ()
                (app::%coalton-optional-value-or-nil (mine-tests/editor-layout::find-positions state))))
         (gap:gap-reset! (buf:buffer-gap (%test-current-buffer state)) "e..e")
@@ -599,7 +635,7 @@
       (app::open-loose-file! state path)
       (mine-tests/editor-layout::set-center! state mine/app/state:CenterEditorFull)
       (flet ((mouse (action col row)
-               (funcall handler (mine/event/types:EvMouse action input:MouseLeft col row)))
+               (funcall handler (input:IEvMouse action input:MouseLeft col row)))
              (scroll () (mine/pane/editor:editor-pane-scroll-row ep))
              (selecting-p ()
                (not (coalton-impl/runtime/optional:cl-none-p (cursor:cursor-selection-anchor cs)))))
@@ -640,8 +676,8 @@
       (let ((y (loop :for y :below 12 :when (search "> (+ 1 2)" (row-text y)) :return y)))
         (%check y "The REPL input was not drawn")
         ;; The prompt "> " occupies columns 0 and 1.
-        (send (mine/event/types:EvMouse input:MousePress input:MouseLeft 2 y))
-        (send (mine/event/types:EvMouse input:MouseDrag input:MouseLeft 9 y))
+        (send (input:IEvMouse input:MousePress input:MouseLeft 2 y))
+        (send (input:IEvMouse input:MouseDrag input:MouseLeft 9 y))
         (render)
         (%check (loop :for x :from 2 :below 9
                       :always (equalp mine/term/color:highlight-bg
@@ -656,12 +692,12 @@
                    `(with-open-file (*standard-output* ,(namestring copied)
                                                        :direction ':output :if-exists ':supersede)
                       (write-string (read-line))))))
-            (send (mine/event/types:EvKey (input:KeyCtrl #\c) input:ModNone)))
+            (send (input:IEvKey (input:KeyCtrl #\c) input:ModCtrl)))
           (%check (equal "(+ 1 2)" (uiop:read-file-string copied))
                   "Ctrl+c did not copy just the input selection"))
-        (send (mine/event/types:EvMouse input:MousePress input:MouseLeft 4 y))
-        (send (mine/event/types:EvMouse input:MouseDrag input:MouseLeft 6 y))
-        (send (mine/event/types:EvKey (input:KeyChar #\x) input:ModNone))
+        (send (input:IEvMouse input:MousePress input:MouseLeft 4 y))
+        (send (input:IEvMouse input:MouseDrag input:MouseLeft 6 y))
+        (send (input:IEvKey (input:KeyChar #\x) input:ModNone))
         (%check (coalton-impl/runtime/optional:cl-none-p (repl:repl-pane-input-selected-text repl))
                 "Typing did not end the input selection")
         (%check (string= "(+ 1x 2) ; tail" (repl:repl-pane-get-input repl))
@@ -685,8 +721,8 @@
                      'string))
            (click (x y)
              (let ((*standard-output* (make-broadcast-stream)))
-               (funcall handler (mine/event/types:EvMouse input:MousePress input:MouseLeft x y))
-               (funcall handler (mine/event/types:EvMouse input:MouseRelease input:MouseLeft x y)))))
+               (funcall handler (input:IEvMouse input:MousePress input:MouseLeft x y))
+               (funcall handler (input:IEvMouse input:MouseRelease input:MouseLeft x y)))))
       (mine/pane/tree:tree-pane-set-root!
        tree (mine/pane/tree:TreeDir "project" (list (mine/pane/tree:TreeFile "main.lisp" "/p/main.lisp"))
                                     coalton:True))

@@ -7,6 +7,7 @@
    (#:render #:mine/widget/render)
    (#:cell #:coalton/cell)
    (#:cellw #:mine/text/width)
+   (#:int #:coalton/math/integral)
    (#:list #:coalton/list)
    (#:widget-input #:mine/widget/input)
    (#:input #:mine/term/input)
@@ -20,10 +21,8 @@
    #:minibuffer-prompt-symbol-picker!
    #:minibuffer-prompt-find!
    #:minibuffer-find-results!
+   #:MinibufferGeometry #:minibuffer-geometry
    #:minibuffer-render
-   #:minibuffer-render-completions
-   #:minibuffer-completions
-   #:minibuffer-footer-hint
    #:minibuffer-set-footer-hint!
    #:minibuffer-handle-key!
    #:minibuffer-paste!
@@ -65,14 +64,6 @@
   (declare minibuffer-active? (Minibuffer -> Boolean))
   (define (minibuffer-active? mb)
     (cell:read (.active mb)))
-
-  (declare minibuffer-completions (Minibuffer -> (List String)))
-  (define (minibuffer-completions mb)
-    (cell:read (.completions mb)))
-
-  (declare minibuffer-footer-hint (Minibuffer -> String))
-  (define (minibuffer-footer-hint mb)
-    (cell:read (.footer-hint mb)))
 
   (declare minibuffer-set-footer-hint! (Minibuffer * String -> Void))
   (define (minibuffer-set-footer-hint! mb text)
@@ -217,44 +208,66 @@ who has typed enough of a unique name can press Space to insert."
       ((input:KeyUp) (%find! mb find:Previous) wt:Consumed)
       (_ wt:Consumed)))
 
-  ;;; Rendering
+  ;;; Layout and rendering
 
-  (declare minibuffer-render (Minibuffer * screen:Screen * wt:Rect -> Void))
-  (define (minibuffer-render mb scr rect)
-    (when (minibuffer-active? mb)
-      (widget-input:input-widget-render (.input-widget mb) scr rect))
-    (values))
+  (define-struct MinibufferGeometry
+    "The prompt's hit target and the visible rows inside it."
+    (mg-box wt:Rect)
+    (mg-input wt:Rect)
+    (mg-candidates wt:Rect)
+    (mg-footer wt:Rect)
+    (mg-column-width UFix)
+    (mg-columns UFix))
 
-  (declare minibuffer-render-completions (Minibuffer * screen:Screen * UFix * UFix * UFix * UFix * color:Style -> Void))
-  (define (minibuffer-render-completions mb scr x y max-w max-y style)
-    (let items = (cell:read (.completions mb)))
-    (match items
-      ((Nil) (values))
-      (_
-       (let col-w = (%comp-col-width items max-w))
-       (let cols-per-row = (max 1 (lisp (-> UFix) (max-w col-w) (cl:floor max-w col-w))))
-       (%render-comp-items items scr x y max-w style 0 col-w cols-per-row max-y))))
+  (declare minibuffer-geometry (Minibuffer * UFix * UFix -> MinibufferGeometry))
+  (define (minibuffer-geometry mb cols rows)
+    (let y = (int:div rows 3))
+    (let available = (- rows y))
+    ;; Without room for the frame and a padded column, show just the input.
+    (when (or (< cols 6) (< available 3))
+      (let line = (wt:Rect 0 y cols (min 1 available)))
+      (let empty-rect = (wt:Rect 0 0 0 0))
+      (return (MinibufferGeometry line line empty-rect empty-rect 0 0)))
+    (let w = (min 60 (- cols 4)))
+    (let x = (int:div (- cols w) 2))
+    (let text-x = (+ x 2))
+    (let text-y = (+ y 2))
+    (let text-w = (- w 1))
+    (let (values count widest) =
+      (rec measure ((items (cell:read (.completions mb))) (n 0) (width 0))
+        (match items
+          ((Nil) (values n width))
+          ((Cons item rest)
+           (measure rest (+ n 1) (max width (cellw:string-cell-width item)))))))
+    (let col-w = (min text-w (+ widest 2)))
+    (let columns = (int:div text-w col-w))
+    (let needed = (int:div (+ count (- columns 1)) columns))
+    (let extra = (- available 3))
+    (let footer-h = (if (and (> extra 0) (/= (cell:read (.footer-hint mb)) "")) 1 0))
+    (let candidate-h = (min needed (- extra footer-h)))
+    (MinibufferGeometry (wt:Rect x y (+ w 2) (+ 3 (+ candidate-h footer-h)))
+                        (wt:Rect (+ x 1) (+ y 1) w 1)
+                        (wt:Rect text-x text-y text-w candidate-h)
+                        (wt:Rect text-x (+ text-y candidate-h) text-w footer-h)
+                        col-w columns))
 
-  (declare %comp-col-width ((List String) * UFix -> UFix))
-  (define (%comp-col-width items max-w)
-    "Compute column width for completion display."
-    (let max-len = (%max-str-len items 0))
-    (min (+ max-len 2) max-w))
-
-  (declare %max-str-len ((List String) * UFix -> UFix))
-  (define (%max-str-len items acc)
-    (match items
-      ((Nil) acc)
-      ((Cons s rest) (%max-str-len rest (max acc (cellw:string-cell-width s))))))
-
-  (declare %render-comp-items ((List String) * screen:Screen * UFix * UFix * UFix * color:Style * UFix * UFix * UFix * UFix -> Void))
-  (define (%render-comp-items items scr x y max-w style col col-w cols-per-row max-y)
-    (match items
-      ((Nil) (values))
-      ((Cons item rest)
-       (let cur-col = (if (>= col cols-per-row) 0 col))
-       (let cur-y = (if (>= col cols-per-row) (+ y 1) y))
-       (when (<= cur-y max-y)
-         (let cx = (+ x (* cur-col col-w)))
-         (render:draw-text-clipped scr (wt:Rect cx cur-y col-w 1) item cur-y cx style)
-         (%render-comp-items rest scr x cur-y max-w style (+ cur-col 1) col-w cols-per-row max-y))))))
+  (declare minibuffer-render (Minibuffer * screen:Screen * UFix * UFix -> Void))
+  (define (minibuffer-render mb scr cols rows)
+    (unless (minibuffer-active? mb) (return (values)))
+    (let (MinibufferGeometry box input-rect candidates footer col-w columns) =
+      (minibuffer-geometry mb cols rows))
+    (let dim-style = (color:Style color:text-dim-fg color:panel-bg color:AttrNone))
+    (render:fill-rect scr box #\Space (color:Style color:text-fg color:panel-bg color:AttrNone))
+    (render:draw-box scr box dim-style)
+    (widget-input:input-widget-render (.input-widget mb) scr input-rect)
+    (let limit = (* columns (.rect-height candidates)))
+    (for ((rest (cell:read (.completions mb)) (list:cdr rest))
+          (i 0 (+ i 1)))
+      :until (or (>= i limit) (list:null? rest))
+      (let (values row col) = (int:divMod i columns))
+      (let x = (+ (.rect-x candidates) (* col col-w)))
+      (let y = (+ (.rect-y candidates) row))
+      (screen:screen-set-string-clipped scr y x (list:car rest) dim-style x (+ x col-w)))
+    (render:draw-text-clipped scr footer (cell:read (.footer-hint mb))
+                              (.rect-y footer) (.rect-x footer)
+                              (color:Style color:text-dimmer-fg color:panel-bg color:AttrItalic))))

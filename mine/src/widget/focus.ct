@@ -4,8 +4,7 @@
    (#:cell #:coalton/cell))
   (:export
    #:FocusTarget
-   #:FocusEditor #:FocusRepl #:FocusTree
-   #:FocusMinibuffer #:FocusDebugger #:FocusMenu
+   #:FocusEditor #:FocusRepl #:FocusTree #:FocusMenu
    #:FocusManager #:FocusManager
    #:focus-new
    #:focus-current
@@ -25,8 +24,6 @@
     FocusEditor
     FocusRepl
     FocusTree
-    FocusMinibuffer
-    FocusDebugger
     FocusMenu)
 
   ;;; FocusManager
