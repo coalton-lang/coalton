@@ -42,6 +42,7 @@
    (#:cfgt #:mine/config/types)
    (#:setup #:mine/app/setup)
    (#:layout #:mine/app/layout)
+   (#:nav #:mine/app/navigation)
    (#:help #:mine/app/help)
    (#:tutorial #:mine/app/tutorial)
    (#:kbdbg #:mine/app/keyboard-debugger)
@@ -185,6 +186,47 @@
     (let id = (cell:read (.ms-next-req-id st)))
     (cell:write! (.ms-next-req-id st) (+ id 1))
     (msg:RequestId id))
+
+;;; Editor service requests
+
+  (declare %send-background! (MineState * msg:RequestId * msg:Request * requests:PendingRequest -> Boolean))
+  (define (%send-background! st req-id request pending)
+    (lisp (-> Boolean) (st req-id request pending)
+      (session:send-background st req-id request pending)))
+
+  (declare %source-package (source:SourceContext * UFix * String -> String))
+  (define (%source-package context pos fallback)
+    (coalton/optional:from-some-or fallback (source:source-package-before context pos)))
+
+  (declare %update-hint! (MineState * source:SourceContext * UFix * String -> Void))
+  (define (%update-hint! st context pos package)
+    (let cache = (.ms-requests st))
+    (let point = (min pos (str:length (source:source-text context))))
+    (match (source:source-enclosing-head context point)
+      ((Some symbol)
+       (unless (requests:request-hint-changed? cache symbol package)
+         (return (values)))
+       (let req-id = (next-request-id! st))
+       (let sent? = (%send-background! st req-id (msg:ReqCoaltonTypeOf req-id symbol package)
+                                       (requests:PendingHint symbol package)))
+       (requests:request-set-hint-context! cache (if sent? (Some (Tuple symbol package)) None))
+       (requests:request-set-hint-id! cache (if sent? (Some (msg:request-id-value req-id)) None)))
+      ((None)
+       (requests:request-set-hint-context! cache None)
+       (requests:request-set-hint-id! cache None)))
+    (requests:request-set-hint-text! cache ""))
+
+  (declare %request-heap-info! (MineState -> Void))
+  (define (%request-heap-info! st)
+    (let now = (lisp (-> UFix) () (cl:get-internal-real-time)))
+    (let interval = (* 2 (lisp (-> UFix) () cl:internal-time-units-per-second)))
+    (let cache = (.ms-requests st))
+    (let previous = (requests:request-heap-time cache))
+    (when (and (> now previous) (> (- now previous) interval))
+      (requests:request-set-heap-time! cache now)
+      (let req-id = (next-request-id! st))
+      (%send-background! st req-id (msg:ReqHeapInfo req-id) requests:PendingHeap)
+      (values)))
 
 ;;; Tree width helper
 
@@ -367,38 +409,23 @@
                          (cl:if (cl:plusp (cl:length line-msg)) line-msg ""))
                        ""))))))
        ;; Type hints: query subprocess asynchronously, display cached result
-       (let _hint-update =
-         (match current-focus
-           ((focus:FocusRepl)
-            (let repl-text = (repl:repl-pane-get-input (.ms-repl st)))
-            (let repl-cur = (repl:repl-pane-input-cursor (.ms-repl st)))
-            (let repl-pkg = (cell:read (.ms-repl-package st)))
-            (lisp (-> Unit) (st repl-text repl-cur repl-pkg)
-              (cl:let ((sym-name (%read-enclosing-symbol-from-string repl-text repl-cur)))
-                (cl:multiple-value-bind (resolved-pkg resolved-sym)
-                    (%resolve-qualified-name (cl:or sym-name "") repl-pkg)
-                  (%update-hint-if-changed st resolved-sym resolved-pkg)))
-              Unit))
-           (_
-            (match (mgr:bufmgr-current (.ms-bufmgr st))
-              ((Some _buf)
-               (let default-pkg = (cell:read (.ms-repl-package st)))
-               (let buf-text = (gap:gap-to-string cur-gb))
-               (lisp (-> Unit) (st cur-pos buf-text default-pkg)
-                 (cl:let* ((sym-name (%read-enclosing-symbol-from-string buf-text cur-pos))
-                           (buf-pkg (%detect-buffer-package buf-text default-pkg cur-pos)))
-                   (cl:multiple-value-bind (resolved-pkg resolved-sym)
-                       (%resolve-qualified-name (cl:or sym-name "") buf-pkg)
-                     (%update-hint-if-changed st resolved-sym resolved-pkg)))
-                 Unit))
-              ((None) Unit)))))
+       (let repl-pkg = (cell:read (.ms-repl-package st)))
+       (match current-focus
+         ((focus:FocusRepl)
+          (let rp = (.ms-repl st))
+          (%update-hint! st (source:scan-source (repl:repl-pane-get-input rp))
+                         (repl:repl-pane-input-cursor rp) repl-pkg))
+         (_
+          (when (some? document-key)
+            (let context = (source:scan-source (gap:gap-to-string cur-gb)))
+            (%update-hint! st context cur-pos (%source-package context cur-pos repl-pkg)))))
        (let sym-info =
          (cond
            ((> (str:length diag-msg) 0) diag-msg)
            (True (requests:request-hint-text (.ms-requests st)))))
        (status:statusbar-update! (.ms-status st) mode-str fname is-dirty
                                  (+ cur-line 1) (+ cur-col 1)
-                                 (cell:read (.ms-repl-package st))
+                                 repl-pkg
                                  (cell:read (.ms-project-system st))
                                  sym-info)))
     (let shortcut-hint =
@@ -437,12 +464,6 @@
     ;; Render minibuffer overlay
     (when (mini:minibuffer-active? (.ms-minibuffer st))
       (render-minibuffer-overlay st scr cols rows)))
-
-  (declare user-error! (MineState * String -> Void))
-  (define (user-error! st msg)
-    "Queue an error modal to be shown by the main loop."
-    (cell:write! (.ms-pending-error st) (Some msg))
-    (values))
 
   (declare show-pending-error! (MineState * term:Terminal -> Boolean))
   (define (show-pending-error! st term)
@@ -823,7 +844,7 @@
       (screen:screen-set-string scr y (+ col3 8) timing val-style))
     (let col4 = (+ col3 (if (> (str:length timing) 0) (+ 8 (+ (cellw:string-cell-width timing) 2)) 0)))
     ;; Heap (async from runtime server, throttled to every 2s)
-    (lisp (-> Void) (st) (%request-heap-info st) (cl:values))
+    (%request-heap-info! st)
     (let heap = (requests:request-heap-text (.ms-requests st)))
     (screen:screen-set-string scr y col4 "Heap: " label-style)
     (screen:screen-set-string scr y (+ col4 6) heap val-style)
@@ -940,46 +961,33 @@ Otherwise, send it to the runtime for evaluation (non-blocking)."
           (let text = (gap:gap-to-string (buf:buffer-gap buffer)))
           (let pos = (cursor:cursor-position (.ms-cursor st)))
           (let context = (source:scan-source text))
-          (let package = (match (source:source-package-before context pos)
-                           ((Some name) name)
-                           ((None) (cell:read (.ms-repl-package st)))))
+          (let package = (%source-package context pos (cell:read (.ms-repl-package st))))
           (Some (requests:CompletionSnapshot (requests:EditorOrigin (buf:buffer-document-key buffer))
                                              text pos package (source:source-symbol-prefix context pos))))))
       (_ None)))
 
-  (declare %reply-data (Result String wire:SExpr -> wire:RawSExpr))
-  (define (%reply-data result)
-    (match result
-      ((Ok expression)
-       (let raw = (wire:sexpr-to-raw expression))
-       (lisp (-> wire:RawSExpr) (raw) (cl:list ':ok raw)))
-      ((Err text) (lisp (-> wire:RawSExpr) (text) (cl:list ':error text)))))
-
   (declare %handle-pending-response!
     (MineState * UFix * requests:PendingRequest * Result String wire:SExpr -> Void))
-  (define (%handle-pending-response! st id pending result)
-    (let payload = (%reply-data result))
+  (define (%handle-pending-response! st req-id pending result)
+    (let cache = (.ms-requests st))
     (match pending
       ((requests:PendingDiscard) (values))
       ((requests:PendingHint symbol package)
-       (when (requests:request-hint-current? (.ms-requests st) id symbol package)
-         (requests:request-set-hint-id! (.ms-requests st) None)
-         (lisp (-> Void) (st symbol payload)
-           (%apply-hint-response st symbol payload) (cl:values))))
+       (when (requests:request-hint-current? cache req-id symbol package)
+         (requests:request-set-hint-id! cache None)
+         (requests:request-set-hint-text! cache (requests:decode-hint symbol result))))
       ((requests:PendingHeap)
-       (lisp (-> Void) (st payload) (%apply-heap-response st payload) (cl:values)))
+       (match (requests:decode-heap-usage result)
+         ((Some text) (requests:request-set-heap-text! cache text))
+         ((None) (values))))
       ((requests:PendingDefinition origin)
-       (lisp (-> Void) (st origin payload) (%apply-definition-response st origin payload) (cl:values)))
+       (%apply-definition-response st origin result))
       ((requests:PendingCompletion snapshot)
        (match (%completion-snapshot st)
          ((Some current)
           (when (requests:snapshot-matches? snapshot current)
-            (let prefix = (requests:snapshot-prefix snapshot))
-            (let is-repl = (== (requests:snapshot-origin snapshot) requests:ReplOrigin))
-            (lisp (-> Void) (st payload prefix is-repl)
-              (%handle-completion-response st payload prefix is-repl) (cl:values))))
-         ((None) (values)))))
-    (values))
+            (%handle-completion-response st snapshot result)))
+         ((None) (values))))))
 
   (declare process-protocol-messages! (MineState -> Void))
   (define (process-protocol-messages! st)
@@ -1635,8 +1643,7 @@ Return False on cancellation or a failed save."
     "Ask the runtime to interrupt the thread evaluating TARGET-ID."
     (let req-id = (next-request-id! st))
     (let request = (msg:ReqInterruptRequest req-id target-id))
-    (lisp (-> Boolean) (st req-id request)
-      (session:send-background st req-id request requests:PendingDiscard)))
+    (%send-background! st req-id request requests:PendingDiscard))
 
   (declare %cancel-quick-result! (MineState -> Void))
   (define (%cancel-quick-result! st)
@@ -2568,41 +2575,46 @@ or when the package it names does not exist yet."
     "Look up the symbol at cursor and jump to its definition."
     (match (mgr:bufmgr-current (.ms-bufmgr st))
       ((None) (user-error! st "No file open"))
-      ((Some buf)
-       (let gb = (buf:buffer-gap buf))
-       (let cur-pos = (cursor:cursor-position (.ms-cursor st)))
-       (let buf-text = (gap:gap-to-string gb))
-       (let cur-path = (buf:buffer-document-key buf))
-       (lisp (-> Void) (st gb cur-pos buf-text cur-path)
-         (cl:let* ((sym-name (%read-symbol-at-cursor gb cur-pos))
-                   (default-pkg (cl:if (cl:and (cl:stringp cur-path)
-                                               (cl:string-equal ".ct" cur-path
-                                                                :start2 (cl:max 0 (cl:- (cl:length cur-path) 3))))
-                                       "COALTON-USER" "CL-USER"))
-                   (buf-pkg (%detect-buffer-package buf-text default-pkg cur-pos)))
-           (cl:cond
-             ((cl:and sym-name (cl:plusp (cl:length sym-name)))
-              (cl:multiple-value-bind (resolved-pkg resolved-sym)
-                  (%resolve-qualified-name sym-name buf-pkg)
-                (%request-remote-definition st resolved-sym resolved-pkg
-                                            cur-path cur-pos)))
-             (cl:t
-              (user-error! st "No symbol at cursor"))))
-         (cl:values)))))
+      ((Some buffer)
+       (let context = (source:scan-source (gap:gap-to-string (buf:buffer-gap buffer))))
+       (let pos = (cursor:cursor-position (.ms-cursor st)))
+       (match (source:source-symbol-at context pos)
+         ((None) (user-error! st "No symbol at cursor"))
+         ((Some symbol)
+          (let key = (buf:buffer-document-key buffer))
+          (let fallback = (if (some? (str:strip-suffix ".ct" (str:downcase key)))
+                              "COALTON-USER" "CL-USER"))
+          ;; The runtime resolves qualified spellings using the source package's nicknames.
+          (let package = (%source-package context pos fallback))
+          (let req-id = (next-request-id! st))
+          (let origin = (requests:SourceLocation key pos))
+          (unless (%send-background! st req-id (msg:ReqFindDefinition req-id symbol package)
+                                     (requests:PendingDefinition origin))
+            (user-error! st "No runtime connection")))))))
+
+  (declare %jump-to-source! (MineState * requests:SourceLocation -> Void))
+  (define (%jump-to-source! st location)
+    (let file = (.document location))
+    (let key = (lisp (-> String) (file)
+                 (cl:or (mine/app/diagnostics:remap-runtime-source-filepath file) "")))
+    (nav:jump-to-document-key st key (.position location))
+    (values))
+
+  (declare %apply-definition-response (MineState * requests:SourceLocation * Result String wire:SExpr -> Void))
+  (define (%apply-definition-response st origin result)
+    (match (requests:decode-definition result)
+      ((Err message) (user-error! st message))
+      ((Ok location)
+       (unless (== (.document origin) "")
+         (cell:push! (.ms-jump-stack st) origin))
+       (%jump-to-source! st location))))
 
   (declare jump-back! (MineState -> Void))
   (define (jump-back! st)
     "Jump back to the previous position in the jump stack."
-    (lisp (-> Void) (st)
-      (cl:let ((entry (%jump-stack-pop st)))
-        (cl:cond
-          (entry
-           (mine/app/navigation:jump-to-document-key
-            st (mine/app/diagnostics:remap-runtime-source-filepath (cl:car entry))
-            (cl:cdr entry)))
-          (cl:t
-           (user-error! st "Jump stack empty"))))
-      (cl:values)))
+    (match (cell:pop! (.ms-jump-stack st))
+      ((Some location) (%jump-to-source! st location))
+      ((None) (user-error! st "Jump stack empty"))))
 
   (declare %tree-file-paths (tree:TreeNode -> (List String)))
   (define (%tree-file-paths node)
@@ -3026,13 +3038,32 @@ or when the package it names does not exist yet."
     (match (%completion-snapshot st)
       ((None) (values))
       ((Some snapshot)
-       (let prefix = (requests:snapshot-prefix snapshot))
+       (let prefix = (.prefix snapshot))
        (when (> (str:length prefix) 0)
          (let req-id = (next-request-id! st))
-         (let request = (msg:ReqComplete req-id prefix (requests:snapshot-package snapshot) 200))
-         (lisp (-> Void) (st req-id request snapshot)
-           (session:send-background st req-id request (requests:PendingCompletion snapshot))
-           (cl:values))))))
+         (let request = (msg:ReqComplete req-id prefix (.package snapshot) 200))
+         (%send-background! st req-id request (requests:PendingCompletion snapshot))
+         (values)))))
+
+  (declare %handle-completion-response
+    (MineState * requests:CompletionSnapshot * Result String wire:SExpr -> Void))
+  (define (%handle-completion-response st snapshot result)
+    (let popup = (.ms-completion st))
+    (when (complete:completion-active? popup)
+      (return (values)))
+    (match (requests:decode-completions result)
+      ((Some (Cons candidate (Nil)))
+       ;; A reader escape can make the replacement shorter than the source prefix.
+       (%completion-accept! st (.cand-name candidate)))
+      ((Some (= candidates (Cons _ _)))
+       (let prefix = (.prefix snapshot))
+       (let common = (complete:common-prefix candidates))
+       (let extend? = (> (str:length common) (str:length prefix)))
+       (when extend? (%completion-accept! st common))
+       (let is-repl = (== (.origin snapshot) requests:ReplOrigin))
+       (let (Tuple col row) = (nav:completion-anchor st is-repl prefix))
+       (complete:completion-open! popup (if extend? common prefix) candidates col row))
+      (_ (values))))
 
 ;;; Event handling -- top-level key dispatch
 
@@ -4454,35 +4485,6 @@ TreeFile other than an .asd file, which the tree lists before the sources."
        (Some (ev:EvResize cols rows)))
       ((input:IEvNone) None))))
 
-(cl:defun %read-enclosing-symbol-from-string (text cursor-pos)
-  (%coalton-optional-value-or-nil
-   (source:source-enclosing-head (source:scan-source text) (cl:max 0 (cl:min cursor-pos (cl:length text))))))
-
-(cl:defun %detect-buffer-package (buf-text default-pkg cl:&optional (position (cl:length buf-text)))
-  "Inspect source spans without invoking the Lisp reader."
-  (cl:or (%coalton-optional-value-or-nil
-          (mine/syntax/context:source-package-before
-           (mine/syntax/context:scan-source buf-text) position))
-         default-pkg))
-(cl:defun %resolve-qualified-name (name buf-pkg)
-  "Runtime package resolution must use the source package's own local nicknames."
-  (cl:values buf-pkg name))
-
-(cl:defun %read-symbol-at-cursor (gb pos)
-  (%coalton-optional-value-or-nil
-   (source:source-symbol-at (source:scan-source (gap:gap-to-string gb)) pos)))
-
-(cl:defun %jump-stack-push (st filepath position)
-  (cl:let ((stack-cell (mine/app/state:get-jump-stack st)))
-    (cell:write! stack-cell (Cons (requests:SourceLocation filepath position) (cell:read stack-cell)))))
-
-(cl:defun %jump-stack-pop (st)
-  (cl:let* ((stack-cell (mine/app/state:get-jump-stack st)) (stack (cell:read stack-cell)))
-    (cl:when stack
-      (cell:write! stack-cell (cl:cdr stack))
-      (cl:cons (requests:location-document (cl:car stack))
-               (requests:location-position (cl:car stack))))))
-
 ;;; Update check
 
 (cl:defun start-update-check-thread-cl (st)
@@ -4606,155 +4608,11 @@ FALLBACK-PACKAGE-NAME applies while PACKAGE-NAME does not exist in the runtime."
          (Tuple package rules)))
      batches)))
 
-(cl:defun %request-symbol-hint (st sym-name pkg-name)
-  (cl:let* ((cache (mine/app/state:get-requests st))
-            (req-id (next-request-id! st))
-            (sent (session:send-background st req-id (msg:ReqCoaltonTypeOf req-id sym-name pkg-name)
-                                           (requests:PendingHint sym-name pkg-name))))
-    (requests:request-set-hint-context! cache (cl:if sent (Some (Tuple sym-name pkg-name)) None))
-    (requests:request-set-hint-id! cache (cl:if sent (Some (msg:request-id-value req-id)) None))
-    (requests:request-set-hint-text! cache "")))
-
-(cl:defun %update-hint-if-changed (st sym-name pkg-name)
-  (cl:let ((cache (mine/app/state:get-requests st)))
-    (cl:cond
-      ((cl:and sym-name (cl:plusp (cl:length sym-name)))
-       (cl:when (requests:request-hint-changed? cache sym-name pkg-name)
-         (%request-symbol-hint st sym-name pkg-name)))
-      (cl:t
-       (requests:request-set-hint-context! cache None)
-       (requests:request-set-hint-id! cache None)
-       (requests:request-set-hint-text! cache "")))))
-
-(cl:defun %apply-hint-response (st symbol payload)
-  (requests:request-set-hint-text!
-   (mine/app/state:get-requests st)
-   (cl:if (cl:eq (cl:first payload) ':ok)
-          (cl:let ((result (cl:second payload)))
-            (cl:cond
-              ((cl:stringp result) (cl:format cl:nil "~A :: ~A" symbol result))
-              ((cl:consp result)
-               (cl:let ((ct (cl:cdr (cl:assoc ':coalton-type result)))
-                        (al (cl:cdr (cl:assoc ':arglist result))))
-                 (cl:cond (ct (cl:format cl:nil "~A :: ~A" symbol ct))
-                          (al (cl:format cl:nil "(~A ~A)" symbol al))
-                          (cl:t ""))))
-              (cl:t "")))
-          "")))
-
-(cl:defun %request-heap-info (st)
-  (cl:let ((now (cl:get-internal-real-time))
-           (cache (mine/app/state:get-requests st)))
-    (cl:when (cl:> (cl:- now (requests:request-heap-time cache))
-                     (cl:* 2 cl:internal-time-units-per-second))
-      (requests:request-set-heap-time! cache now)
-      (cl:let ((req-id (next-request-id! st)))
-        (session:send-background st req-id (msg:ReqHeapInfo req-id) requests:PendingHeap)))))
-
-(cl:defun %format-heap-usage (used)
-  (cl:cond
-    ((cl:>= used 1073741824)
-     (cl:format cl:nil "~,1F GB" (cl:/ used 1073741824.0d0)))
-    ((cl:>= used 1048576)
-     (cl:format cl:nil "~,1F MB" (cl:/ used 1048576.0d0)))
-    ((cl:>= used 1024)
-     (cl:format cl:nil "~,1F KB" (cl:/ used 1024.0d0)))
-    (cl:t
-     (cl:format cl:nil "~D B" used))))
-
-(cl:defun %apply-heap-response (st payload)
-  (cl:when (cl:eq (cl:first payload) ':ok)
-    (cl:let ((used (cl:second payload)))
-      (cl:when (cl:and (cl:integerp used) (cl:not (cl:minusp used)))
-        (requests:request-set-heap-text!
-         (mine/app/state:get-requests st)
-         (%format-heap-usage used))))))
-
-(cl:defun %request-remote-definition (st sym-name pkg-name cur-path cur-pos)
-  (cl:let ((req-id (next-request-id! st))
-           (origin (requests:SourceLocation cur-path cur-pos)))
-    (cl:unless (session:send-background st req-id (msg:ReqFindDefinition req-id sym-name pkg-name)
-                                        (requests:PendingDefinition origin))
-      (user-error! st "No runtime connection"))))
-
-(cl:defun %apply-definition-response (st origin payload)
-  (cl:cond
-    ((cl:eq (cl:first payload) ':ok)
-     (cl:let* ((sources (cl:second payload))
-               (first-src (cl:and (cl:consp sources) (cl:first sources)))
-               (file (cl:and (cl:consp first-src) (cl:cdr (cl:assoc ':file first-src))))
-               (offset (cl:or (cl:and (cl:consp first-src)
-                                      (cl:cdr (cl:assoc ':offset first-src))) 0)))
-       (cl:cond
-         ((cl:and (cl:stringp file) (cl:integerp offset) (cl:>= offset 0))
-          (cl:when (cl:plusp (cl:length (requests:location-document origin)))
-            (%jump-stack-push st (requests:location-document origin)
-                                (requests:location-position origin)))
-          (mine/app/navigation:jump-to-document-key
-           st (mine/app/diagnostics:remap-runtime-source-filepath file) offset))
-         (cl:t
-          (user-error! st "No definition found")))))
-    (cl:t
-     (user-error! st (cl:format cl:nil "~A" (cl:or (cl:second payload) "No definition found"))))))
-
 (cl:defun %coalton-optional-value-or-nil (value)
   "Return NIL for Coalton None, otherwise return the wrapped value."
   (cl:if (coalton-impl/runtime/optional:cl-none-p value)
          cl:nil
          (coalton-impl/runtime/optional:unwrap-cl-some value)))
-
-;;; Async symbol completion
-
-(cl:defun %handle-completion-response (st payload saved-prefix is-repl)
-  "Process the :complete response: build candidates, compute common prefix,
-insert the unambiguous part, and open the popup.
-Server returns names already qualified (e.g. \"vec:push-extend\")."
-  ;; Ignore if a completion popup is already active (duplicate request)
-  (cl:when (mine/app/completion:completion-active? (mine/app/state:get-completion st))
-    (cl:return-from %handle-completion-response))
-  (cl:when (cl:and (cl:consp payload) (cl:eq (cl:first payload) ':ok))
-    (cl:let ((raw-matches (cl:second payload)))
-      (cl:when (cl:and raw-matches (cl:consp raw-matches))
-        (cl:let* ((candidates (%build-candidate-list raw-matches))
-                  (n (cl:length raw-matches)))
-          ;; Compute common prefix of all candidate names
-          (cl:let* ((cp (mine/app/completion:common-prefix candidates))
-                    (cp-len (cl:length cp))
-                    (prefix-len (cl:length saved-prefix))
-                    (comp-state (mine/app/state:get-completion st)))
-            ;; Reader escapes can change spelling length. Replace the source
-            ;; prefix as one edit instead of appending by raw character count.
-            (cl:when (cl:or (cl:= n 1) (cl:> cp-len prefix-len))
-              (%completion-accept! st cp))
-            ;; Open popup if multiple candidates remain
-            (cl:when (cl:> n 1)
-              ;; Compute anchor screen position (approximate)
-              (cl:let ((anchor-col (mine/app/navigation:completion-anchor-col st is-repl saved-prefix))
-                       (anchor-row (mine/app/navigation:completion-anchor-row st is-repl))
-                       (new-prefix (cl:if (cl:> cp-len prefix-len) cp saved-prefix)))
-                (mine/app/completion:completion-open!
-                  comp-state new-prefix candidates anchor-col anchor-row)))))))))
-
-(cl:defun %build-candidate-list (raw-matches)
-  "Convert server response list of (name kind type-sig) into Coalton Candidate list.
-Names are already qualified by the server."
-  (cl:if (cl:null raw-matches)
-         Nil
-         (cl:let ((entry (cl:first raw-matches)))
-           (cl:if (cl:consp entry)
-                  ;; Annotated: (name kind type-sig)
-                  (cl:let ((name (cl:or (cl:first entry) ""))
-                           (kind (cl:or (cl:second entry) ""))
-                           (type-sig (cl:or (cl:third entry) "")))
-                    (Cons (mine/app/completion:Candidate
-                            (cl:if (cl:stringp name) name (cl:princ-to-string name))
-                            (cl:if (cl:stringp kind) kind (cl:princ-to-string kind))
-                            (cl:if (cl:stringp type-sig) type-sig (cl:princ-to-string type-sig)))
-                          (%build-candidate-list (cl:rest raw-matches))))
-                  ;; Plain string fallback
-                  (Cons (mine/app/completion:Candidate
-                          (cl:princ-to-string entry) "" "")
-                        (%build-candidate-list (cl:rest raw-matches)))))))
 
 (cl:defun %write-project-main (path name is-coalton)
   (cl:with-open-file (out path :direction ':output :if-exists ':error)

@@ -40,6 +40,7 @@
    #:GrabReplScrollbar
    #:MineState
    #:mine-state-new
+   #:user-error!
    #:activate-buffer! #:forget-buffer-view!
    #:get-requests
    #:get-active-request-cell #:get-debugger-active-cell #:get-tree-pane
@@ -202,6 +203,12 @@
                (native-box-new)
                (cell:new hm:empty) (cell:new None) (requests:request-state-new)
                (cell:new None) (cell:new None) (cell:new None)))
+
+  (declare user-error! (MineState * String -> Void))
+  (define (user-error! st msg)
+    "Queue an error modal to be shown by the main loop."
+    (cell:write! (.ms-pending-error st) (Some msg))
+    (values))
 
   (declare activate-buffer! (MineState * buf:Buffer -> Void))
   (define (activate-buffer! st buffer)

@@ -3,10 +3,9 @@
 (defvar *source-read-marker* nil)
 
 (defun check-package-inspection-does-not-evaluate-source ()
-  (let ((*source-read-marker* nil))
-    (app::%detect-buffer-package
-     "#.(setf mine-tests::*source-read-marker* t) (in-package #:cl-user)"
-     "DEFAULT")
+  (let ((*source-read-marker* nil)
+        (text "#.(setf mine-tests::*source-read-marker* t) (in-package #:cl-user)"))
+    (app::%source-package (mine/syntax/context:scan-source text) (length text) "DEFAULT")
     (%check (null *source-read-marker*) "Source inspection executed a reader form")))
 
 (defun check-mailbox-preserves-diagnostic-generations ()
@@ -78,6 +77,32 @@
       (%check (string= "F\\o" (gap:gap-to-string (buf:buffer-gap (%test-current-buffer state))))
               "Completion was not a single reversible edit"))))
 
+(defun check-repl-completion-replies ()
+  (let* ((state (%test-state))
+         (pane (mine/app/state:get-repl-pane state))
+         (popup (mine/app/state:get-completion state))
+         (terminal (%test-terminal 80 24)))
+    (app::%focus-repl! state)
+    (repl:repl-pane-paste-to-input! pane "ma")
+    (flet ((reply (id matches)
+             (let ((snapshot (app::%coalton-optional-value-or-nil (app::%completion-snapshot state))))
+               (requests:request-register! (mine/app/state:get-requests state) id
+                                           (requests:PendingCompletion snapshot)))
+             (%receive-runtime-messages state `(:return ,id (:ok ,matches)))))
+      (reply 9011 '(("mapcar" "fn" "") 42))
+      (%check-repl-input pane "ma" 2)
+      (%check (not (mine/app/completion:completion-active? popup))
+              "A malformed candidate list should not be offered or partially applied")
+      (reply 9012 '(("mapcar" "fn" "") "mapcan"))
+      (%check-repl-input pane "mapca" 5)
+      (%check (mine/app/completion:completion-active? popup)
+              "Ambiguous completion should leave a choice")
+      (reply 9013 '("mapcan"))
+      (%check-repl-input pane "mapca" 5)
+      (app::handle-completion-key! state terminal input:KeyTab input:ModNone)
+      (app::handle-completion-key! state terminal input:KeyEnter input:ModNone)
+      (%check-repl-input pane "mapcan" 6))))
+
 (defun check-f2-opens-menu-after-completion ()
   (with-test-directory (directory)
     (let* ((state (%test-state))
@@ -118,7 +143,29 @@
     (requests:request-set-hint-id! cache (coalton:Some 9031))
     (%receive-runtime-messages state '(:return 9031 (:ok "NewType")) '(:return 9030 (:ok "OldType")))
     (%check (string= "new :: NewType" (requests:request-hint-text cache))
-            "An older hint reply overwrote the current symbol's result")))
+            "An older hint reply overwrote the current symbol's result")
+    (flet ((hint (id result)
+             (requests:request-register! cache id (requests:PendingHint "new" "CL-USER"))
+             (requests:request-set-hint-id! cache (coalton:Some id))
+             (%receive-runtime-messages state (list ':return id result))
+             (requests:request-hint-text cache)))
+      (%check (equal "new :: T" (hint 9032 '(:ok ((:arglist . "x") (:coalton-type . "T")))))
+              "A legacy hint lost its Coalton type")
+      (%check (equal "(new x)" (hint 9033 '(:ok ((:arglist . "x")))))
+              "A legacy hint did not fall back to its argument list")
+      (%check (and (equal "" (hint 9034 '(:error "unavailable")))
+                   (coalton/optional:none? (requests:request-hint-id cache)))
+              "A failed hint retained the previous result or the pending request"))))
+
+(defun check-heap-replies-keep-last-valid-sample ()
+  (let* ((state (%test-state)) (cache (mine/app/state:get-requests state)))
+    (dolist (id '(9040 9041 9042))
+      (requests:request-register! cache id requests:PendingHeap))
+    (%receive-runtime-messages state '(:return 9040 (:ok 1536))
+                               '(:return 9041 (:ok -1))
+                               '(:return 9042 (:error "unavailable")))
+    (%check (equal "1.5 KB" (requests:request-heap-text cache))
+            "Invalid heap samples displaced the last measured usage")))
 
 (defun check-editor-undo-redo-after-save-is-dirty ()
   (with-test-directory (directory)
@@ -842,32 +889,32 @@
   (with-test-directory (directory)
     (let* ((state (%test-state))
            (path (namestring (merge-pathnames "packages.lisp" directory)))
-           (text (format nil "(in-package :first)~%(target )~%(in-package :second)~%(other )"))
+           (text (format nil "(in-package :first)~%(local:target )~%(in-package :second)~%(other )"))
            (terminal (%test-terminal 100 30))
            (seen-hints nil)
            (seen-definitions nil))
       (%write-utf8-file path text)
       (app::open-loose-file! state path)
       (%call-with-replaced-runtime-function
-       'app::%request-symbol-hint
-       (lambda (state name package)
-         (declare (ignore state))
-         (push (list name package) seen-hints))
+       'session:send-background
+       (lambda (state id request pending)
+         (declare (ignore state id pending))
+         (let ((message (mine/protocol/wire:sexpr-to-raw
+                         (mine/protocol/messages:request-to-sexpr request))))
+           (case (first message)
+             (:coalton-type-of (push (cddr message) seen-hints))
+             (:find-definition (push (cddr message) seen-definitions))))
+         t)
        (lambda ()
-         (%call-with-replaced-runtime-function
-          'app::%request-remote-definition
-          (lambda (state name package path position)
-            (declare (ignore state path position))
-            (push (list name package) seen-definitions))
-          (lambda ()
-            (dolist (name '("target" "other"))
-              (cursor:cursor-move-to-position! (mine/app/state:get-cursor-state state)
-                                               (+ 2 (search name text)))
-              (app::render-app state terminal)
-              (app::jump-to-definition! state))))))
-      (%check (equal '(("target" "FIRST") ("other" "SECOND")) (reverse seen-hints))
+         (dolist (name '("target" "other"))
+           (cursor:cursor-move-to-position! (mine/app/state:get-cursor-state state)
+                                           (+ 2 (search name text)))
+           (app::render-app state terminal)
+           (app::render-app state terminal)
+           (app::jump-to-definition! state))))
+      (%check (equal '(("local:target" "FIRST") ("other" "SECOND")) (reverse seen-hints))
               "Hints used package declarations after the cursor: ~S" seen-hints)
-      (%check (equal '(("target" "FIRST") ("other" "SECOND")) (reverse seen-definitions))
+      (%check (equal '(("local:target" "FIRST") ("other" "SECOND")) (reverse seen-definitions))
               "Definition lookup used package declarations after the cursor: ~S" seen-definitions))))
 
 (defun check-definition-response-reuses-compiled-document ()
@@ -895,11 +942,12 @@
                  (%check (not (probe-file temporary)) "Finished compile retained its snapshot")
                  (app::open-loose-file! state caller-path)
                  (let ((caller (%test-current-buffer state)))
-                   (cursor:cursor-move-to-position! cursor 2)
-                   (app::%apply-definition-response
-                    state
-                    (mine/app/requests:SourceLocation (buf:buffer-document-key caller) 2)
-                    (list ':ok (list (list (cons ':file temporary) (cons ':offset offset)))))
+                   (requests:request-register!
+                    (mine/app/state:get-requests state) 9121
+                    (requests:PendingDefinition (requests:SourceLocation (buf:buffer-document-key caller) 2)))
+                   (cursor:cursor-move-to-position! cursor 5)
+                   (%receive-runtime-messages
+                    state `(:return 9121 (:ok (((:file . ,temporary) (:form-path) (:offset . ,offset))))))
                    (%check (eq buffer (%test-current-buffer state))
                            "Definition lookup opened a snapshot instead of reusing its document")
                    (%check (and (buf:buffer-dirty? buffer)
@@ -916,6 +964,30 @@
                                 (= 2 (cursor:cursor-position cursor)))
                            "Jump back did not restore the calling document")))
             (mine/app/diagnostics:forget-all-diagnostic-requests)))))))
+
+(defun check-definition-reply-offsets ()
+  (with-test-directory (directory)
+    (let* ((state (%test-state))
+           (target (namestring (merge-pathnames "target.lisp" directory)))
+           (origin (requests:SourceLocation "buffer://caller" 2))
+           (errors (mine/app/state:get-pending-error-cell state)))
+      (%write-utf8-file target "(defvar target)")
+      (flet ((reply (id fields)
+               (requests:request-register! (mine/app/state:get-requests state) id
+                                           (requests:PendingDefinition origin))
+               (%receive-runtime-messages state `(:return ,id (:ok (,fields))))))
+        (dolist (offset (list -1 (ash 1 100) "invalid"))
+          (reply 9122 `((:file . ,target) (:offset . ,offset)))
+          (%check (and (coalton/optional:some? (coalton/cell:read errors))
+                       (null (%test-current-buffer state))
+                       (null (coalton/cell:read (mine/app/state:get-jump-stack state))))
+                  "Invalid offset ~S should fail without navigating or recording history" offset)
+          (coalton/cell:write! errors coalton:None))
+        (reply 9123 `((:file . ,target)))
+        (%check (and (coalton/optional:none? (coalton/cell:read errors))
+                     (equal "(defvar target)" (gap:gap-to-string (buf:buffer-gap (%test-current-buffer state))))
+                     (zerop (cursor:cursor-position (mine/app/state:get-cursor-state state))))
+                "A missing source offset should open the document at its beginning")))))
 
 (defun check-runtime-session-shutdown-releases-compile-temporaries ()
   (dolist (exit '(:return :throw :error))
@@ -978,9 +1050,11 @@
                   check-mailbox-replies-run-in-arrival-order
                   check-completion-rejects-changed-origin
                   check-completion-replaces-reader-spelling
+                  check-repl-completion-replies
                   check-f2-opens-menu-after-completion
                   check-debugger-input-transition-and-invalid-restart
                   check-hint-results-stay-with-their-own-request
+                  check-heap-replies-keep-last-valid-sample
                   check-editor-undo-redo-after-save-is-dirty
                   check-editor-shift-selection-keys
                   check-editor-shift-selection-rows
@@ -1004,6 +1078,7 @@
                   check-streamed-output-extends-unfinished-line
                   check-repl-package-follows-matching-runtime-acknowledgment
                   check-definition-response-reuses-compiled-document
+                  check-definition-reply-offsets
                   check-runtime-session-shutdown-releases-compile-temporaries
                   check-editor-services-use-package-before-cursor))
     (format t "~&~A~%" test)
