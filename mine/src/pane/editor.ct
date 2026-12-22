@@ -1166,7 +1166,7 @@ line)."
                              vcol-map scroll-vcol vis-vcol-end
                              line-buf-offset sel-start sel-end context))
       (_
-       (%draw-hl-tokens tokens scr y text-x text text-len default-style def-bg
+       (%draw-hl-tokens tokens scr y text-x text text-len def-bg
                         vcol-map scroll-vcol vis-vcol-end
                         line-buf-offset sel-start sel-end context))))
 
@@ -1192,10 +1192,10 @@ line)."
 
   (declare %draw-hl-tokens
     ((List tok:Token) * screen:Screen * UFix * UFix * String * UFix *
-     color:Style * color:Color * (Vector UFix) * UFix * UFix *
+     color:Color * (Vector UFix) * UFix * UFix *
      UFix * UFix * UFix * LineRenderContext -> Void))
   (define (%draw-hl-tokens tokens scr y text-x text text-len
-                           default-style def-bg vcol-map scroll-vcol vis-vcol-end
+                           def-bg vcol-map scroll-vcol vis-vcol-end
                            line-buf-offset sel-start sel-end context)
     "Draw tokens with syntax highlighting."
     (match tokens
@@ -1207,14 +1207,14 @@ line)."
        (when (and (< tok-start text-len)
                   (< (vec:index-unsafe tok-start vcol-map) vis-vcol-end)
                   (> (vec:index-unsafe (min tok-end text-len) vcol-map) scroll-vcol))
-         (let style = (hl:token-style 0 tok-kind))
+         (let style = (hl:token-style tok-kind))
          (let final-style =
            (if (== def-bg color:ColorDefault)
                style
-               (color:Style (.style-fg style) def-bg (.style-attr style))))
+               (color:with-bg style def-bg)))
          (draw-chars-with-tabs scr y text-x text tok-start tok-end
                                final-style vcol-map scroll-vcol vis-vcol-end
                                line-buf-offset sel-start sel-end context))
        (%draw-hl-tokens rest scr y text-x text text-len
-                        default-style def-bg vcol-map scroll-vcol vis-vcol-end
+                        def-bg vcol-map scroll-vcol vis-vcol-end
                         line-buf-offset sel-start sel-end context)))))

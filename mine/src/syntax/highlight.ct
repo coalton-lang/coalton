@@ -10,148 +10,49 @@
 
 (coalton-toplevel
 
-  ;;; token-style (tangotango palette)
+  (define comment-style (color:Style color:text-dimmer-fg color:ColorDefault color:AttrItalic))
+  (define literal-style (color:Style color:plum color:ColorDefault color:AttrNone))
+  (define number-style (color:Style color:chameleon color:ColorDefault color:AttrNone))
+  (define delimiter-style (color:Style color:text-dim-fg color:ColorDefault color:AttrNone))
+  (define quote-style (color:Style color:scarlet-red color:ColorDefault color:AttrNone))
+  (define keyword-style (color:Style color:accent-fg color:ColorDefault color:AttrNone))
+  (define package-style (color:Style color:text-dimmer-fg color:ColorDefault color:AttrNone))
+  (define syntax-style (color:with-attr keyword-style color:AttrBold))
+  (define type-variable-style (color:with-attr number-style color:AttrItalic))
+  (define arrow-style (color:Style color:dark-butter color:ColorDefault color:AttrNone))
+  (define constructor-style (color:with-attr arrow-style color:AttrBold))
+  (define accessor-style (color:with-attr literal-style color:AttrItalic))
+  (define dynamic-style (color:Style color:tomato color:ColorDefault color:AttrBold))
 
-  (declare token-style (UFix * tok:TokenKind -> color:Style))
-  (define (token-style _mode kind)
-    "Map a token kind to a terminal style. MODE: 0=coalton, 1=lisp, 2=plain."
+  (declare token-style (tok:TokenKind -> color:Style))
+  (define (token-style kind)
+    "Return the terminal style for a token classified in the buffer's language."
     (match kind
-      ;; Whitespace: default
       ((tok:TokWhitespace) color:default-style)
-
-      ;; Comments: Aluminium 4 (#888a85), italic
-      ((tok:TokComment)
-       (color:Style color:text-dimmer-fg
-                    color:ColorDefault
-                    color:AttrItalic))
-      ((tok:TokBlockComment)
-       (color:Style color:text-dimmer-fg
-                    color:ColorDefault
-                    color:AttrItalic))
-
-      ;; Strings: Plum 1 (#ad7fa8)
-      ((tok:TokString)
-       (color:Style color:plum
-                    color:ColorDefault
-                    color:AttrNone))
-
-      ;; Character literals: Plum 1
-      ((tok:TokChar)
-       (color:Style color:plum
-                    color:ColorDefault
-                    color:AttrNone))
-
-      ;; Numbers: Chameleon 1 (#8ae234)
-      ((tok:TokNumber)
-       (color:Style color:chameleon
-                    color:ColorDefault
-                    color:AttrNone))
-
-      ;; Parens: Aluminium 3 (#babdb6)
-      ((tok:TokOpenParen)
-       (color:Style color:text-dim-fg
-                    color:ColorDefault
-                    color:AttrNone))
-      ((tok:TokCloseParen)
-       (color:Style color:text-dim-fg
-                    color:ColorDefault
-                    color:AttrNone))
-      ((tok:TokOpenBracket)
-       (color:Style color:text-dim-fg
-                    color:ColorDefault
-                    color:AttrNone))
-      ((tok:TokCloseBracket)
-       (color:Style color:text-dim-fg
-                    color:ColorDefault
-                    color:AttrNone))
-
-      ;; Quote-family: Scarlet Red 1 (#ef2929)
-      ((tok:TokQuote)
-       (color:Style color:scarlet-red
-                    color:ColorDefault
-                    color:AttrNone))
-      ((tok:TokBackquote)
-       (color:Style color:scarlet-red
-                    color:ColorDefault
-                    color:AttrNone))
-      ((tok:TokComma)
-       (color:Style color:scarlet-red
-                    color:ColorDefault
-                    color:AttrNone))
-      ((tok:TokCommaAt)
-       (color:Style color:scarlet-red
-                    color:ColorDefault
-                    color:AttrNone))
-      ((tok:TokHashQuote)
-       (color:Style color:scarlet-red
-                    color:ColorDefault
-                    color:AttrNone))
-
-      ;; Sharp sign: default
+      ((tok:TokComment) comment-style)
+      ((tok:TokBlockComment) comment-style)
+      ((tok:TokString) literal-style)
+      ((tok:TokChar) literal-style)
+      ((tok:TokNumber) number-style)
+      ((tok:TokOpenParen) delimiter-style)
+      ((tok:TokCloseParen) delimiter-style)
+      ((tok:TokOpenBracket) delimiter-style)
+      ((tok:TokCloseBracket) delimiter-style)
+      ((tok:TokQuote) quote-style)
+      ((tok:TokBackquote) quote-style)
+      ((tok:TokComma) quote-style)
+      ((tok:TokCommaAt) quote-style)
+      ((tok:TokHashQuote) quote-style)
       ((tok:TokSharpSign) color:default-style)
-
-      ;; Dot: default
       ((tok:TokDot) color:default-style)
-
-      ;; Plain symbol: default (Aluminium 1 on editor bg)
       ((tok:TokSymbol) color:default-style)
-
-      ;; Keyword: Sky Blue 1 (#729fcf)
-      ((tok:TokKeyword)
-       (color:Style color:accent-fg
-                    color:ColorDefault
-                    color:AttrNone))
-
-      ;; Package prefix: Aluminium 4 (#888a85)
-      ((tok:TokPackagePrefix)
-       (color:Style color:text-dimmer-fg
-                    color:ColorDefault
-                    color:AttrNone))
-
-      ;; Package-qualified (fallback): default
-      ((tok:TokPackageQualified) color:default-style)
-
-      ;; Coalton keyword: Sky Blue 1 (#729fcf), bold
-      ((tok:TokCoaltonKeyword)
-       (color:Style color:accent-fg
-                    color:ColorDefault
-                    color:AttrBold))
-
-      ;; Type variable: Chameleon 1 (#8ae234), italic
-      ((tok:TokTypeVariable)
-       (color:Style color:chameleon
-                    color:ColorDefault
-                    color:AttrItalic))
-
-      ;; Constructor: Butter 2 (#edd400), bold
-      ((tok:TokConstructor)
-       (color:Style color:dark-butter
-                    color:ColorDefault
-                    color:AttrBold))
-
-      ;; Accessor (.foo): Plum 1 (#ad7fa8), italic
-      ((tok:TokAccessor)
-       (color:Style color:plum
-                    color:ColorDefault
-                    color:AttrItalic))
-
-      ;; Dynamic variable (*foo*): tomato (#ff6347), bold
-      ((tok:TokDynamic)
-       (color:Style color:tomato
-                    color:ColorDefault
-                    color:AttrBold))
-
-      ;; Arrow: Butter 2 (#edd400)
-      ((tok:TokArrow)
-       (color:Style color:dark-butter
-                    color:ColorDefault
-                    color:AttrNone))
-
-      ;; Operator: Sky Blue 1 (#729fcf), bold
-      ((tok:TokOperator)
-       (color:Style color:accent-fg
-                    color:ColorDefault
-                    color:AttrBold))
-
-      ;; Unknown: default
+      ((tok:TokKeyword) keyword-style)
+      ((tok:TokPackagePrefix) package-style)
+      ((tok:TokCoaltonKeyword) syntax-style)
+      ((tok:TokTypeVariable) type-variable-style)
+      ((tok:TokConstructor) constructor-style)
+      ((tok:TokAccessor) accessor-style)
+      ((tok:TokDynamic) dynamic-style)
+      ((tok:TokArrow) arrow-style)
+      ((tok:TokOperator) syntax-style)
       ((tok:TokUnknown) color:default-style))))

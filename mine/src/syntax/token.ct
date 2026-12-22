@@ -8,12 +8,12 @@
    #:TokOpenBracket #:TokCloseBracket
    #:TokQuote #:TokBackquote #:TokComma #:TokCommaAt
    #:TokHashQuote #:TokSharpSign #:TokDot
-   #:TokSymbol #:TokKeyword #:TokPackagePrefix #:TokPackageQualified
+   #:TokSymbol #:TokKeyword #:TokPackagePrefix
    #:TokCoaltonKeyword #:TokTypeVariable #:TokConstructor
    #:TokAccessor #:TokDynamic
    #:TokArrow #:TokOperator
    #:TokUnknown
-   #:Token #:Token
+   #:Token
    #:token-kind #:token-start #:token-end))
 
 (in-package #:mine/syntax/token)
@@ -46,7 +46,6 @@
     TokSymbol
     TokKeyword
     TokPackagePrefix
-    TokPackageQualified
     TokCoaltonKeyword
     TokTypeVariable
     TokConstructor

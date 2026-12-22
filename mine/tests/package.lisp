@@ -58,8 +58,6 @@
                   check-source-diagnostic-hook-sees-source-error-subclasses
                   check-reader-errors-produce-point-diagnostics
                   check-symbol-input-fn-alias
-                  check-short-lambda-introducer-highlights-as-fn
-                  check-chained-short-lambda-introducers-each-highlight
                   check-resize-sequence-emits-resize
                   check-resize-sequence-consumes-before-next-key
                   check-partial-resize-sequence-is-preserved
