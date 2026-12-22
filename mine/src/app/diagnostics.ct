@@ -11,6 +11,7 @@
    (#:navigation #:mine/app/navigation)
    (#:store #:mine/app/diagnostic-store)
    (#:buf #:mine/buffer/buffer)
+   (#:gap #:mine/buffer/gap)
    (#:mgr #:mine/buffer/manager)
    (#:cursor #:mine/edit/cursor)
    (#:editor #:mine/pane/editor)
@@ -60,9 +61,7 @@
       (cl:let* ((type (cl:load-time-value (cl:pathname-type (cl:compile-file-pathname "input.lisp"))))
                 (output (cl:make-pathname :defaults file :type type)))
         (cl:dolist (path (cl:list output file))
-          (cl:handler-case (uiop:delete-file-if-exists path)
-            (cl:file-error (condition)
-              (cl:warn "Could not remove private compile file ~A: ~A" path condition)))))
+          (uiop:delete-file-if-exists path)))
       (cl:values)))
 
   (declare clear-compile-file-remap! (Void -> Void))
@@ -225,40 +224,49 @@
       ((None) files)))
 
   (derive Eq Ord)
-  (define-type Location (Location String UFix UFix))
+  (define-type Location (Location String UFix))
 
-  (declare diagnostic-location (store:Diagnostic -> Location))
-  (define (diagnostic-location note)
-    (Location (.diagnostic-file note) (.diagnostic-start note) (.diagnostic-end note)))
+  (declare landing-offset (mgr:BufferManager * String * UFix -> UFix))
+  (define (landing-offset manager file offset)
+    (match (mgr:bufmgr-find-by-document-key manager file)
+      ((Some buffer) (gap:gap-editor-unit-end-pos (buf:buffer-gap buffer) offset))
+      ((None) offset)))
 
-  (declare current-location (MineState -> Optional Location))
-  (define (current-location st)
+  (declare current-location (MineState * ord:OrdTree Location -> Optional Location))
+  (define (current-location st locations)
     (do
       (buffer <- (mgr:bufmgr-current (.ms-bufmgr st)))
       (let file = (buf:buffer-document-key buffer))
       (let pos = (cursor:cursor-position (.ms-cursor st)))
-      (Some (match (store:store-at-position *diagnostic-store* file pos)
-              ((Some note) (diagnostic-location note))
-              ((None) (Location file pos pos))))))
+      (let here = (Location file pos))
+      (Some (if (some? (ord:lookup locations here))
+                here
+                (match (store:store-at-position *diagnostic-store* file pos)
+                  ((Some note)
+                   (Location file (landing-offset (.ms-bufmgr st) file (.diagnostic-start note))))
+                  ((None) here))))))
 
   (declare jump-adjacent! (MineState * Direction * Scope -> Void))
   (define (jump-adjacent! st direction scope)
-    "Visit distinct spans in document order, wrapping once and skipping unreachable targets."
+    "Visit distinct start positions in document order, wrapping once and skipping unreachable targets."
     (let in-scope? = (match scope
                        ((Global) ƒ_.True)
                        ((Project)
                         (let files = (project-documents st))
                         ƒk.(some? (ord:lookup files k)))))
+    (let manager = (.ms-bufmgr st))
     (let locations =
       (fold (fn (locations note)
-              (if (in-scope? (.diagnostic-file note))
-                  (ord:adjoin locations (diagnostic-location note))
+              (let file = (.diagnostic-file note))
+              (if (in-scope? file)
+                  (ord:adjoin locations
+                              (Location file (landing-offset manager file (.diagnostic-start note))))
                   locations))
             ord:empty (store:store-all *diagnostic-store*)))
     (when (ord:empty? locations)
       (let message = (match scope ((Project) "No project diagnostics") ((Global) "No diagnostics")))
       (return (user-error! st message)))
-    (let current = (current-location st))
+    (let current = (current-location st locations))
     (let ordered = (match direction ((Next) ord:increasing-order) ((Previous) ord:decreasing-order)))
     (let ahead? =
       (fn (target)
@@ -267,23 +275,33 @@
           ((Some here) (match direction ((Next) (> target here)) ((Previous) (< target here)))))))
     (let targets = (iter:chain! (iter:filter! ahead? (ordered locations))
                                 (iter:filter! (compose not ahead?) (ordered locations))))
-    (let jump! = (fn ((Location file start _))
+    (let jump! = (fn ((Location file start))
                    (navigation:jump-to-document-key st file start :report-error? False)))
     (unless (iter:any! jump! targets)
       (user-error! st "No reachable diagnostics")))
 
   ;;; Caret popup
 
+  (declare available (UFix * UFix -> UFix))
+  (define (available size reserved)
+    (if (> size reserved) (- size reserved) 0))
+
+  (declare split-overlong (String * UFix -> List String))
+  (define (split-overlong row columns)
+    (if (<= (width:string-cell-width row) columns)
+        [row]
+        (let ((len (str:length row)))
+          (rec split ((start 0) (parts Nil))
+            (let count = (max 1 (width:string-chars-fitting row start columns)))
+            (let end = (min len (+ start count)))
+            (let next = (Cons (str:substring row start end) parts))
+            (if (< end len) (split end next) (reverse next))))))
+
   (declare wrap-popup-line (UFix * String -> List String))
   (define (wrap-popup-line columns line)
     (let width = (max 1 columns))
     ;; The shared wrapper isolates overlong words. Split those rows only.
-    (concatmap (fn (row)
-                 (if (<= (str:length row) width)
-                     [row]
-                     [(str:substring row start (+ start width))
-                      :for start :in (iter:range-increasing width 0 (str:length row))]))
-               (wrap:wrap-line line width)))
+    (concatmap ƒr.(split-overlong r width) (wrap:wrap-line line width)))
 
   (declare popup-lines (store:Diagnostic * UFix * UFix -> List String))
   (define (popup-lines note width limit)
@@ -296,12 +314,10 @@
     (let lines = (concatmap ƒs.(wrap-popup-line width s) (str:split #\Newline text)))
     (let #[kept rest] = (split-at (- limit 1) lines))
     (match rest
-      ((Cons line (Cons _ _)) (append kept [(<> (str:substring line 0 (- width 3)) "...")]))
+      ((Cons line (Cons _ _))
+       (let fit = (width:string-chars-fitting line 0 (available width 3)))
+       (append kept [(<> (str:substring line 0 fit) "...")]))
       (_ (match lines ((Nil) [""]) (_ lines)))))
-
-  (declare available (UFix * UFix -> UFix))
-  (define (available size reserved)
-    (if (> size reserved) (- size reserved) 0))
 
   (declare render-popup (MineState * screen:Screen * UFix * UFix -> Void))
   (define (render-popup st scr cols rows)

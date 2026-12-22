@@ -2,7 +2,8 @@
   (:use #:coalton #:coalton-prelude)
   (:local-nicknames
    (#:show #:coalton/show)
-   (#:str #:coalton/string))
+   (#:str #:coalton/string)
+   (#:width #:mine/text/width))
   (:export
    #:wrap-words
    #:wrap-line))
@@ -13,14 +14,14 @@
 
   (declare wrap-words (String * UFix -> List String))
   (define (wrap-words text width)
-    "Fill lines of at most WIDTH characters with the words of TEXT, joined by single spaces.
-Only spaces separate words. A word longer than WIDTH gets a line of its own.
+    "Fill lines of at most WIDTH cells with the words of TEXT, joined by single spaces.
+Only spaces separate words. A word wider than WIDTH gets a line of its own.
 Text without words has no lines."
     (let (values write! take-line!) = (show:make-string-builder))
-    ;; COLUMN is the length of the unfinished line, which is empty only before the first word.
+    ;; COLUMN is the cell width of the unfinished line, which is zero only before a word.
     (let add-word! =
       (fn (#[lines column] word)
-        (let size = (str:length word))
+        (let size = (width:string-cell-width word))
         (let end = (+ column (+ size 1)))
         (cond
           ((== column 0)
@@ -40,7 +41,7 @@ Text without words has no lines."
 
   (declare wrap-line (String * UFix -> List String))
   (define (wrap-line line width)
-    "Wrap LINE with WRAP-WORDS if it is longer than WIDTH. A line that fits keeps its spacing."
-    (if (<= (str:length line) width)
+    "Wrap LINE with WRAP-WORDS if it is wider than WIDTH. A line that fits keeps its spacing."
+    (if (<= (width:string-cell-width line) width)
         [line]
         (wrap-words line width))))

@@ -15,17 +15,26 @@
 (in-package #:mine/app/navigation)
 
 (coalton-toplevel
+  (declare resolve-jump-target (mgr:BufferManager * String -> Result String buf:Buffer))
+  (define (resolve-jump-target manager key)
+    (let normalized = (buf:normalize-document-key key))
+    (match (mgr:bufmgr-find-by-document-key manager normalized)
+      ((Some buffer) (Ok buffer))
+      ((None)
+       (when (buf:unnamed-document-key? normalized)
+         (return (Err "Jump skipped: buffer is no longer open")))
+       (result:map-err ƒm.(<> "Jump failed: " m)
+         (do
+           (path <- (buf:buffer-resolve-path key))
+           (exists? <- (buf:buffer-file-exists? path))
+           (if exists?
+               (mgr:bufmgr-open-file! manager path)
+               (Err (<> "File does not exist: " path))))))))
+
   (declare jump-to-document-key (MineState * String * UFix &key (:report-error? Boolean) -> Boolean))
   (define (jump-to-document-key st key offset &key (report-error? True))
-    "Open or reuse a document at OFFSET. An unnamed buffer must still be open."
-    (let manager = (.ms-bufmgr st))
-    (let target =
-      (if (buf:unnamed-document-key? key)
-          (result:opt->result "Jump skipped: buffer is no longer open"
-                              (mgr:bufmgr-find-by-document-key manager key))
-          (result:map-err ƒm.(<> "Jump failed: " m)
-                          (mgr:bufmgr-open-file! manager key))))
-    (match target
+    "Open or reuse an existing document at OFFSET. An unnamed buffer must still be open."
+    (match (resolve-jump-target (.ms-bufmgr st) key)
       ((Ok buffer)
        (activate-buffer! st buffer)
        (cursor:cursor-move-to-buffer-position! (buf:buffer-gap buffer) (.ms-cursor st) offset)

@@ -290,6 +290,7 @@
 (defun check-line-wrapping ()
   (loop :for (line width expected) :in '(("a  b" 4 ("a  b"))
                                          ("aa  bb cc" 5 ("aa bb" "cc"))
+                                         ("界界 界" 5 ("界界" "界"))
                                          ("a longword b" 4 ("a" "longword" "b"))
                                          ("     " 3 ()))
         :for actual = (mine/text/wrap:wrap-line line width)
