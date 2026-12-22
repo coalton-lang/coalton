@@ -411,14 +411,24 @@
     (%check-repl-input rp "(foo bar)" 9)))
 
 (defun check-repl-hint-symbol-extraction ()
-  (%check (string= "+"
-                   (mine/app/mine::%read-enclosing-symbol-from-string "(+ 1 " 5))
-          "Expected REPL hint extraction to find +")
-  (%check (string= "map"
-                   (mine/app/mine::%read-enclosing-symbol-from-string "(map" 4))
-          "Expected REPL hint extraction to handle an incomplete form")
-  (%check (null (mine/app/mine::%read-enclosing-symbol-from-string "plain-symbol" 12))
-          "Expected no enclosing function outside a form"))
+  (let* ((state (%test-state))
+         (pane (mine/app/state:get-repl-pane state))
+         (cache (mine/app/state:get-requests state))
+         (terminal (%test-terminal 80 24)))
+    (app::%focus-repl! state)
+    (%call-with-replaced-runtime-function
+     'session:send-background
+     (lambda (&rest args) (declare (ignore args)) t)
+     (lambda ()
+       (flet ((hint (text)
+                (repl:repl-pane-clear-input! pane)
+                (repl:repl-pane-paste-to-input! pane text)
+                (app::render-app state terminal)
+                (let ((context (app::%coalton-optional-value-or-nil (requests:request-hint-context cache))))
+                  (when context (coalton-prelude:fst context)))))
+         (%check (equal "+" (hint "(+ 1 ")) "Expected REPL hint extraction to find +")
+         (%check (equal "map" (hint "(map")) "Expected a hint in an incomplete form")
+         (%check (null (hint "plain-symbol")) "Expected no enclosing function outside a form"))))))
 
 (defun check-editor-completion-prefix-extraction ()
   (let* ((text "(alpha beta)")

@@ -2,14 +2,18 @@
   (:use #:coalton #:coalton-prelude)
   (:local-nicknames
    (#:cell #:coalton/cell)
-   (#:hm #:coalton/hashmap))
+   (#:fmt #:coalton/format)
+   (#:hm #:coalton/hashmap)
+   (#:list #:coalton/list)
+   (#:str #:coalton/string)
+   (#:complete #:mine/app/completion)
+   (#:wire #:mine/protocol/wire))
   (:export
-   #:SourceLocation #:SourceLocation #:location-document #:location-position
+   #:SourceLocation
    #:CompletionOrigin #:EditorOrigin #:ReplOrigin
-   #:CompletionSnapshot #:CompletionSnapshot
-   #:snapshot-origin #:snapshot-text #:snapshot-cursor #:snapshot-package #:snapshot-prefix
-   #:snapshot-matches?
+   #:CompletionSnapshot #:snapshot-matches?
    #:PendingRequest #:PendingHint #:PendingCompletion #:PendingDefinition #:PendingHeap #:PendingDiscard
+   #:decode-hint #:decode-heap-usage #:decode-definition #:decode-completions
    #:RequestState #:request-state-new #:request-state-clear!
    #:request-register! #:request-take!
    #:request-hint-text #:request-set-hint-text! #:request-hint-context #:request-set-hint-context!
@@ -23,11 +27,6 @@
   (define-struct SourceLocation
     (document String)
     (position UFix))
-
-  (declare location-document (SourceLocation -> String))
-  (define (location-document location) (.document location))
-  (declare location-position (SourceLocation -> UFix))
-  (define (location-position location) (.position location))
 
   (derive Eq)
   (define-type CompletionOrigin
@@ -43,17 +42,6 @@
     (package String)
     (prefix String))
 
-  (declare snapshot-origin (CompletionSnapshot -> CompletionOrigin))
-  (define (snapshot-origin snapshot) (.origin snapshot))
-  (declare snapshot-text (CompletionSnapshot -> String))
-  (define (snapshot-text snapshot) (.text snapshot))
-  (declare snapshot-cursor (CompletionSnapshot -> UFix))
-  (define (snapshot-cursor snapshot) (.cursor snapshot))
-  (declare snapshot-package (CompletionSnapshot -> String))
-  (define (snapshot-package snapshot) (.package snapshot))
-  (declare snapshot-prefix (CompletionSnapshot -> String))
-  (define (snapshot-prefix snapshot) (.prefix snapshot))
-
   (declare snapshot-matches? (CompletionSnapshot * CompletionSnapshot -> Boolean))
   (define (snapshot-matches? expected current) (== expected current))
 
@@ -63,6 +51,101 @@
     (PendingDefinition SourceLocation)
     PendingHeap
     PendingDiscard)
+
+  ;;; Editor service replies
+
+  (declare %field (String * List wire:SExpr -> wire:SExpr))
+  (define (%field key fields)
+    "Look up the cdr of a wire alist entry. List-valued entries arrive as proper lists."
+    (match fields
+      ((Nil) wire:SNil)
+      ((Cons (wire:SPair (wire:SAtom tag) value) more)
+       (if (== (str:upcase tag) key) value (%field key more)))
+      ((Cons (wire:SList (Cons (wire:SAtom tag) items)) more)
+       (cond
+         ((/= (str:upcase tag) key) (%field key more))
+         ((list:null? items) wire:SNil)
+         (True (wire:SList items))))
+      ((Cons _ more) (%field key more))))
+
+  (declare decode-hint (String * Result String wire:SExpr -> String))
+  (define (decode-hint symbol result)
+    "Prefer a Coalton type over an argument list in older symbol-info replies."
+    (let typed = (fn (text) (<> symbol (<> " :: " text))))
+    (match result
+      ((Ok (wire:SString text)) (typed text))
+      ((Ok (wire:SList fields))
+       (match (%field ":COALTON-TYPE" fields)
+         ((wire:SString text) (typed text))
+         (_
+          (match (%field ":ARGLIST" fields)
+            ((wire:SString args) (fmt:format fmt:Str "(~A ~A)" symbol args))
+            ((= args (wire:SList _)) (fmt:format fmt:Str "(~A ~A)" symbol (wire:encode-sexpr args)))
+            (_ "")))))
+      (_ "")))
+
+  (declare decode-heap-usage (Result String wire:SExpr -> Optional String))
+  (define (decode-heap-usage result)
+    (match result
+      ((Ok (wire:SInteger bytes))
+       (when (< bytes 0) (return None))
+       (do
+         (used <- (the (Optional F64) (tryInto bytes)))
+         (Some
+          (cond
+            ((>= bytes 1073741824) (fmt:format fmt:Str "~,1F GB" (/ used 1073741824)))
+            ((>= bytes 1048576) (fmt:format fmt:Str "~,1F MB" (/ used 1048576)))
+            ((>= bytes 1024) (fmt:format fmt:Str "~,1F KB" (/ used 1024)))
+            (True (fmt:format fmt:Str "~D B" bytes))))))
+      (_ None)))
+
+  (declare decode-definition (Result String wire:SExpr -> Result String SourceLocation))
+  (define (decode-definition result)
+    "Use the runtime's first source, defaulting only an absent offset to zero."
+    (let missing = (Err "No definition found"))
+    (match result
+      ((Err message) (Err message))
+      ((Ok (wire:SList (Cons (wire:SList fields) _)))
+       (let offset = (match (%field ":OFFSET" fields)
+                       ((wire:SNil) (Some 0))
+                       ((wire:SInteger n) (tryInto n))
+                       (_ None)))
+       (match (Tuple (%field ":FILE" fields) offset)
+         ((Tuple (wire:SString file) (Some pos))
+          (if (== file "") missing (Ok (SourceLocation file pos))))
+         (_ missing)))
+      (_ missing)))
+
+  (declare %candidate (wire:SExpr -> Optional complete:Candidate))
+  (define (%candidate entry)
+    "The runtime supplies qualified names, with optional kind and type annotations."
+    (let (Tuple name annotations) =
+      (match entry
+        ((wire:SString name) (Tuple name Nil))
+        ((wire:SList (Cons (wire:SString name) info)) (Tuple name info))
+        (_ (return None))))
+    (when (== name "") (return None))
+    (let annotation =
+      (fn (index)
+        (match (list:index index annotations)
+          ((Some (wire:SString text)) (Some text))
+          ((Some (wire:SNil)) (Some ""))
+          ((None) (Some ""))
+          (_ None))))
+    (do
+      (kind <- (annotation 0))
+      (signature <- (annotation 1))
+      (Some (complete:Candidate name kind signature))))
+
+  (declare decode-completions (Result String wire:SExpr -> Optional (List complete:Candidate)))
+  (define (decode-completions result)
+    ;; Dropping a malformed entry could turn an ambiguous reply into an automatic edit.
+    (match result
+      ((Ok payload)
+       (do
+         (items <- (wire:sexpr-list-items payload))
+         (traverse %candidate items)))
+      ((Err _) None)))
 
   (define-struct RequestState
     "Session-owned request metadata; protocol responses never carry executable callbacks."

@@ -167,7 +167,7 @@
                  (:ct-file "state")
                  (:file "runtime-session")
                  (:ct-file "layout")
-                 (:file "navigation")
+                 (:ct-file "navigation")
                  (:file "quick-result-popup")
                  (:file "debugger-view")
                  (:static-file "CREDITS.txt" :pathname "../../CREDITS.txt")

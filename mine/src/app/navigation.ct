@@ -1,0 +1,65 @@
+(cl:defpackage #:mine/app/navigation
+  (:use #:coalton #:coalton-prelude #:mine/app/state)
+  (:local-nicknames
+   (#:str #:coalton/string)
+   (#:buf #:mine/buffer/buffer)
+   (#:mgr #:mine/buffer/manager)
+   (#:cursor #:mine/edit/cursor)
+   (#:status #:mine/pane/status)
+   (#:term #:mine/term/terminal)
+   (#:layout #:mine/app/layout))
+  (:export
+   #:completion-anchor
+   #:completion-anchor-col
+   #:completion-anchor-row
+   #:jump-to-document-key
+   #:jump-to-file))
+
+(in-package #:mine/app/navigation)
+
+(coalton-toplevel
+  (declare %show-buffer-at! (MineState * buf:Buffer * UFix -> Void))
+  (define (%show-buffer-at! st buffer offset)
+    (activate-buffer! st buffer)
+    (cursor:cursor-move-to-buffer-position! (buf:buffer-gap buffer) (.ms-cursor st) offset)
+    (cursor:cursor-clear-selection! (.ms-cursor st))
+    (layout:show-editor! st)
+    (status:statusbar-set-message! (.ms-status st) (<> "Jumped to " (buf:buffer-name buffer))))
+
+  (declare jump-to-file (MineState * String * UFix -> Boolean))
+  (define (jump-to-file st path offset)
+    "Open or reuse the buffer for PATH and move to its character offset."
+    (match (mgr:bufmgr-open-file! (.ms-bufmgr st) path)
+      ((Ok buffer)
+       (%show-buffer-at! st buffer offset)
+       True)
+      ((Err message)
+       (user-error! st (<> "Jump failed: " message))
+       False)))
+
+  (declare jump-to-document-key (MineState * String * UFix -> Boolean))
+  (define (jump-to-document-key st key offset)
+    "An unnamed buffer must still be open; never treat its key as a file path."
+    (unless (some? (str:strip-prefix "buffer://" key))
+      (return (jump-to-file st key offset)))
+    (match (mgr:bufmgr-find-by-document-key (.ms-bufmgr st) key)
+      ((Some buffer)
+       (%show-buffer-at! st buffer offset)
+       True)
+      ((None)
+       (user-error! st "Jump skipped: buffer is no longer open")
+       False)))
+
+  (declare completion-anchor (MineState * Boolean * String -> Tuple UFix UFix))
+  (define (completion-anchor st is-repl prefix)
+    (let (Tuple cols rows) = (term::%terminal-current-size))
+    (coalton/optional:from-some-or (Tuple 0 0)
+      (layout:completion-anchor st is-repl prefix cols rows)))
+
+  (declare completion-anchor-col (MineState * Boolean * String -> UFix))
+  (define (completion-anchor-col st is-repl prefix)
+    (fst (completion-anchor st is-repl prefix)))
+
+  (declare completion-anchor-row (MineState * Boolean -> UFix))
+  (define (completion-anchor-row st is-repl)
+    (snd (completion-anchor st is-repl ""))))

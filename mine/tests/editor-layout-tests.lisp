@@ -66,6 +66,11 @@
     (cell:write! (.ms-layout st) (state:MineLayout state:TreeHidden center))
     (values))
 
+  (declare make-unnamed! (mine/buffer/buffer:Buffer -> Void))
+  (define (make-unnamed! buffer)
+    (cell:write! (.path buffer) None)
+    (values))
+
   (declare screen-cell-character (screen:Screen * UFix * UFix -> Char))
   (define (screen-cell-character scr x y)
     (let index = (+ (* y (cell:read (.screen-width scr))) x))
@@ -312,9 +317,23 @@
       (%check (mine/app/navigation:jump-to-document-key state (buf:buffer-document-key second) 2)
               "Navigation should find an existing buffer")
       (%check (= 3 (cursor:cursor-position cursor)) "Navigation should clamp offsets to CRLF units")
+      (cursor:cursor-start-selection! cursor)
       (mine/app/state:activate-buffer! state first)
       (%check (= 6 (cursor:cursor-position cursor))
-              "Navigation activation should preserve the view of the departed document"))))
+              "Navigation activation should preserve the view of the departed document")
+      (mine-tests/editor-layout::make-unnamed! second)
+      (let ((key (buf:buffer-document-key second)))
+        (%check (and (mine/app/navigation:jump-to-document-key state key 100)
+                     (eq second (%test-current-buffer state))
+                     (= 4 (cursor:cursor-position cursor))
+                     (coalton/optional:none? (cursor:cursor-selection-anchor cursor)))
+                "Jumping to an unnamed buffer should clamp point and clear the restored selection")
+        (mine/app/state:activate-buffer! state first)
+        (mine/buffer/manager:bufmgr-force-close! manager (buf:buffer-id second))
+        (%check (and (not (mine/app/navigation:jump-to-document-key state key 0))
+                     (eq first (%test-current-buffer state))
+                     (coalton/optional:some? (coalton/cell:read (mine/app/state:get-pending-error-cell state))))
+                "A closed buffer key should report an error without opening a file")))))
 
 (defun run-editor-render-context-tests ()
   (check-editor-render-context-isolation)
@@ -443,8 +462,8 @@
       (app::open-loose-file! state path)
       (cursor:cursor-move-to-position! (mine/app/state:get-cursor-state state) 40)
       (%call-with-replaced-runtime-function
-       'app::%request-symbol-hint
-       (lambda (state name package) (declare (ignore state name package)))
+       'session:send-background
+       (lambda (&rest args) (declare (ignore args)))
        (lambda ()
          (let ((gb (buf:buffer-gap (%test-current-buffer state))))
            (app::render-app state terminal)
