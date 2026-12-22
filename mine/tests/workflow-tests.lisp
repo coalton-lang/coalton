@@ -56,8 +56,7 @@
     (%check (and (= start (coalton-prelude:fst range))
                  (= (length text) (coalton-prelude:snd range)))
             "Beam target was cut at a parenthesis inside a string: ~S" range)
-    (%check (string= "CORRECT" (coalton-impl/runtime/optional:unwrap-cl-some
-                                (app::%find-buffer-package gb start)))
+    (%check (string= "CORRECT" (app::%buffer-package gb start "FALLBACK"))
             "A comment changed the beaming package"))
   (let* ((text "'(a (b))")
          (gb (gap:gap-from-string text))

@@ -32,10 +32,10 @@
 
 ;;; Resize helper
 
-  (declare handle-dialog-resize! (term:Terminal -> Void))
-  (define (handle-dialog-resize! term)
-    "Update terminal and screen size after a resize event."
-    (term:terminal-update-size! term)
+  (declare handle-dialog-resize! (term:Terminal * UFix * UFix -> Void))
+  (define (handle-dialog-resize! term cols rows)
+    "Update terminal and screen size from a resize event."
+    (term:terminal-set-size! term cols rows)
     (screen:screen-resize (.terminal-screen term)
                           (term:terminal-cols term)
                           (term:terminal-rows term))
@@ -45,19 +45,18 @@
 
   (declare wait-for-dismiss (term:Terminal * (term:Terminal -> Void) -> Void))
   (define (wait-for-dismiss term redraw-fn)
-    "Wait for a key press or mouse press, ignoring mouse release/drag events.
+    "Wait for a key press or left click, ignoring scroll and drag events.
 Handles terminal resize by calling REDRAW-FN."
     (let ev = (term:terminal-wait-for-key term))
     (match ev
-      ((input:IEvMouse (input:MouseRelease) _ _ _) (wait-for-dismiss term redraw-fn))
-      ((input:IEvMouse (input:MouseDrag) _ _ _) (wait-for-dismiss term redraw-fn))
-      ((input:IEvPaste _) (wait-for-dismiss term redraw-fn))
-      ((input:IEvResize _ _)
-       (handle-dialog-resize! term)
+      ((input:IEvKey _ _) (values))
+      ((input:IEvMouse (input:MousePress) (input:MouseLeft) _ _) (values))
+      ((input:IEvResize cols rows)
+       (handle-dialog-resize! term cols rows)
        (redraw-fn term)
        (term:terminal-flush term)
        (wait-for-dismiss term redraw-fn))
-      (_ (values))))
+      (_ (wait-for-dismiss term redraw-fn))))
 
 ;;; About dialog
 
@@ -272,8 +271,8 @@ Handles terminal resize by calling REDRAW-FN."
       ;; Any other key closes
       ((input:IEvKey _ _) (values))
       ;; Resize: redraw and continue
-      ((input:IEvResize _ _)
-       (handle-dialog-resize! term)
+      ((input:IEvResize cols rows)
+       (handle-dialog-resize! term cols rows)
        (%draw-credits term scroll2)
        (%credits-scroll-loop term scroll2))
       (_ (%credits-scroll-loop term scroll2))))
@@ -370,12 +369,12 @@ scroll; any other key closes."
       ((input:IEvKey (input:KeyChar #\Space) _) (values))
       ((input:IEvKey (input:KeyChar #\o) _) (values))
       ((input:IEvKey (input:KeyChar #\O) _) (values))
-      ((input:IEvMouse (input:MousePress) _ click-col click-row)
+      ((input:IEvMouse (input:MousePress) (input:MouseLeft) click-col click-row)
        (unless (and (== click-row ok-y)
                     (and (>= click-col ok-x) (< click-col (+ ok-x ok-len))))
          (alert-dialog term title message help-lines bg-fn)))
-      ((input:IEvResize _ _)
-       (handle-dialog-resize! term)
+      ((input:IEvResize cols rows)
+       (handle-dialog-resize! term cols rows)
        (bg-fn term)
        (alert-dialog term title message help-lines bg-fn))
       (_ (alert-dialog term title message help-lines bg-fn))))
@@ -478,7 +477,7 @@ scroll; any other key closes."
       ;; Escape = cancel (no)
       ((input:IEvKey (input:KeyEscape) _) False)
       ;; Mouse click on buttons
-      ((input:IEvMouse (input:MousePress) _ click-col click-row)
+      ((input:IEvMouse (input:MousePress) (input:MouseLeft) click-col click-row)
        (cond
          ;; Click on yes button
          ((and (== click-row btn-y)
@@ -499,8 +498,8 @@ scroll; any other key closes."
                                 message btn-yes btn-no yes-x no-x btn-y yes-len no-len
                                 bg border-s btn-sel btn-s help-lines bg-fn selected))))
       ;; Resize — repaint background then recompute dialog layout
-      ((input:IEvResize _ _)
-       (handle-dialog-resize! term)
+      ((input:IEvResize cols rows)
+       (handle-dialog-resize! term cols rows)
        (bg-fn term)
        (confirm-dialog term message btn-yes btn-no help-lines bg-fn))
       ;; Anything else - ignore
@@ -662,7 +661,7 @@ scroll; any other key closes."
               ((input:KeyLeft) (edit submit choice))
               ((input:KeyRight) (edit cancel choice))
               (_ (edit focus choice))))))
-        (#[(input:IEvMouse (input:MousePress) _ col row) _]
+        (#[(input:IEvMouse (input:MousePress) (input:MouseLeft) col row) _]
          (cond
            ((layout:rect-contains? field-area col row)
             (let index = (- row (.rect-y field-area)))
@@ -671,8 +670,8 @@ scroll; any other key closes."
            ((layout:rect-contains? cancel-area col row) None)
            ((layout:rect-contains? box col row) (edit focus choice))
            (True None)))
-        (#[(input:IEvResize _ _) _]
-         (handle-dialog-resize! term)
+        (#[(input:IEvResize cols rows) _]
+         (handle-dialog-resize! term cols rows)
          (edit focus choice))
         (_ (edit focus choice)))))
 

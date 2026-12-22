@@ -481,7 +481,7 @@ Returns Some path for files, Some empty-string for dirs, None for miss."
                   (let sep-style = (color:Style color:border-fg
                                                 color:black
                                                 color:AttrNone))
-                  (%draw-hsep scr (.rect-x rect) sep-y (.rect-width rect) sep-style)
+                  (render:draw-hline scr sep-y (.rect-x rect) (.rect-width rect) #\─ sep-style)
                   (%draw-tree-rows rest scr rect height scr-off2 sel
                                    (+ row-idx 1) (+ flat-idx 1) dirty-fn diag-fn preview-p))
                  (True
@@ -563,29 +563,14 @@ Returns Some path for files, Some empty-string for dirs, None for miss."
                   (%draw-tree-rows rest scr rect height scr-off2 sel
                                    (+ row-idx 1) (+ flat-idx 1) dirty-fn diag-fn preview-p)))))))))))
 
-  (declare %draw-hsep (screen:Screen * UFix * UFix * UFix * color:Style -> Void))
-  (define (%draw-hsep scr x y w style)
-    "Draw a horizontal separator line."
-    (%draw-hsep-loop scr x y (+ x w) style))
-
-  (declare %draw-hsep-loop (screen:Screen * UFix * UFix * UFix * color:Style -> Void))
-  (define (%draw-hsep-loop scr x y end style)
-    (when (< x end)
-      (screen:screen-set-cell scr y x #\─ style)
-      (%draw-hsep-loop scr (+ x 1) y end style)))
-
   (declare %draw-titled-sep (screen:Screen * UFix * UFix * UFix * String * color:Style -> Void))
   (define (%draw-titled-sep scr x y w title style)
     "Draw ─ Title ────── across width W starting at (x, y)."
     (let title-len = (cellw:string-cell-width title))
-    (cond
-      ((>= w (+ title-len 4))
-       (screen:screen-set-cell scr y x #\─ style)
-       (screen:screen-set-string scr y (+ x 1)
-                                 (str:concat " " (str:concat title " ")) style)
-       (%draw-hsep-loop scr (+ x (+ 3 title-len)) y (+ x w) style))
-      (True
-       (%draw-hsep-loop scr x y (+ x w) style))))
+    (render:draw-hline scr y x w #\─ style)
+    (when (>= w (+ title-len 4))
+      (screen:screen-set-string scr y (+ x 1) (<> " " (<> title " ")) style))
+    (values))
 
   (declare %ensure-visible! ((Cell UFix) * UFix * UFix * UFix -> Void))
   (define (%ensure-visible! scroll-cell sel height total)
