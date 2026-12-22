@@ -459,6 +459,13 @@
                   "An empty clipboard is not a failed paste"))
         (let ((mine/app/find-clipboard:*clipboard-copy*
                 (%test-clipboard-command '(assert (equal "ab" (read-line))))))
+          (app::handle-editor-key state (input:KeyCtrl #\c) input:ModCtrl)
+          (%check (and (coalton-impl/runtime/optional:cl-none-p (cursor:cursor-selection-anchor cs))
+                       (= 2 (cursor:cursor-position cs))
+                       (not (buf:buffer-dirty? buffer))
+                       (string= "abc" (gap:gap-to-string (buf:buffer-gap buffer))))
+                  "Copy should clear the selection without moving the cursor or editing the buffer")
+          (app::handle-editor-key state input:KeyHome input:ModShift)
           (app::handle-editor-key state (input:KeyCtrl #\x) input:ModCtrl)
           (%check (and (string= "c" (gap:gap-to-string (buf:buffer-gap buffer)))
                        (ops:undo! buffer cs)
