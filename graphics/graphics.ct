@@ -1,0 +1,533 @@
+(cl:defpackage #:coalton/graphics
+  (:use #:coalton #:coalton-prelude)
+  (:local-nicknames (#:bits #:coalton/bits)
+                    (#:char #:coalton/char)
+                    (#:rl #:coalton/graphics/raylib)
+                    (#:rt #:coalton/graphics/runtime)
+                    (#:str #:coalton/string))
+  (:import-from #:coalton/graphics/runtime #:screen-closed)
+  (:export
+   #:Color
+   #:rgb
+   #:rgba
+   #:Black
+   #:White
+   #:Red
+   #:Green
+   #:Blue
+   #:Yellow
+
+   #:screen!
+   #:set-title!
+   #:screen-open?
+   #:screen-size
+   #:close!
+   #:screen-closed
+
+   #:clear!
+   #:pixel!
+   #:pixel-at
+   #:line!
+   #:rectangle!
+   #:circle!
+   #:text!
+
+   #:Image
+   #:load-image
+   #:save-image!
+   #:save-screen!
+   #:image-width
+   #:image-height
+   #:blit!
+
+   #:Key
+   #:key
+   #:KeyLeft
+   #:KeyRight
+   #:KeyUp
+   #:KeyDown
+   #:KeySpace
+   #:KeyEscape
+   #:KeyEnter
+   #:KeyTab
+   #:KeyBackspace
+   #:KeyInsert
+   #:KeyDelete
+   #:KeyHome
+   #:KeyEnd
+   #:KeyPageUp
+   #:KeyPageDown
+   #:KeyLeftShift
+   #:KeyRightShift
+   #:KeyLeftControl
+   #:KeyRightControl
+   #:KeyLeftAlt
+   #:KeyRightAlt
+   #:KeyLeftSuper
+   #:KeyRightSuper
+   #:KeyF1
+   #:KeyF2
+   #:KeyF3
+   #:KeyF4
+   #:KeyF5
+   #:KeyF6
+   #:KeyF7
+   #:KeyF8
+   #:KeyF9
+   #:KeyF10
+   #:KeyF11
+   #:KeyF12
+   #:key-down?
+   #:key-pressed?
+   #:key-released?
+
+   #:MouseButton
+   #:MouseLeft
+   #:MouseRight
+   #:MouseMiddle
+   #:mouse-down?
+   #:mouse-pressed?
+   #:mouse-released?
+   #:mouse-position
+   #:mouse-wheel
+
+   #:draw!
+   #:present!
+   #:show!
+   #:animate!
+   #:pause!
+   #:paused?
+   #:step!
+   #:resume!
+   #:stop!)
+  (:documentation "A simple, general-purpose 2D graphics API for Coalton and Common Lisp.
+
+Inspired by QBASIC, it provides a small set of drawing and input functions
+for projects such as games, scientific visualizations, and interactive sketches.
+It is designed to work particularly well for interactive development with
+the Mine IDE.
+
+Both languages call the same functions and draw on the same canvas.
+Add `coalton/graphics` to your project's ASDF dependencies. To use the
+`gfx:` prefix shown below, include `(:local-nicknames (#:gfx #:coalton/graphics))`
+in your package definition.
+
+To animate a scene, write a function that draws one frame. `gfx:animate!`
+runs the loop for you, passing your function the time in seconds since
+the last frame. The canvas is double-buffered: your function draws on a
+copy of the previous frame, and the buffers swap only when it returns
+normally.
+
+As an introductory example, consider a program that draws a yellow circle
+under the mouse pointer:
+
+```lisp
+(coalton-toplevel
+  (declare draw (F32 -> Void))
+  (define (draw _)
+    (let (values x y) = (gfx:mouse-position))
+    (gfx:clear! gfx:Black)
+    (gfx:circle! x y 24 gfx:Yellow)
+    (when (gfx:key-pressed? gfx:KeyEscape)
+      (gfx:stop!)))
+
+  (declare main (Void -> Void))
+  (define (main)
+    (gfx:screen! 640 480)
+    (gfx:animate! draw)))
+```
+
+Call `(main)` to open the window. Move the mouse and the circle follows.
+Omit `gfx:clear!` to leave a trail. In this example, Escape stops the
+animation. A standalone program closes the window when the animation
+stops; Mine keeps the last frame on screen.
+
+For a still picture, draw once after `gfx:screen!` and call `gfx:show!`
+instead of `gfx:animate!`. In a standalone program, run `main` on the
+initial thread. In Mine, both functions return immediately to the REPL."))
+
+(cl:in-package #:coalton/graphics)
+
+;; Transparent types have no Lisp class to carry their documentation.
+(cl:setf (cl:documentation 'Color 'cl:type)
+         "A packed 32-bit RGBA pixel with red in the low byte. Construct one with RGB or RGBA."
+         (cl:documentation 'Key 'cl:type)
+         "A physical key code. Use KEY for printable keys or a named key such as KEYLEFT."
+         (cl:documentation 'MouseButton 'cl:type)
+         "A mouse button code: MOUSELEFT, MOUSERIGHT, or MOUSEMIDDLE.")
+
+(define-toplevel-macro define-key (name code docstring)
+  `(progn
+     (declare ,name Key)
+     (define ,name ,docstring (%Key ,code))))
+
+(coalton-toplevel
+  (repr :transparent)
+  (derive Eq)
+  (define-type Color
+    "An RGBA color with eight bits per channel."
+    (%Color U32))
+
+  (inline)
+  (declare rgba (U8 * U8 * U8 * U8 -> Color))
+  (define (rgba r g b alpha)
+    "Make a color from red, green, blue, and opacity (0 transparent, 255 opaque)."
+    (%Color
+     (bits:or (bits:or (into r)
+                       (bits:shift 8 (into g)))
+              (bits:or (bits:shift 16 (into b))
+                       (bits:shift 24 (into alpha))))))
+
+  (inline)
+  (declare rgb (U8 * U8 * U8 -> Color))
+  (define (rgb r g b)
+    "Make an opaque color from three intensities in the range 0 through 255."
+    (rgba r g b 255))
+
+  (declare Black Color)
+  (define Black
+    "Opaque black."
+    (rgb 0 0 0))
+
+  (declare White Color)
+  (define White
+    "Opaque white."
+    (rgb 255 255 255))
+
+  (declare Red Color)
+  (define Red
+    "Opaque red."
+    (rgb 255 0 0))
+
+  (declare Green Color)
+  (define Green
+    "Opaque green."
+    (rgb 0 255 0))
+
+  (declare Blue Color)
+  (define Blue
+    "Opaque blue."
+    (rgb 0 0 255))
+
+  (declare Yellow Color)
+  (define Yellow
+    "Opaque yellow."
+    (rgb 255 255 0))
+
+  ;; Keep rt:on-main wrappers out of line: the macro emits both a direct
+  ;; call and a dispatch closure at each expansion site.
+  (declare screen! (Integer * Integer &key (:title String) -> Void))
+  (define (screen! width height &key (title "Coalton"))
+    "Open a black canvas with the given window title, replacing any previous window.
+The origin is at the top left. If the window is smaller, the whole canvas scales to fit."
+    (lisp (-> Void) (width height title)
+      (rt:on-main (rt:open-screen width height title))))
+
+  (declare set-title! (String -> Void))
+  (define (set-title! title)
+    "Change the window title without replacing the canvas or stopping the animation."
+    (lisp (-> Void) (title)
+      (rt:on-main (rt:set-title title))))
+
+  (declare screen-open? (Void -> Boolean))
+  (define (screen-open?)
+    "Is there a graphics window?"
+    (lisp (-> Boolean) () (rt:on-main (rt:screen-open-p))))
+
+  (declare close! (Void -> Void))
+  (define (close!)
+    "Stop the animation and release the window and its graphics resources."
+    (lisp (-> Void) () (rt:on-main (rt:close-screen))))
+
+  (repr :native rl:image)
+  (define-type Image
+    "An image stored in Lisp memory, independent of the lifetime of a window.")
+
+  (inline)
+  (declare image-width (Image -> Integer))
+  (define (image-width image)
+    "Return the width of `image` in pixels."
+    (lisp (:clonable t :flushable t) (-> Integer) (image) (rl:image-width image)))
+
+  (inline)
+  (declare image-height (Image -> Integer))
+  (define (image-height image)
+    "Return the height of `image` in pixels."
+    (lisp (:clonable t :flushable t) (-> Integer) (image) (rl:image-height image)))
+
+  (declare screen-size (Void -> Integer * Integer))
+  (define (screen-size)
+    "Return the width and height of the canvas in pixels, independent of display scaling."
+    (let image = (lisp (-> Image) () (rt:on-main (rt:canvas))))
+    (values (image-width image) (image-height image)))
+
+  (declare clear! (Color -> Void))
+  (define (clear! (%Color color))
+    "Replace every pixel on the canvas with the given color, including its alpha channel."
+    (lisp (-> Void) (color)
+      (rt:on-main (rl:clear-image (rt:canvas cl:t) color))
+      (cl:values)))
+
+  (inline)
+  (declare %inside? (Image * Integer * Integer -> Boolean))
+  (define (%inside? image x y)
+    (and (<= 0 x) (< x (image-width image)) (<= 0 y) (< y (image-height image))))
+
+  (inline)
+  (declare %put-pixel! (Image * Integer * Integer * U32 -> Void))
+  (define (%put-pixel! image x y color)
+    (when (%inside? image x y)
+      (let i = (+ x (* y (image-width image))))
+      (lisp (:clonable t) (-> Void) (image i color)
+        (cl:setf (cl:aref (rl:image-pixels image) i) color)
+        (cl:values))))
+
+  (declare pixel! (Integer * Integer * Color -> Void))
+  (define (pixel! x y (%Color color))
+    "Set one pixel to the exact RGBA value without blending. Ignore writes outside the canvas."
+    (lisp (-> Void) (x y color)
+      (rt:on-main (%put-pixel! (rt:canvas cl:t) x y color))))
+
+  (inline)
+  (declare %pixel-at (Image * Integer * Integer -> Color))
+  (define (%pixel-at image x y)
+    (unless (%inside? image x y)
+      (error "Pixel outside the canvas."))
+    (let i = (+ x (* y (image-width image))))
+    (%Color (lisp (:clonable t) (-> U32) (image i) (cl:aref (rl:image-pixels image) i))))
+
+  (declare pixel-at (Integer * Integer -> Color))
+  (define (pixel-at x y)
+    "Read the current canvas, including changes made so far in this frame."
+    (lisp (-> Color) (x y)
+      (rt:on-main (%pixel-at (rt:canvas) x y))))
+
+  (declare line! (Integer * Integer * Integer * Integer * Color -> Void))
+  (define (line! x1 y1 x2 y2 (%Color color))
+    "Draw a line between two points, blending the color over the canvas."
+    (lisp (-> Void) (x1 y1 x2 y2 color)
+      (rt:on-main (rl:line (rt:canvas cl:t) x1 y1 x2 y2 color))
+      (cl:values)))
+
+  (declare rectangle! (Integer * Integer * Integer * Integer * Color &key (:outline Boolean) -> Void))
+  (define (rectangle! x y width height (%Color color) &key (outline False))
+    "Draw a rectangle with its upper left corner at x, y, blending the color over the canvas.
+Use `:outline True` for a one-pixel border instead of a fill."
+    (lisp (-> Void) (x y width height color outline)
+      (cl:check-type width (cl:integer 0 cl:*))
+      (cl:check-type height (cl:integer 0 cl:*))
+      (rt:on-main (rl:rectangle (rt:canvas cl:t) x y width height color outline))
+      (cl:values)))
+
+  (declare circle! (Integer * Integer * Integer * Color &key (:outline Boolean) -> Void))
+  (define (circle! x y radius (%Color color) &key (outline False))
+    "Draw a circle centered at x, y, blending the color over the canvas.
+Use `:outline True` for a one-pixel outline instead of a fill."
+    (lisp (-> Void) (x y radius color outline)
+      (cl:check-type radius (cl:integer 0 cl:*))
+      (rt:on-main (rl:circle (rt:canvas cl:t) x y radius color outline))
+      (cl:values)))
+
+  (declare text! (String * Integer * Integer * Integer * Color -> Void))
+  (define (text! string x y size (%Color color))
+    "Draw text in the default font at a positive size in pixels."
+    (lisp (-> Void) (string x y size color)
+      (rt:on-main (rl:text (rt:canvas cl:t) string x y size color))
+      (cl:values)))
+
+  (inline)
+  (declare load-image (String -> Image))
+  (define (load-image path)
+    "Read an image file, for example a PNG. No open window is required."
+    (lisp (:clonable t) (-> Image) (path) (rt:load-image path)))
+
+  (inline)
+  (declare save-image! (Image * String -> Void))
+  (define (save-image! image path)
+    "Write an image to a .png file, replacing it if it exists. No open window is required."
+    (lisp (:clonable t) (-> Void) (image path) (rt:save-image path image)))
+
+  (inline)
+  (declare save-screen! (String -> Void))
+  (define (save-screen! path)
+    "Write the canvas, including drawing so far this frame, to a .png file, replacing it if it exists."
+    (lisp (:clonable t) (-> Void) (path) (rt:save-image path)))
+
+  (declare blit! (Image * Integer * Integer -> Void))
+  (define (blit! image x y)
+    "Draw an image with its upper left corner at x, y."
+    (lisp (-> Void) (image x y)
+      (rt:on-main (rl:blit (rt:canvas cl:t) image x y))
+      (cl:values)))
+
+  (repr :transparent)
+  (derive Eq)
+  (define-type Key
+    "A physical key, using the US keyboard layout."
+    (%Key UFix))
+
+  (define-key KeySpace      32 "The space bar.")
+  (define-key KeyEscape    256 "The Escape key. Pressing it does not close the window.")
+  (define-key KeyEnter     257 "The Enter or Return key on the main keyboard.")
+  (define-key KeyTab       258 "The Tab key.")
+  (define-key KeyBackspace 259 "The Backspace key.")
+  (define-key KeyInsert    260 "The Insert key.")
+  (define-key KeyDelete    261 "The forward Delete key.")
+  (define-key KeyRight     262 "The right arrow key.")
+  (define-key KeyLeft      263 "The left arrow key.")
+  (define-key KeyDown      264 "The down arrow key.")
+  (define-key KeyUp        265 "The up arrow key.")
+  (define-key KeyPageUp    266 "The Page Up key.")
+  (define-key KeyPageDown  267 "The Page Down key.")
+  (define-key KeyHome      268 "The Home key.")
+  (define-key KeyEnd       269 "The End key.")
+
+  (define-key KeyF1  290 "The F1 function key.")
+  (define-key KeyF2  291 "The F2 function key.")
+  (define-key KeyF3  292 "The F3 function key.")
+  (define-key KeyF4  293 "The F4 function key.")
+  (define-key KeyF5  294 "The F5 function key.")
+  (define-key KeyF6  295 "The F6 function key.")
+  (define-key KeyF7  296 "The F7 function key.")
+  (define-key KeyF8  297 "The F8 function key.")
+  (define-key KeyF9  298 "The F9 function key.")
+  (define-key KeyF10 299 "The F10 function key.")
+  (define-key KeyF11 300 "The F11 function key.")
+  (define-key KeyF12 301 "The F12 function key.")
+
+  (define-key KeyLeftShift    340 "The left Shift key.")
+  (define-key KeyLeftControl  341 "The left Control key.")
+  (define-key KeyLeftAlt      342 "The left Alt or Option key.")
+  (define-key KeyLeftSuper    343 "The left Super, Windows, or Command key.")
+  (define-key KeyRightShift   344 "The right Shift key.")
+  (define-key KeyRightControl 345 "The right Control key.")
+  (define-key KeyRightAlt     346 "The right Alt or Option key.")
+  (define-key KeyRightSuper   347 "The right Super, Windows, or Command key.")
+
+  (inline)
+  (declare key (Char -> Key))
+  (define (key ch)
+    "The key for an ASCII letter (either case), digit, space, or unshifted US punctuation character."
+    (unless (or (char:ascii-alphanumeric? ch)
+                (str:substring? (into ch) " ',-./;=[\\]`"))
+      (error (<> "No unshifted US key for " (show-as-string ch))))
+    (%Key (char:char-code (char:upcase ch))))
+
+  (declare key-down? (Key -> Boolean))
+  (define (key-down? (%Key code))
+    "Is this key held down?"
+    (lisp (-> Boolean) (code)
+      (rt:read-input (rl:key-down-p code))))
+
+  (declare key-pressed? (Key -> Boolean))
+  (define (key-pressed? (%Key code))
+    "Was this key first pressed in this frame?"
+    (lisp (-> Boolean) (code)
+      (rt:read-input (rl:key-pressed-p code))))
+
+  (declare key-released? (Key -> Boolean))
+  (define (key-released? (%Key code))
+    "Was this key released in this frame?"
+    (lisp (-> Boolean) (code)
+      (rt:read-input (rl:key-released-p code))))
+
+  (repr :transparent)
+  (derive Eq)
+  (define-type MouseButton
+    "A button on the mouse."
+    (%Button UFix))
+
+  (declare MouseLeft MouseButton)
+  (define MouseLeft
+    "The left mouse button."
+    (%Button 0))
+
+  (declare MouseRight MouseButton)
+  (define MouseRight
+    "The right mouse button."
+    (%Button 1))
+
+  (declare MouseMiddle MouseButton)
+  (define MouseMiddle
+    "The middle mouse button."
+    (%Button 2))
+
+  (declare mouse-down? (MouseButton -> Boolean))
+  (define (mouse-down? (%Button button))
+    "Is this mouse button held down?"
+    (lisp (-> Boolean) (button)
+      (rt:read-input (rl:mouse-down-p button))))
+
+  (declare mouse-pressed? (MouseButton -> Boolean))
+  (define (mouse-pressed? (%Button button))
+    "Was this mouse button first pressed in this frame?"
+    (lisp (-> Boolean) (button)
+      (rt:read-input (rl:mouse-pressed-p button))))
+
+  (declare mouse-released? (MouseButton -> Boolean))
+  (define (mouse-released? (%Button button))
+    "Was this mouse button released in this frame?"
+    (lisp (-> Boolean) (button)
+      (rt:read-input (rl:mouse-released-p button))))
+
+  (declare mouse-position (Void -> Integer * Integer))
+  (define (mouse-position)
+    "Return the mouse x and y coordinates in canvas pixels. The pointer can be outside the canvas."
+    (lisp (-> Integer * Integer) ()
+      (rt:read-input (cl:values (rl:mouse-x) (rl:mouse-y)))))
+
+  (declare mouse-wheel (Void -> F32))
+  (define (mouse-wheel)
+    "Return this frame's signed wheel movement on the axis with the larger motion, or zero if still."
+    (lisp (-> F32) ()
+      (rt:read-input (rl:mouse-wheel))))
+
+  (declare draw! ((Void -> Void) -> Void))
+  (define (draw! draw)
+    "Group drawing commands into a single frame. An error discards the changes.
+Call this between frames, not inside another drawing or animation callback."
+    (lisp (-> Void) (draw)
+      (cl:check-type draw cl:function)
+      (rt:on-main (rt:draw-frame draw))))
+
+  (declare present! (Void -> Void))
+  (define (present!)
+    "Present the canvas and poll events once in a standalone program's own loop.
+Mine owns its event loop and rejects this call. Use `animate!` there."
+    (lisp (-> Void) () (rt:on-main (rt:present))))
+
+  (declare show! (Void -> Void))
+  (define (show!)
+    "Keep a standalone window open until closed. In mine the REPL already does this."
+    (lisp (-> Void) () (rt:on-main (rt:show))))
+
+  (declare animate! ((F32 -> Void) -> Void))
+  (define (animate! draw)
+    "Call draw once per frame with elapsed seconds, starting at zero.
+In Mine, return to the REPL immediately."
+    (lisp (-> Void) (draw) (rt:on-main (rt:animate draw))))
+
+  (declare pause! (Void -> Void))
+  (define (pause!)
+    "Suspend the animation without closing the window."
+    (lisp (-> Void) () (rt:on-main (rt:pause))))
+
+  (declare paused? (Void -> Boolean))
+  (define (paused?)
+    "Is the current animation paused?"
+    (lisp (-> Boolean) () (rt:on-main (rt:paused-p))))
+
+  (declare step! (Void -> Void))
+  (define (step!)
+    "Advance the animation by one sixtieth of a second and leave it paused."
+    (lisp (-> Void) () (rt:on-main (rt:step-frame))))
+
+  (declare resume! (Void -> Void))
+  (define (resume!)
+    "Continue the paused animation."
+    (lisp (-> Void) () (rt:on-main (rt:resume))))
+
+  (declare stop! (Void -> Void))
+  (define (stop!)
+    "Remove the animation. In mine, keep the canvas for further drawing."
+    (lisp (-> Void) () (rt:on-main (rt:stop)))))

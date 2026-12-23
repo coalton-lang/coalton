@@ -181,6 +181,24 @@
                 :components ((:ct-file "computable-reals")))
                (:ct-file "realalgebraic")))
 
+(asdf:defsystem "coalton/graphics/raylib"
+  :description "Raylib 6.2 desktop backend using CFFI."
+  :license "MIT"
+  ;; Also the compatibility name for cffi-fsbv on newer CFFI versions.
+  :depends-on ("cffi-libffi")
+  :pathname "graphics/"
+  :components ((:file "raylib")))
+
+(asdf:defsystem "coalton/graphics"
+  :description "Interactive two-dimensional graphics for Coalton and Common Lisp."
+  :license "MIT"
+  :defsystem-depends-on ("coalton-asdf")
+  :depends-on ("coalton" "coalton/graphics/raylib" "alexandria")
+  :pathname "graphics/"
+  :serial t
+  :components ((:file "runtime")
+               (:ct-file "graphics")))
+
 (asdf:defsystem "coalton/threads"
   :description "Threads, synchronization primitives, and work-stealing task parallelism for Coalton (SBCL only)."
   :author "Coalton contributors (https://github.com/coalton-lang/coalton)"

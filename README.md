@@ -120,7 +120,7 @@ To run the tests, switch back with `(in-package :cl-user)`, then evaluate `(asdf
 
 ## What's here?
 
-This repository contains the source code to the [Coalton compiler](src/), and the [standard library](library/). It also contains two optional libraries, which are not loaded by default: [`coalton/xmath`](xmath/), for extended mathematics, and [`coalton/threads`](threads/), for threads, synchronization, and parallel computation (SBCL only).
+This repository contains the [Coalton compiler](src/) and the [standard library](library/). Optional libraries include [`coalton/xmath`](xmath/) for extended mathematics, [`coalton/graphics`](graphics/) for interactive 2D graphics, and [`coalton/threads`](threads/) for threads, synchronization, and parallel computation (SBCL only).
 
 It also contains a few example programs, such as:
 
