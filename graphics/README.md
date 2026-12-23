@@ -1,6 +1,7 @@
 # `coalton/graphics`
 
-Coalton and Common Lisp draw on the same 2D canvas.
+Coalton and Common Lisp draw on the same 2D canvas. For a complete program,
+see the [Lorenz attractor](../examples/lorenz/).
 
 ## Running in Mine
 
