@@ -109,7 +109,7 @@ automatically based on each item's height."
      (Binding "Alt+{ / Alt+}"       "Previous / Next diagnostic (everywhere)")
      Blank
      (Section "Build Executable")
-     (Paragraph "F5:Project > Build Executable builds from saved files in a fresh process. Coalton mode starts at Release for each build. Use ←, →, Space or a click to change it without affecting the REPL.")
+     (Paragraph "F5:Project > Build Executable builds from saved files in a fresh process. Each build starts in Release mode at strip level 3 (tree shaking). Use ←, →, Space or a click to change either setting without affecting the REPL.")
      Blank
      (Section "Editor - Structural Editing")
      (Tip "Try the built-in lessons! Go to Editor > Structural Lessons.")

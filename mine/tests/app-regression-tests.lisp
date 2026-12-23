@@ -727,13 +727,17 @@
           (dotimes (i 3) (key input:KeyTab) (key input:KeyDown))
           (key input:KeyTab)
           (key input:KeyRight)
+          (key input:KeyDown)
+          (key input:KeyLeft)
+          (send (input:IEvResize 82 25))
           (key input:KeyEnter)
           (let ((result (mine/app/dialogs:build-form-dialog terminal "app/d" "app/o" "app/b" "demo::main")))
             (%check
              (coalton:coalton
                (coalton:match (coalton:lisp (coalton:-> coalton:Optional mine/app/dialogs:BuildForm) () result)
                  ((coalton:Some (mine/app/dialogs:BuildForm
-                                 "app/demo.asd" "app/out.bin" "app/build.log" "demo::main" (lifecycle:Development)))
+                                 "app/demo.asd" "app/out.bin" "app/build.log" "demo::main"
+                                 (lifecycle:Development) 2))
                   coalton:True)
                  (coalton:_ coalton:False)))
              "Build did not distinguish project completion, file completion and navigation: ~S" result)))))))
@@ -776,6 +780,10 @@
                      ((eq toggle ':click)
                       (miser-concurrency:send-message
                        mailbox (input:IEvMouse input:MousePress input:MouseLeft 32 16)))
+                     ((eq toggle ':strip)
+                      (miser-concurrency:send-message
+                       mailbox (input:IEvMouse input:MousePress input:MouseLeft 32 17))
+                      (key input:KeyRight))
                      (toggle
                       (dotimes (i 4) (key input:KeyDown))
                       (key toggle)))
@@ -787,9 +795,9 @@
                              "Build progress consumed input after its dismissal key"))))
           (%call-with-replaced-runtime-function
            'mine/app/build::%run-build
-           (lambda (path output log entry mode roots progress)
+           (lambda (path output log entry mode level roots progress)
              (declare (ignore output log entry roots))
-             (setf built (list (truename path) (uiop:read-file-string source) mode))
+             (setf built (list (truename path) (uiop:read-file-string source) mode level))
              (key input:KeyEnter)
              (miser-concurrency:send-message mailbox later)
              (funcall progress nil)
@@ -801,16 +809,20 @@
                        "Cancelling Save and Build still saved or launched")
                (build #\y)
                (%check (and (buf:buffer-dirty? other)
-                            (equal built (list (truename target) "edited target" lifecycle:Release)))
+                            (equal built (list (truename target) "edited target" lifecycle:Release 3)))
                        "Build did not save just the selected project before starting")
                (dolist (toggle (list input:KeyLeft input:KeyRight (input:KeyChar #\Space) ':click))
                  (build nil toggle)
                  (%check (eq lifecycle:Development (third built))
                          "Build did not apply the mode toggle ~S" toggle))
+               (build nil ':strip)
+               (%check (equal (cddr built) (list lifecycle:Release 0))
+                       "The strip selector did not wrap independently of the compiler mode")
                (build nil)
                (%check (and (eq lifecycle:Release (third built))
+                            (= 3 (fourth built))
                             (eq lifecycle:Development (lifecycle:runtime-mode (mine/app/state:get-runtime-mgr state))))
-                       "Build mode persisted or affected the REPL")))))))))
+                       "Build settings persisted or affected the REPL")))))))))
 
 (defun check-runtime-inflation-failure ()
   (let* ((compressed (miser-deflate:deflate #(1 2 3) :format ':raw))
@@ -858,7 +870,7 @@
                (namestring resume))
        (lambda ()
          (multiple-value-bind (code rows)
-             (mine/app/build::%run-build "demo.asd" "demo" log "demo::main" lifecycle:Release nil
+             (mine/app/build::%run-build "demo.asd" "demo" log "demo::main" lifecycle:Release 3 nil
                                          (lambda (lines)
                                            (when (equal (first lines) "part")
                                              (%write-utf8-file resume ""))))
@@ -881,7 +893,7 @@
   (with-test-directory (directory)
     (flet ((build (log)
              (mine/app/build::%run-build "demo.asd" "demo" (namestring (merge-pathnames log directory))
-                                         "demo::main" lifecycle:Development nil #'identity)))
+                                         "demo::main" lifecycle:Development 3 nil #'identity)))
       (%call-with-replaced-runtime-function
        'proc:spawn-subprocess
        (lambda (&rest args) (declare (ignore args)) (error "Launched before opening the log"))

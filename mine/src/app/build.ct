@@ -168,12 +168,13 @@ in a package matching SYSTEM-NAME."
       (cl:t
        output-path))))
 
-(cl:defun %run-build (asd-path output-path log-path entry-point mode project-roots progress)
+(cl:defun %run-build (asd-path output-path log-path entry-point mode level project-roots progress)
   "Pass project data as separate arguments and close the log before dismissal."
   (cl:with-open-file (log-stream log-path :direction ':output
                                           :if-exists ':supersede
                                           :if-does-not-exist ':create)
-    (%run-worker (cl:list* "--build-executable" asd-path output-path entry-point project-roots)
+    (%run-worker (cl:list* "--build-executable" asd-path output-path entry-point
+                           (cl:format cl:nil "~D" level) project-roots)
                  log-stream mode progress)))
 
 ;;; Build progress dialog
@@ -220,14 +221,15 @@ in a package matching SYSTEM-NAME."
     (when done?
       (dialogs:wait-for-dismiss term ƒt.(%draw-progress t lines True))))
 
-  (declare run! (term:Terminal * String * String * String * String * lifecycle:CompilerMode * List String -> Result String String))
-  (define (run! term asd output log-path entry mode project-roots)
+  (declare run! (term:Terminal * String * String * String * String * lifecycle:CompilerMode
+                 * UFix * List String -> Result String String))
+  (define (run! term asd output log-path entry mode level project-roots)
     "Run a confirmed build and return its output path or a user-facing error."
-    (lisp (-> (Result String String)) (term asd output log-path entry mode project-roots)
+    (lisp (-> (Result String String)) (term asd output log-path entry mode level project-roots)
       (cl:handler-case
           (cl:let ((resolved-output (%normalize-output-path output)))
             (cl:multiple-value-bind (code lines)
-                (%run-build asd resolved-output log-path entry mode project-roots
+                (%run-build asd resolved-output log-path entry mode level project-roots
                             (cl:lambda (lines) (%show-progress! term lines False)))
               (cl:let ((success (cl:eql code 0)))
                 (%show-progress! term lines True)
