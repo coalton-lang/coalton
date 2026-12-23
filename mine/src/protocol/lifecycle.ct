@@ -125,15 +125,14 @@
   (cl:values))
 
 (cl:defun %runtime-do-interrupt (mgr)
-  "Interrupt the last foreground request through a separate protocol connection."
-  (cl:let* ((conn (%runtime-manager-connection mgr))
-            (target (cl:and conn
-                            (mine/protocol/client::%connection-active conn)
-                            (mine/protocol/client::%connection-foreground-request-id conn))))
-    (cl:when target
+  "Interrupt the foreground request or an animation through a separate control connection."
+  (cl:let ((conn (%runtime-manager-connection mgr)))
+    (cl:when (cl:and conn (mine/protocol/client::%connection-active conn))
       (cl:handler-case
           (miser-thread:with-timeout 2
-            (cl:let* ((control (%runtime-open-connection (%runtime-manager-port mgr)))
+            (cl:let* ((id (mine/protocol/client::%connection-foreground-request-id conn))
+                      (target (cl:if id id ':animation))
+                      (control (%runtime-open-connection (%runtime-manager-port mgr)))
                       (stream (mine/protocol/client::%connection-stream control)))
               (cl:unwind-protect
                    (cl:when (mine/protocol/server::write-message
@@ -218,7 +217,7 @@
 
   (declare runtime-interrupt! (RuntimeManager -> Boolean))
   (define (runtime-interrupt! mgr)
-    "Interrupt the tracked foreground request without terminating the runtime."
+    "Interrupt the foreground request, or a running animation callback if the REPL is idle."
     (lisp (-> Boolean) (mgr)
       (cl:if (%runtime-do-interrupt mgr) True False)))
 

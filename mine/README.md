@@ -10,6 +10,7 @@
 - "Just Works" application based on a single core binary that just depends on `libc` & co.
 - Cross-platform on Windows, Mac, and Linux
 - Common Lisp (via Miser) and Coalton built-in
+- Interactive 2D graphics in both languages
 - Syntax highlighting and tab completion
 - Support for interactive development with a REPL
 - Structural editing and canonical indentation
@@ -40,7 +41,7 @@ There are also anti-features:
 **Linux**: Download `mine-core`, unzip it, and put `mine` somewhere your PATH can see.
 
 > [!NOTE]
-> For Windows and Mac, the `mine-app` comes with everything you need; there are zero dependencies. We recommend this in order to have the smoothest experience possible. If you wish to use your own terminal, or you want to run `mine` over remote SSH connections, you can instead optionally download the `mine-core` variant, which is a single, standalone executable sans libc.
+> `mine-app` bundles raylib. If you prefer your own terminal or use SSH, `mine-core` is available on all three platforms. Keep its raylib library beside `mine` for graphics. The editor, REPL, and non-graphics builds work without raylib or a display.
 
 Once installed, open `mine` and proceed to **F6:Site > Setup Wizard** to get setup!
 
@@ -105,6 +106,14 @@ Create a new project with F5:Project > New Project. The template uses the projec
 
 When you make new files, you can always add them to the project by going to F5:Project > Edit Project, adding the `:file` (for Lisp) or `:ct-file` (for Coalton) entries, adding new dependencies in `:depends-on`, and saving.
 
+### Graphics
+
+In **F5:Project > New Project**, set **Graphics** to **Yes**. For a project named `paint`, run `(paint::main)` in the REPL. A yellow circle follows the mouse. In **Development** mode, change its color in `draw` and press **Alt+c** to update the animation.
+
+For an existing project, add `"coalton/graphics"` to its ASDF `:depends-on` list. **Build Executable** copies raylib beside your program. Distribute both files together.
+
+See the [`coalton/graphics` guide](https://github.com/coalton-lang/coalton/blob/main/graphics/README.md) for REPL examples, drawing, and animation.
+
 ## Configuration
 
 Run `mine --setup` or choose **F6:Site > Setup Wizard**. The wizard edits the first project root (choose **Skip** to leave all roots unchanged) and keeps other roots, custom packages, custom `:repl-init` forms, and options it doesn't ask about.
@@ -144,12 +153,16 @@ Download the archive for your platform from [Miser releases](https://github.com/
 make deps      # fetch and patch pinned Common Lisp dependencies into mine/.deps/
 make test      # run the mine test suite in development mode
 COALTON_ENV=release make test  # exercise the editor's delivery mode
-make mine      # build the standalone mine executable
+make mine      # build mine and stage the raylib shared library beside it
 COALTON_ENV=release miser tests/image-smoke.lisp ./mine  # exercise its embedded worlds
 make mine-app  # build the desktop application (requires Node.js and Rust)
 ```
 
-The Release editor embeds three compressed worlds: a headless `mine/runtime` for each compiler mode and a smaller `mine-worker/project-reader`. Each is built in a fresh Miser process and has its own tape cache. Only `mine` (or the desktop `mine-core` sidecar) needs to be installed.
+Use a Miser build with shared library and libffi support (glibc on Linux). `make mine` downloads and verifies raylib using `curl`, `tar`, and the system SHA-256 utility.
+
+For `tests/image-smoke.lisp`, set `MINE_TEST_GRAPHICS=image` to check graphics delivery or `MINE_TEST_GRAPHICS=window` to include live drawing. To test graphics without the editor, run `miser tests/graphics-smoke.lisp` or `sbcl --script tests/graphics-smoke.lisp` on a desktop.
+
+The Release editor embeds three compressed worlds: a `mine/runtime` for each compiler mode and a smaller `mine-worker/project-reader`. Each is built in a fresh Miser process and has its own tape cache.
 
 The editor omits both compilers. The project reader retains only the Lisp compiler and the file classes from `coalton-asdf/classes`. Neither needs Miser's cold section. Both compiler worlds serve interactive REPLs, so they keep documentation, source locations for jump-to-definition, and debug information for argument hints. Build Executable strips this metadata from the delivered program by default.
 

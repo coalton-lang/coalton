@@ -2,16 +2,31 @@
 
 Coalton and Common Lisp draw on the same 2D canvas.
 
+## Running in Mine
+
+[Mine](../mine/README.md#graphics) includes `coalton/graphics`. Open the REPL
+with **Ctrl+r** and enter these forms one at a time in either language:
+
 ```lisp
 (coalton/graphics:screen! 640 480 :title "Plot")
 (coalton/graphics:circle! 320 240 80 coalton/graphics:Yellow)
 (coalton/graphics:line! 0 0 639 479 coalton/graphics:Red)
 ```
 
-The `gfx:` prefix below is local to packages that declare
-`(:local-nicknames (#:gfx #:coalton/graphics))`.
+The drawing persists even if you switch languages. Mine displays changes
+and polls input automatically. `show!` and `animate!` return immediately
+to the REPL. Use `present!` only in standalone programs.
 
-## Getting started
+The `gfx:` prefix below is local to packages that declare
+`(:local-nicknames (#:gfx #:coalton/graphics))`. Mine's graphics template
+does this for you (using `graphics:` if the project is named `gfx`).
+To use `gfx:` in `COALTON-USER` too, add this setting to [`.mine`](../mine/README.md#configuration):
+
+```lisp
+:repl-init (miser-ext:add-package-local-nickname "GFX" "COALTON/GRAPHICS" "COALTON-USER")
+```
+
+## Running outside Mine
 
 Install the [raylib 6.2](https://github.com/raysan5/raylib/releases/tag/6.2)
 shared library for your Lisp's architecture. You'll also need CFFI support
@@ -21,7 +36,8 @@ for passing structs by value:
   development files (`libffi-dev` on Debian). The libffi shared library
   is required at run time.
 - **Miser:** Use a build with shared library and libffi support and the
-  [Miser port of CFFI](https://github.com/cffi/cffi/pull/447).
+  [Miser port of CFFI](https://github.com/cffi/cffi/pull/447)
+  [pinned by Mine](../mine/ci/fetch-deps.lisp).
 
 On your Lisp's initial thread, run `(asdf:load-system "coalton/graphics")`,
 try the drawing above, then call `(coalton/graphics:show!)` to keep the
@@ -29,7 +45,8 @@ window open. If CFFI can't find raylib, add its directory to
 `cffi:*foreign-library-directories*` before the first window or image operation.
 
 For a project, add `"coalton/graphics"` to the system's `:depends-on` list.
-Open the window in `main`, not while loading the system.
+Open the window in `main`, not while loading the system. To run an example,
+make its directory visible to ASDF and call its `main` on the initial thread.
 
 ## Animation
 
@@ -37,6 +54,16 @@ Pass `gfx:animate!` a function of type `F32 -> Void`. It receives the elapsed
 seconds since the previous frame, or zero on the first frame. It draws on a
 copy of the last frame, so use `gfx:clear!` to start fresh. Return promptly:
 the window thread also handles input and drawing requests from other threads.
+
+In Mine's **Development** mode, beam a new definition of a named callback
+to change the running animation. To replace a closure, call `gfx:animate!`
+again. Use `gfx:pause!`, `gfx:step!`, and `gfx:resume!` to inspect frames.
+`gfx:stop!` leaves the last picture on screen.
+
+If a callback fails, Mine pauses the animation and keeps the last complete
+frame. Changes to variables and files still take effect. If a callback hangs
+while the REPL is idle, choose **F4:REPL > Interrupt**. The interrupt takes
+effect when Lisp regains control. Beam a correction and step again.
 
 In a standalone program, `gfx:animate!` runs until you close the window or
 call `gfx:stop!`, which also closes the window. In a manual loop, call

@@ -1,0 +1,7 @@
+{
+  "bundle": {
+    "resources": {
+      "binaries/raylib-6.2.dll": "raylib-6.2.dll"
+    }
+  }
+}

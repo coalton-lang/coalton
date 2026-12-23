@@ -231,6 +231,9 @@ jobs:
           name: mine-${{ matrix.name }}
           path: |
             mine/${{ matrix.binary }}
+            mine/raylib-*.dll
+            mine/libraylib.*.dylib
+            mine/libraylib.so.*
             mine/README.md
 
   build-app:

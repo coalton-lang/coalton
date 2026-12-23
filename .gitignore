@@ -20,6 +20,9 @@ dependency-audit-all.png
 mine/mine
 mine/.deps/
 mine/*.log
+mine/raylib-*.dll
+mine/libraylib.*.dylib
+mine/libraylib.so.*
 *.app
 *.dmg
 *.exe

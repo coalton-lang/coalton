@@ -19,6 +19,13 @@
     ("alexandria"
      "https://gitlab.common-lisp.net/alexandria/alexandria.git"
      "f283e25efbe9f4323419a138b22ad2fc027f6641")
+    ("babel"
+     "https://github.com/cl-babel/babel.git"
+     "4eaf3f228be4f6860ccc0b0fbb4c1781a1ee6597")
+    ;; cffi/cffi#447 supplies Miser's native structure-by-value backend.
+    ("cffi"
+     "https://github.com/stylewarning/cffi.git"
+     "c6d5c5b406de4d9625ba6058e9397ce2eb8749ca")
     ("closer-mop"
      "https://codeberg.org/pcostanza/closer-mop.git"
      "497c94b0a269a94cf1251f3cd3e9b3b51859e170")

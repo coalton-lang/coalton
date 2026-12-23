@@ -28,3 +28,6 @@ mine-app uses:
 
 Common Lisp compiler provided by Miser.
 
+Graphics powered by raylib, by Ramon Santamaria and contributors.
+https://www.raylib.com/ (zlib/libpng license)
+

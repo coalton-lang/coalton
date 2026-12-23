@@ -110,6 +110,11 @@ automatically based on each item's height."
      Blank
      (Section "Build Executable")
      (Paragraph "F5:Project > Build Executable builds from saved files in a fresh process. Each build starts in Release mode at strip level 3 (tree shaking). Use ←, →, Space or a click to change either setting without affecting the REPL.")
+     (Paragraph "For projects that depend on coalton/graphics, distribute the raylib library that mine copies beside the executable.")
+     Blank
+     (Section "Graphics")
+     (Tip "In F5:Project > New Project, set Graphics to Yes. For a project named paint, run (paint::main) in the REPL. In Development mode, edit draw and press Alt+c to update the animation.")
+     (Paragraph "If a frame gets stuck while the REPL is idle, choose F4:REPL > Interrupt. Beam your fix and run (coalton/graphics:resume!).")
      Blank
      (Section "Editor - Structural Editing")
      (Tip "Try the built-in lessons! Go to Editor > Structural Lessons.")
