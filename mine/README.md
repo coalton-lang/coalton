@@ -101,6 +101,8 @@ The project reader knows how to locate `:ct-file` (`.ct`) and `:coalton-file` (`
 
 Create a new project with F5:Project > New Project. The template uses the project name for both the ASDF system and the Lisp package. Start with a letter and use only letters, digits, `-`, `_`, `+`, and `.`. The name cannot end in a period.
 
+`mine` automatically beams the new project to the REPL, so finish or cancel any running REPL request first. If a project is already open, `mine` asks before saving and closing its files. Cancelling the form leaves your edits untouched. Choosing **Create** saves changes under the current project's directory and leaves unrelated files open. If a save fails or you cancel it, the switch stops.
+
 When you make new files, you can always add them to the project by going to F5:Project > Edit Project, adding the `:file` (for Lisp) or `:ct-file` (for Coalton) entries, adding new dependencies in `:depends-on`, and saving.
 
 ## Configuration

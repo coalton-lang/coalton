@@ -1011,26 +1011,35 @@ Uses a dedicated Beam request so diagnostics can stream independently."
           (%send-request! st conn (msg:ReqBeamSystem req-id sys-name asd-path))
           (values))))))
 
+  (declare %project-directory (String -> String))
+  (define (%project-directory asd)
+    (lisp (-> String) (asd)
+      (cl:namestring (uiop:pathname-directory-pathname asd))))
+
+  (declare %unsaved-project-files (MineState * String -> List buf:Buffer))
+  (define (%unsaved-project-files st asd)
+    (list:filter buf:buffer-dirty?
+                 (mgr:bufmgr-buffers-under-path (.ms-bufmgr st) (%project-directory asd))))
+
+  (declare %project-save-summary (List buf:Buffer -> List String))
+  (define (%project-save-summary unsaved)
+    (let count = (length unsaved))
+    (let names = (list:sort (map buf:buffer-name unsaved)))
+    (if (<= count 5)
+        names
+        (append (list:take 4 names)
+                [(<> "and " (<> (into (- count 4)) " more"))])))
+
   (declare %save-project-files! (MineState * term:Terminal * String * String -> Boolean))
   (define (%save-project-files! st term asd button)
     "Offer to save edits under the selected .asd file's directory.
 Return False on cancellation or a failed save."
-    (let directory = (lisp (-> String) (asd)
-                       (cl:namestring (uiop:pathname-directory-pathname asd))))
-    (let buffers = (mgr:bufmgr-buffers-under-path (.ms-bufmgr st) directory))
-    (match (list:filter buf:buffer-dirty? buffers)
+    (match (%unsaved-project-files st asd)
       ((Nil) True)
       (unsaved
-       (let count = (length unsaved))
-       (let names = (list:sort (map buf:buffer-name unsaved)))
-       (let help-lines =
-         (if (<= count 5)
-             names
-             (append (list:take 4 names)
-                     [(<> "and " (<> (into (- count 4)) " more"))])))
        (render-app st term)
        (and (dialogs:confirm-dialog term "Project files have unsaved changes."
-                                    button "Cancel" help-lines
+                                    button "Cancel" (%project-save-summary unsaved)
                                     ƒt.(render-app st t))
             (%save-documents! st term unsaved)))))
 
@@ -1676,7 +1685,7 @@ Uses the preceding (in-package ...) form to determine the compilation package."
 ;;; Create project on disk
 
   (declare open-project-selection! (MineState * String -> Void))
-  (declare open-project-at-path! (MineState * String &key (:startup Boolean) -> Void))
+  (declare open-project-at-path! (MineState * String &key (:startup Boolean) (:created Boolean) -> Void))
   (declare valid-project-name? (String -> Boolean))
   (define (valid-project-name? name)
     "NAME must work as a directory, an ASDF system and an unescaped package name."
@@ -1718,9 +1727,9 @@ Uses the preceding (in-package ...) form to determine the compilation package."
 
   (declare create-new-project! (MineState * String * String * Boolean -> Void))
   (define (create-new-project! st name location is-coalton)
-    "Create a new project directory, .asd, and skeleton files, then open it."
+    "Create, open and beam a project after any previous project has been saved."
     (match (create-project-files! name location is-coalton)
-      ((Ok asd-path) (open-project-at-path! st asd-path))
+      ((Ok asd-path) (open-project-at-path! st asd-path :created True))
       ((Err msg) (user-error! st msg))))
 
 ;;; Build Executable entry point
@@ -3437,7 +3446,7 @@ Enter or Space inserts the matching Unicode character at the cursor."
        (user-error! st message)
        False)))
 
-  (define (open-project-at-path! st path &key (startup False))
+  (define (open-project-at-path! st path &key (startup False) (created False))
     "Open a project .asd file at PATH."
     (cond
       ((not (%is-asd-file path))
@@ -3445,6 +3454,8 @@ Enter or Space inserts the matching Unicode character at the cursor."
       (True
        (match (parser:parse-asd-to-tree path)
          ((Some root-node)
+          ;; Don't close the old project until the new .asd has parsed.
+          (when created (close-project! st))
           (tree:tree-pane-set-root! (.ms-tree st) root-node)
           (%show-tree! st)
           (focus:focus-switch! (.ms-focus st) focus:FocusTree)
@@ -3461,7 +3472,8 @@ Enter or Space inserts the matching Unicode character at the cursor."
              (unless (%open-project-file! st fpath) (return (values))))
             ((None) (values)))
           (unless startup
-            (status:statusbar-set-message! (.ms-status st) (<> "Opened project: " sys-name))))
+            (status:statusbar-set-message! (.ms-status st) (<> "Opened project: " sys-name)))
+          (when created (load-project-system! st)))
          ((None)
           (user-error! st (if startup "Failed to parse .asd file" (<> "Failed to parse: " path))))))))
 
@@ -3523,6 +3535,46 @@ Enter or Space inserts the matching Unicode character at the cursor."
          ((Nil) (values)))))
     (values))
 
+  (declare close-project! (MineState -> Void))
+  (define (close-project! st)
+    (match (cell:read (.ms-project-asd-path st))
+      ((Some asd)
+       (%close-project-documents! st (%project-directory asd))
+       (lisp (-> Void) () (parser:close-project-reader) (cl:values))
+       (cell:write! (.ms-project-system st) None)
+       (cell:write! (.ms-project-asd-path st) None)
+       (tree:tree-pane-clear-root! (.ms-tree st))
+       (%show-editor! st)
+       (status:statusbar-set-message! (.ms-status st) "Project closed"))
+      ((None) (values))))
+
+  (declare new-project! (MineState * term:Terminal -> Void))
+  (define (new-project! st term)
+    "Confirm the switch, but don't save or close anything if the form is cancelled."
+    (when (%block-runtime-foreground-request! st)
+      (return (values)))
+    (let unsaved =
+      (match (cell:read (.ms-project-asd-path st))
+        ((None) Nil)
+        ((Some asd)
+         (let name = (lisp (-> String) (asd) (cl:file-namestring asd)))
+         (let files = (%unsaved-project-files st asd))
+         (let action = (if (list:null? files) "Close" "Save and close"))
+         (render-app st term)
+         (unless (dialogs:confirm-dialog term (<> action " the current project when you choose Create?")
+                                         "Continue" "Cancel"
+                                         (Cons (<> "Current project: " name) (%project-save-summary files))
+                                         ƒt.(render-app st t))
+           (return (values)))
+         files)))
+    (render-app st term)
+    (term:terminal-flush term)
+    (match (dialogs:new-project-dialog term (.ms-config st))
+      ((Some #[name #[location is-coalton]])
+       (when (%save-documents! st term unsaved)
+         (create-new-project! st name location is-coalton)))
+      ((None) (values))))
+
 ;;; Menu action dispatch
 
 ;;; Site actions
@@ -3572,24 +3624,6 @@ Enter or Space inserts the matching Unicode character at the cursor."
           ((menubar:ActionInsertSymbol) has-insert-target)
           (_ True)))))
 
-  (declare new-project-switch-confirmed? (MineState * term:Terminal -> Boolean))
-  (define (new-project-switch-confirmed? st term)
-    "Confirm switching away from the current project before creating a new one."
-    (match (cell:read (.ms-project-system st))
-      ((None) True)
-      ((Some sys-name)
-       (render-app st term)
-       (let project = (<> "Current Project: " sys-name))
-       (let help-lines = (if (mgr:bufmgr-any-dirty? (.ms-bufmgr st))
-                             [project "Unsaved buffers will remain open."]
-                             [project]))
-       (dialogs:confirm-dialog term
-                               "Create new project and switch?"
-                               "Create"
-                               "Cancel"
-                               help-lines
-                               ƒt.(render-app st t)))))
-
   (declare dispatch-menu-action! (MineState * term:Terminal * menubar:MenuAction -> Void))
   (define (dispatch-menu-action! st term action)
     "Execute a menu action."
@@ -3603,14 +3637,7 @@ Enter or Space inserts the matching Unicode character at the cursor."
       ((menubar:ActionAbout) (dialogs:show-about! term))
       ((menubar:ActionCredits) (dialogs:show-credits! term))
       ((menubar:ActionQuit) (try-quit! st term))
-      ((menubar:ActionNewProject)
-       (when (new-project-switch-confirmed? st term)
-         (render-app st term)
-         (term:terminal-flush term)
-         (match (dialogs:new-project-dialog term (.ms-config st))
-           ((Some #[name #[location is-coalton]])
-            (create-new-project! st name location is-coalton))
-           ((None) (values)))))
+      ((menubar:ActionNewProject) (new-project! st term))
       ((menubar:ActionOpenProject)
        (let default-dir = (dialogs:new-project-default-location (.ms-config st)))
        (mini:minibuffer-prompt-with-completion! (.ms-minibuffer st)
@@ -3621,21 +3648,7 @@ Enter or Space inserts the matching Unicode character at the cursor."
                                          "Tab to complete, Enter to open, Ctrl+g to cancel"))
       ((menubar:ActionBeamSystem) (beam-project! st term))
       ((menubar:ActionRefreshProject) (refresh-project! st))
-      ((menubar:ActionCloseProject)
-       (match (cell:read (.ms-project-asd-path st))
-         ((Some asd)
-          (let project-dir =
-            (lisp (-> String) (asd)
-              (cl:namestring
-               (cl:make-pathname :name cl:nil :type cl:nil :defaults asd))))
-          (%close-project-documents! st project-dir)
-          (lisp (-> Void) () (parser:close-project-reader) (cl:values))
-          (cell:write! (.ms-project-system st) None)
-          (cell:write! (.ms-project-asd-path st) None)
-          (tree:tree-pane-clear-root! (.ms-tree st))
-          (%show-editor! st)
-          (status:statusbar-set-message! (.ms-status st) "Project closed"))
-         ((None) (values))))
+      ((menubar:ActionCloseProject) (close-project! st))
       ((menubar:ActionBuildExecutable)
        (build-executable! st term))
       ((menubar:ActionOpenFile)
