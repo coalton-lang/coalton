@@ -3,12 +3,15 @@ MISER_BIN ?= miser
 ifeq ($(OS),Windows_NT)
     PLATFORM := windows
     EXE_SUFFIX := .exe
+    RAYLIB := raylib-6.2.dll
 else
     UNAME_S := $(shell uname -s)
     ifeq ($(UNAME_S),Darwin)
         PLATFORM := macos
+        RAYLIB := libraylib.6.2.0.dylib
     else
         PLATFORM := linux
+        RAYLIB := libraylib.so.6.2.0
     endif
     EXE_SUFFIX :=
 endif
@@ -36,11 +39,13 @@ ifeq ($(PLATFORM),windows)
 mine-app: mine mine-app-fonts mine-app-deps
 	mkdir -p mine-app/src-tauri/binaries
 	cp $(MINE_BIN) mine-app/src-tauri/binaries/mine-core-$(TAURI_TARGET_TRIPLE)$(EXE_SUFFIX)
+	cp $(RAYLIB) mine-app/src-tauri/binaries/
 	cd mine-app && npx tauri build --bundles nsis
 else ifeq ($(PLATFORM),macos)
 mine-app: mine mine-app-fonts mine-app-deps
 	mkdir -p mine-app/src-tauri/binaries
 	cp $(MINE_BIN) mine-app/src-tauri/binaries/mine-core-$(TAURI_TARGET_TRIPLE)
+	cp $(RAYLIB) mine-app/src-tauri/binaries/
 	cd mine-app && npx tauri build
 	mkdir -p /tmp/mine-dmg
 	cp -R mine-app/src-tauri/target/release/bundle/macos/mine.app /tmp/mine-dmg/
@@ -57,6 +62,7 @@ endif
 mine-app-nobundle: mine mine-app-fonts mine-app-deps
 	mkdir -p mine-app/src-tauri/binaries
 	cp $(MINE_BIN) mine-app/src-tauri/binaries/mine-core-$(TAURI_TARGET_TRIPLE)$(EXE_SUFFIX)
+	cp $(RAYLIB) mine-app/src-tauri/binaries/
 	cd mine-app && npx tauri build --no-bundle
 
 mine-app-deps: mine-app/node_modules
@@ -80,5 +86,5 @@ mine-app/dist/fonts/IosevkaFixedSlab-Extended.woff2:
 
 clean:
 	find . -type f -name '*.tape' -print -delete
-	rm -f mine mine.exe mine.dmg
+	rm -f mine mine.exe mine.dmg $(RAYLIB)
 	cd mine-app/src-tauri && cargo clean

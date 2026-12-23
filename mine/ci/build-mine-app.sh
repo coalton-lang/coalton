@@ -130,6 +130,11 @@ extract_zip_files "$TMPDIR_ROOT/iosevka.zip" "$APP_ROOT/dist/fonts" \
 mkdir -p "$APP_ROOT/src-tauri/binaries"
 cp "$MINE_SIDECAR_SOURCE" "$APP_ROOT/src-tauri/binaries/$MINE_SIDECAR_NAME"
 chmod +x "$APP_ROOT/src-tauri/binaries/$MINE_SIDECAR_NAME" || true
+case "$MINE_SIDECAR_NAME" in
+  *.exe) raylib=raylib-6.2.dll ;;
+  *) raylib=libraylib.6.2.0.dylib ;;
+esac
+cp "$(dirname "$MINE_SIDECAR_SOURCE")/$raylib" "$APP_ROOT/src-tauri/binaries/$raylib"
 
 cd "$APP_ROOT"
 npm install

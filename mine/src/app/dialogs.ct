@@ -677,9 +677,9 @@ scroll; any other key closes."
        (lisp (-> String) () (cl:namestring (cl:truename "."))))))
 
   (declare new-project-dialog
-           (term:Terminal * cfgt:MineConfig -> Optional #[String #[String Boolean]]))
+           (term:Terminal * cfgt:MineConfig -> Optional #[#[String String] #[Boolean Boolean]]))
   (define (new-project-dialog term config)
-    "Show a 3-field form for New Project. Returns (name, (location, is-coalton?)) or None."
+    "Choose a name, location, language, and whether to start with graphics."
     (let name = (%form-input ""))
     (let location = (%form-input (new-project-default-location config)))
     (let form =
@@ -687,17 +687,22 @@ scroll; any other key closes."
                    [(TextField "Project name:" name None)
                     (TextField "Location:" location None)
                     (Selector "Language:" color:AttrBold
-                              ƒc.(if c "Coalton" "Common Lisp")
-                              (fn (c _) (not c)))]
+                              ƒs.(if (fst s) "Coalton" "Common Lisp")
+                              (fn (#[c g] _) #[(not c) g]))
+                    (Selector "Graphics:" color:AttrNone
+                              ƒs.(if (snd s) "Yes" "No")
+                              (fn (#[c g] _) #[c (not g)]))]
                    " Create "))
-    (let language = (%project-form term form (/= (.config-repl-language config) "lisp")))
-    (map (fn (c) #[(widget-input:input-widget-text name) #[(widget-input:input-widget-text location) c]])
-         language))
+    (map (fn (options)
+           #[#[(widget-input:input-widget-text name) (widget-input:input-widget-text location)] options])
+         (%project-form term form #[(/= (.config-repl-language config) "lisp") False])))
 
 ;;; Build Executable dialog
 
   (define-type BuildForm
-    (BuildForm String String String String lifecycle:CompilerMode UFix))
+    "Settings selected in the Build Executable dialog."
+    (BuildForm String String String String lifecycle:CompilerMode UFix)
+    "The project file, output path, log path, entry point, compiler mode, and strip level, in that order.")
 
   (declare build-form-dialog
            (term:Terminal * String * String * String * String -> Optional BuildForm))

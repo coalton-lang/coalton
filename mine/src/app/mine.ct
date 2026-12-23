@@ -1696,8 +1696,8 @@ Uses the preceding (in-package ...) form to determine the compilation package."
               (cl:every (cl:lambda (ch) (cl:or (cl:alphanumericp ch) (cl:find ch "-_+.")))
                         name))))
 
-  (declare create-project-files! (String * String * Boolean -> (Result String String)))
-  (define (create-project-files! name location is-coalton)
+  (declare create-project-files! (String * String * Boolean &key (:graphics Boolean) -> (Result String String)))
+  (define (create-project-files! name location is-coalton &key (graphics False))
     "Create a new project directory and skeleton files. Returns the .asd path."
     (unless (valid-project-name? name)
       (return (Err "Project name: letters, digits, -_+. Start with a letter; no final dot.")))
@@ -1705,8 +1705,8 @@ Uses the preceding (in-package ...) form to determine the compilation package."
       (return (Err "Project location cannot be empty")))
     (let comp-type = (if is-coalton model:CTCtFile model:CTFile))
     (let main = (model:Component "main" comp-type Nil))
-    (let sysdef = (model:SystemDef name Nil [main] "" "src/"))
-    (lisp (-> (Result String String)) (name location is-coalton sysdef)
+    (let sysdef = (model:SystemDef name ["coalton/graphics" :when graphics] [main] "" "src/"))
+    (lisp (-> (Result String String)) (name location is-coalton graphics sysdef)
       (cl:handler-case
           (cl:let* ((target (cl:merge-pathnames name (uiop:ensure-directory-pathname location)))
                     (directory (uiop:ensure-directory-pathname target))
@@ -1719,16 +1719,16 @@ Uses the preceding (in-package ...) form to determine the compilation package."
                (Err (cl:format cl:nil "Project already exists: ~A" directory)))
               (cl:t
                (cl:ensure-directories-exist main-file)
-               (%write-project-main main-file name is-coalton)
+               (%write-project-main main-file name is-coalton graphics)
                (writer:write-asd-file sysdef asd-path)
                (Ok asd-path))))
         ((cl:or cl:file-error cl:stream-error cl:parse-error cl:simple-error) (condition)
           (Err (cl:format cl:nil "Cannot create project ~A: ~A" name condition))))))
 
-  (declare create-new-project! (MineState * String * String * Boolean -> Void))
-  (define (create-new-project! st name location is-coalton)
+  (declare create-new-project! (MineState * String * String * Boolean &key (:graphics Boolean) -> Void))
+  (define (create-new-project! st name location is-coalton &key (graphics False))
     "Create, open and beam a project after any previous project has been saved."
-    (match (create-project-files! name location is-coalton)
+    (match (create-project-files! name location is-coalton :graphics graphics)
       ((Ok asd-path) (open-project-at-path! st asd-path :created True))
       ((Err msg) (user-error! st msg))))
 
@@ -3570,9 +3570,9 @@ Enter or Space inserts the matching Unicode character at the cursor."
     (render-app st term)
     (term:terminal-flush term)
     (match (dialogs:new-project-dialog term (.ms-config st))
-      ((Some #[name #[location is-coalton]])
+      ((Some #[#[name location] #[is-coalton graphics]])
        (when (%save-documents! st term unsaved)
-         (create-new-project! st name location is-coalton)))
+         (create-new-project! st name location is-coalton :graphics graphics)))
       ((None) (values))))
 
 ;;; Menu action dispatch
@@ -3677,7 +3677,7 @@ Enter or Space inserts the matching Unicode character at the cursor."
          ((lifecycle:runtime-interrupt! (.ms-runtime st))
           (status:statusbar-set-message! (.ms-status st) "Interrupt sent"))
          (True
-          (user-error! st "No runtime to interrupt"))))
+          (user-error! st "No running request or animation frame to interrupt"))))
       ((menubar:ActionClearRepl) (repl:repl-pane-clear-output! (.ms-repl st)))
       ((menubar:ActionRestartRepl)
        (restart-runtime! st term (lifecycle:runtime-mode (.ms-runtime st))))
@@ -4214,23 +4214,45 @@ FALLBACK-PACKAGE-NAME applies while PACKAGE-NAME does not exist in the runtime."
          cl:nil
          (coalton-impl/runtime/optional:unwrap-cl-some value)))
 
-(cl:defun %write-project-main (path name is-coalton)
+(cl:defun %write-project-main (path name is-coalton graphics)
   (cl:with-open-file (out path :direction ':output :if-exists ':error)
-    (cl:cond
-      (is-coalton
-       (cl:format out "(cl:defpackage #:~A~%" name)
-       (cl:format out "  (:use #:coalton #:coalton-prelude))~%~%")
-       (cl:format out "(cl:in-package #:~A)~%~%" name)
-       (cl:format out "(coalton-toplevel~%~%")
-       (cl:format out "  (declare main (Void -> Void))~%")
-       (cl:format out "  (define (main)~%")
-       (cl:format out "    (print \"Hello!\")))~%"))
-      (cl:t
-       (cl:format out "(defpackage #:~A~%" name)
-       (cl:format out "  (:use #:cl))~%~%")
-       (cl:format out "(in-package #:~A)~%~%" name)
-       (cl:format out "(defun main ()~%")
-       (cl:format out "  (write-line \"Hello!\"))~%")))))
+    (cl:let ((prefix (cl:if is-coalton "cl:" ""))
+             ;; A package cannot use its own name as a local nickname.
+             (gfx (cl:if (cl:string-equal name "gfx") "graphics" "gfx")))
+      (cl:format out "(~Adefpackage #:~A~%" prefix name)
+      (cl:format out "  (:use ~A)" (cl:if is-coalton "#:coalton #:coalton-prelude" "#:cl"))
+      (cl:when graphics
+        (cl:format out "~%  (:local-nicknames (#:~A #:coalton/graphics))" gfx))
+      (cl:format out ")~%~%(~Ain-package #:~A)~%~%" prefix name)
+      (cl:cond
+        (is-coalton
+         (cl:format out "(coalton-toplevel~%~%")
+         (cl:when graphics
+           (cl:format out "  (declare draw (F32 -> Void))~%")
+           (cl:format out "  (define (draw _)~%")
+           (cl:format out "    (let (values x y) = (~A:mouse-position))~%" gfx)
+           (cl:format out "    (~A:clear! ~A:Black)~%" gfx gfx)
+           (cl:format out "    (~A:circle! x y 24 ~A:Yellow))~%~%" gfx gfx))
+         (cl:format out "  (declare main (Void -> Void))~%")
+         (cl:format out "  (define (main)~%")
+         (cl:cond
+           (graphics
+            (cl:format out "    (~A:screen! 640 480 :title ~S)~%" gfx name)
+            (cl:format out "    (~A:animate! draw)))~%" gfx))
+           (cl:t (cl:format out "    (print \"Hello!\")))~%"))))
+        (cl:t
+         (cl:when graphics
+           (cl:format out "(defun draw (seconds)~%")
+           (cl:format out "  (declare (ignore seconds))~%")
+           (cl:format out "  (multiple-value-bind (x y) (~A:mouse-position)~%" gfx)
+           (cl:format out "    (~A:clear! ~A:Black)~%" gfx gfx)
+           (cl:format out "    (~A:circle! x y 24 ~A:Yellow)))~%~%" gfx gfx))
+         (cl:format out "(defun main ()~%")
+         (cl:cond
+           (graphics
+            (cl:format out "  (~A:screen! 640 480 :title ~S)~%" gfx name)
+            (cl:format out "  (~A:animate! #'draw))~%" gfx))
+           (cl:t (cl:format out "  (write-line \"Hello!\"))~%"))))))))
 
 (cl:defun %expand-project-input-path (text)
   "Expand a leading ~ in TEXT to the user's home directory."

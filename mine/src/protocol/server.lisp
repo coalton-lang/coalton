@@ -157,7 +157,15 @@ Returns the parsed S-expression, or NIL on EOF/error."
 
 (defun %interrupt-active-request (id)
   "Interrupt the thread handling ID without signaling the whole runtime process."
-  (let ((thread (%active-request-thread id)))
+  (when (eq id ':animation)
+    (return-from %interrupt-active-request (mine/runtime/graphics:interrupt-frame)))
+  (let (thread)
+    ;; A synchronous DRAW! or STEP! runs on behalf of the request. Select
+    ;; its frame before the client thread can retire ID and start another.
+    (mine/bindings/thread:with-mutex (*active-request-threads-lock*)
+      (setf thread (gethash id *active-request-threads*))
+      (when (and thread (mine/runtime/graphics:interrupt-frame thread))
+        (return-from %interrupt-active-request t)))
     (when (and thread
                (not (eq thread miser-thread:*current-thread*))
                (miser-thread:thread-alive-p thread))
@@ -1931,7 +1939,7 @@ Blocks until the server is shut down."
               actual-port)
       (force-output *error-output*)
       (unwind-protect
-           (serve-loop listen-socket)
+           (mine/runtime/graphics:call-with-host (lambda () (serve-loop listen-socket)))
         (stop-server)))))
 
 (defun %serve-connection (stream)

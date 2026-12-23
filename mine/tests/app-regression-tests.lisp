@@ -706,14 +706,19 @@
             (send (input:IEvMouse input:MousePress input:MouseScrollDown 0 0))
             (send (input:IEvResize 80 24))
             (send (input:IEvPaste "work/"))
-            (send (input:IEvMouse input:MousePress input:MouseLeft 36 14))
+            (key input:KeyTab)
+            (key input:KeyTab)
+            (key (input:KeyChar #\Space))
+            (send (input:IEvMouse input:MousePress input:MouseLeft 36 15))
             (send (input:IEvResize 20 12))
             (let* ((project (app::%coalton-optional-value-or-nil
                              (mine/app/dialogs:new-project-dialog terminal config)))
+                   (fields (and project (coalton-prelude:fst project)))
                    (options (and project (coalton-prelude:snd project))))
               (%check (and project
-                           (string= "demo" (coalton-prelude:fst project))
-                           (string= (concatenate 'string root "work/") (coalton-prelude:fst options))
+                           (string= "demo" (coalton-prelude:fst fields))
+                           (string= (concatenate 'string root "work/") (coalton-prelude:snd fields))
+                           (eq coalton:True (coalton-prelude:fst options))
                            (eq coalton:True (coalton-prelude:snd options)))
                       "New Project lost the edits, language or focus on resize: ~S" project)))
           ;; Restore 80x24 after the trailing resize left in the mailbox.

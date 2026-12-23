@@ -3,7 +3,8 @@
 ;;; Runtime server (no terminal dependency)
 (asdf:defsystem "mine/runtime"
   :description "Runtime server for the mine IDE."
-  :depends-on ("mine-worker" "coalton" "coalton/xmath" "miser-socket" "miser-thread" "miser-gray")
+  :depends-on ("mine-worker" "coalton" "coalton/xmath" "coalton/graphics"
+               "miser-socket" "miser-thread" "miser-concurrency" "miser-gray")
   :defsystem-depends-on ("coalton-asdf")
   :pathname "src/"
   :serial t
@@ -15,6 +16,8 @@
     :serial t
     :components ((:file "socket")
                  (:file "thread")))
+
+   (:file "runtime/graphics")
 
    ;; Server side of the protocol
    (:module "protocol"

@@ -106,6 +106,48 @@
     (assert (not (miser-sys:process-alive-p worker)))
     (assert (not (find-package "MINE-MODE-PROJECT-DEFINITION")))))
 
+(defun check-graphics-build (project output log)
+  (let ((asd (merge-pathnames "mine-graphics-smoke.asd" project))
+        (png (merge-pathnames "one pixel.png" project)))
+    ;; An RGB (not RGBA) pixel exercises ImageFormat before delivery.
+    (with-open-file (out png :direction ':output :element-type '(unsigned-byte 8))
+      (write-sequence
+       #(137 80 78 71 13 10 26 10 0 0 0 13 73 72 68 82 0 0 0 1 0 0 0 1 8 2 0 0 0
+         144 119 83 222 0 0 0 12 73 68 65 84 120 156 99 16 84 50 6 0 0 174 0 103
+         21 30 161 95 0 0 0 0 73 69 78 68 174 66 96 130)
+       out))
+    (alexandria:write-string-into-file
+     "(asdf:defsystem \"mine-graphics-smoke\"
+        :depends-on (\"coalton/graphics\") :components ((:file \"picture\")))" asd)
+    ;; Open the library before saving, then use it again in a different
+    ;; directory in the stripped app. No native addresses survive delivery.
+    (alexandria:write-string-into-file
+     (format nil
+             "(defpackage #:mine-graphics-smoke
+                (:use #:cl)
+                (:local-nicknames (#:gfx #:coalton/graphics)))
+              (in-package #:mine-graphics-smoke)
+              (defparameter *picture* (gfx:load-image ~S))
+              (defun main ()
+                (assert (= (gfx:image-width *picture*) 1))
+                (assert (= (gfx:image-height (gfx:load-image ~S)) 1))
+                (let ((copy ~S))
+                  (gfx:save-image! *picture* copy)
+                  (assert (= (gfx:image-width (gfx:load-image copy)) 1)))
+                (when (equal (miser-sys:getenv \"MINE_TEST_GRAPHICS\") \"window\")
+                  (gfx:screen! 80 60)
+                  (gfx:blit! *picture* 3 5)
+                  (assert (= (gfx:pixel-at 3 5) (gfx:rgb 17 34 51)))
+                  (gfx:animate! (lambda (dt) (assert (typep dt 'single-float)) (gfx:stop!)))
+                  (assert (not (gfx:screen-open?)))))"
+             (namestring png) (namestring png) (namestring (merge-pathnames "copy.png" project)))
+     (merge-pathnames "picture.lisp" project))
+    (let ((code (mine/app/build::%run-build
+                 (namestring asd) (namestring output) (namestring log)
+                 "mine-graphics-smoke::main" runtime:Release 3 nil #'identity)))
+      (assert (eql 0 code) () "Graphics build failed: ~A" (uiop:read-file-string log)))
+    (uiop:run-program (list (namestring output)) :error-output t)))
+
 (defun check-builds ()
   ;; Both workers must compile the same source, not reuse the other mode's tape.
   (let* ((root (merge-pathnames
@@ -115,6 +157,7 @@
          (dependency (merge-pathnames "library root/mine-mode-library.asd" root))
          (roots (list (namestring (uiop:pathname-directory-pathname dependency))))
          (asd (merge-pathnames "mine-mode-smoke.asd" project))
+         (cache (miser-sys:getenv "XDG_CACHE_HOME"))
          (log (merge-pathnames "build.log" root))
          (output (merge-pathnames #+win32 "demo app.exe" #-win32 "demo app" root)))
     (ensure-directories-exist asd)
@@ -152,6 +195,8 @@
                    (cl:values))))"
             (merge-pathnames "main.ct" project))
            (check-project-reader asd roots)
+           ;; A user installing mine has none of the editor build's tapes.
+           (setf (miser-sys:getenv "XDG_CACHE_HOME") (namestring (merge-pathnames "cache/" root)))
            (dolist (build (list (list runtime:Release 3) (list runtime:Development 3) (list runtime:Release 0)))
              (destructuring-bind (mode level) build
                (let ((code (mine/app/build::%run-build
@@ -160,10 +205,66 @@
                  (assert (eql 0 code) () "Build failed: ~A" (uiop:read-file-string log)))
                (assert (equal (cons (runtime:compiler-mode-name mode) (when (< level 2) '("compiler")))
                               (uiop:run-program (list (namestring output)) :output ':lines)))
-               (delete-file output))))
+               (delete-file output)))
+           (when (uiop:getenvp "MINE_TEST_GRAPHICS")
+             (check-graphics-build project output log)))
+      (setf (miser-sys:getenv "XDG_CACHE_HOME") cache)
       (uiop:delete-directory-tree root :validate t))))
 
-(defun check-compiler (connection development-p)
+(defun check-live-graphics (manager connection)
+  (let ((id 20))
+    (flet ((submit (code &optional coalton)
+             (request connection (msg:ReqEval (msg:RequestId (incf id)) code
+                                  (if coalton "COALTON-USER" "CL-USER") coalton)))
+           (beam (code)
+             (request connection (msg:ReqCompileString (msg:RequestId (incf id)) code
+                                  "buffer://draw" "COALTON-USER" 0 0 coalton:True))))
+      (submit "(coalton/graphics:screen! 120 90 :title \"Drawing\")" t)
+      (submit "(coalton/graphics:clear! coalton/graphics:Black)
+               (coalton/graphics:line! 1 2 30 2 (coalton/graphics:rgb 10 20 30))")
+      (beam "(coalton-toplevel
+               (declare paint (F32 -> Void))
+               (define (paint _) (coalton/graphics:circle! 40 40 5 coalton/graphics:Red)))")
+      (submit "(coalton/graphics:animate! paint)" t)
+      (submit "(coalton/graphics:pause!) (coalton/graphics:step!)
+               (assert (= (coalton/graphics:pixel-at 8 2) (coalton/graphics:rgb 10 20 30)))
+               (assert (= (coalton/graphics:pixel-at 40 40) coalton/graphics:Red))")
+      (beam "(coalton-toplevel
+               (declare paint (F32 -> Void))
+               (define (paint _)
+                 (coalton/graphics:rectangle! 35 35 10 10 coalton/graphics:Blue)
+                 (coalton/graphics:circle! 40 40 3 coalton/graphics:Green :outline True)))")
+      (submit "(coalton/graphics:set-title! \"Repaint\") (coalton/graphics:step!)
+               (assert (= (coalton/graphics:pixel-at 40 40) coalton/graphics:Blue))
+               (assert (= (coalton/graphics:pixel-at 43 40) coalton/graphics:Green))
+               (let ((started (miser-thread:make-semaphore)))
+                 (coalton/graphics:animate!
+                  (lambda (dt)
+                    (declare (ignore dt))
+                    (miser-thread:signal-semaphore started)
+                    (coalton/graphics:clear! coalton/graphics:Yellow)
+                    (error 'arithmetic-error)))
+                 (assert (miser-thread:wait-on-semaphore started :timeout 5)))
+               (assert (coalton/graphics:paused?))
+               (assert (handler-case (coalton/graphics:step!) (arithmetic-error () t)))
+               (assert (= (coalton/graphics:pixel-at 40 40) coalton/graphics:Blue))")
+      ;; ANIMATE! has already returned. Interrupt the stuck frame without
+      ;; restarting the worker or publishing the incomplete drawing.
+      (submit "(let ((started (miser-thread:make-semaphore)))
+                 (coalton/graphics:animate!
+                  (lambda (dt)
+                    (declare (ignore dt))
+                    (coalton/graphics:clear! coalton/graphics:Yellow)
+                    (miser-thread:signal-semaphore started)
+                    (loop)))
+                 (assert (miser-thread:wait-on-semaphore started :timeout 5)))")
+      (assert (runtime:runtime-interrupt! manager))
+      (submit "(assert (coalton/graphics:paused?))
+               (assert (= (coalton/graphics:pixel-at 40 40) coalton/graphics:Blue))
+               (coalton/graphics:stop!) (coalton/graphics:close!)
+               (assert (handler-case (coalton/graphics:pixel-at 0 0) (coalton/graphics:screen-closed () t)))"))))
+
+(defun check-compiler (manager connection development-p)
   (let ((mode (request connection
                        (msg:ReqEval (msg:RequestId 4)
                         "(assert (equal (miser-sys:program-arguments) '(\"--runtime-server\")))
@@ -190,6 +291,8 @@
                (define (mine-caller x) (+ x mine-offset)))")
     (assert (equal '("42") (quick 6)))
     (when development-p
+      (when (equal (uiop:getenvp "MINE_TEST_GRAPHICS") "window")
+        (check-live-graphics manager connection))
       (beam 7 "(coalton-toplevel
                  (declare mine-offset Integer)
                  (define mine-offset 2))")
@@ -213,7 +316,7 @@
       (unwind-protect
            (progn
              (check-interruption manager connection)
-             (check-compiler connection (eq mode runtime:Development))
+             (check-compiler manager connection (eq mode runtime:Development))
              (check-editor-services connection))
         (runtime:runtime-stop! manager))
       (format t "~&Saved mine executable: ~A passed.~%" (runtime:compiler-mode-name mode)))))

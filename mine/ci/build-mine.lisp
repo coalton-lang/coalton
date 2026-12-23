@@ -6,6 +6,7 @@
       (ci-directory (uiop:pathname-directory-pathname *load-truename*)))
   (cond
     ((null args)
+     (load (merge-pathnames "fetch-raylib.lisp" ci-directory))
      (flet ((build (target &rest paths)
               (uiop:run-program
                (list* (namestring (miser-sys:executable-pathname))

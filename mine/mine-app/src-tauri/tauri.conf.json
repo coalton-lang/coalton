@@ -34,6 +34,7 @@
       "icons/icon.ico"
     ],
     "macOS": {
+      "frameworks": ["binaries/libraylib.6.2.0.dylib"],
       "files": {
         "Resources/Assets.car": "icons/Assets.car"
       },
