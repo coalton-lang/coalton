@@ -4,7 +4,7 @@
 (require "asdf")
 (load (merge-pathnames "../coalton-config.lisp" (uiop:pathname-directory-pathname *load-truename*)))
 (let ((previous (find-package "GFX")))
-  (asdf:load-system "coalton/graphics")
+  (asdf:load-system "lorenz")
   (assert (eq previous (find-package "GFX"))))
 
 (defpackage #:graphics-smoke
@@ -131,11 +131,12 @@
              (assert (null (uiop:directory-files dir))))
         (gfx:close!)
         (uiop:delete-directory-tree dir :validate t))))
-  (gfx:screen! 80 60)
+  (gfx:screen! lorenz::window-width lorenz::window-height)
   (gfx:present!)
   (gfx:animate!
    (lambda (seconds)
      (assert (if (zerop frames) (zerop seconds) (plusp seconds)))
+     (lorenz::draw seconds)
      ;; Check channel order and geometry across the struct-by-value ABI.
      (let ((color (gfx:rgb 17 34 51)))
        (gfx:rectangle! 2 3 8 5 color)
