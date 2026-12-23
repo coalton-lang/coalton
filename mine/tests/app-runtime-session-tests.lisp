@@ -33,6 +33,66 @@
                   (coalton/cell:read (get-active-request-cell state)))))
     (and request (mine/protocol/messages:request-id-value request))))
 
+(defun check-new-project-switch ()
+  (with-test-directory (root)
+    (let* ((asd (merge-pathnames "old/mine-switch-old.asd" root))
+           (source (namestring (merge-pathnames "old/main.lisp" root)))
+           (outside (namestring (merge-pathnames "loose.lisp" root)))
+           (target (merge-pathnames "mine-switch-new/mine-switch-new.asd" root))
+           (config (mine/config/parser::%make-config (list ':project-roots (namestring root))))
+           (state (mine/app/state:mine-state-new config))
+           (input (term::make-%terminal-input-runtime))
+           (terminal (%test-terminal 100 30 input))
+           (yes (input:IEvKey (input:KeyChar #\y) input:ModNone))
+           (no (input:IEvKey (input:KeyChar #\n) input:ModNone))
+           (name (input:IEvPaste "mine-switch-new"))
+           (enter (input:IEvKey input:KeyEnter input:ModNone))
+           (*standard-output* (make-broadcast-stream)))
+      (ensure-directories-exist asd)
+      (%write-utf8-file asd "(asdf:defsystem \"mine-switch-old\" :components ((:file \"main\")))")
+      (%write-utf8-file source "original")
+      (app::open-project-at-path! state (namestring asd))
+      (flet ((edit ()
+               (let ((buffer (%test-current-buffer state)))
+                 (ops:insert-string! buffer (buf:buffer-undo buffer) (get-cursor-state state) "edited ")
+                 buffer))
+             (buffer-at (path)
+               (app::%coalton-optional-value-or-nil
+                (mine/buffer/manager:bufmgr-find-by-path (get-bufmgr state) path)))
+             (create (&rest events)
+               (dolist (event events)
+                 (miser-concurrency:send-message (term::%terminal-input-runtime-mailbox input) event))
+               (app::dispatch-menu-action! state terminal mine/pane/menubar:ActionNewProject)))
+        (let ((old (edit)))
+          (app::open-loose-file! state outside)
+          (let ((other (edit)))
+            (%call-with-app-connection
+             (lambda (st connection output)
+               (declare (ignore connection))
+               (miser-thread:with-timeout 10
+                 (create no)
+                 (create yes (input:IEvKey input:KeyEscape input:ModNone))
+                 (%check (and (eq old (buffer-at source)) (buf:buffer-dirty? old)
+                              (string= "original" (uiop:read-file-string source)))
+                         "Cancelling New Project saved or closed the old file")
+                 (%write-utf8-file source "external")
+                 (create yes name enter no)
+                 (%check (and (eq old (buffer-at source)) (buf:buffer-dirty? old)
+                              (string= "external" (uiop:read-file-string source))
+                              (not (probe-file target)) (null (%app-sent-messages output)))
+                         "Cancelling a save conflict did not stop the project switch")
+                 (create yes name enter yes)
+                 (%check (and (null (buffer-at source))
+                              (string= "edited original" (uiop:read-file-string source))
+                              (eq other (buffer-at outside)) (buf:buffer-dirty? other)
+                              (not (probe-file outside)))
+                         "Switching projects did not save and close only the old project's files")
+                 (%check (equal (list (list ':beam-system (%active-app-id st) "mine-switch-new"
+                                            (namestring (truename target))))
+                                (%app-sent-messages output))
+                         "Switching projects did not beam just the new system")))
+             state)))))))
+
 (defun check-config-rejects-malformed-settings ()
   (with-test-directory (directory)
     (let ((path (namestring (merge-pathnames ".mine" directory)))
@@ -421,7 +481,8 @@
                   (%check (not (probe-file temporary)) "Completing compilation leaked its source"))))))))))
 
 (defun run-app-runtime-session-tests ()
-  (dolist (test '(check-config-rejects-malformed-settings
+  (dolist (test '(check-new-project-switch
+                  check-config-rejects-malformed-settings
                   check-setup-preserves-unedited-settings
                   check-setup-reports-write-failure
                   check-initialization-uses-loaded-config
