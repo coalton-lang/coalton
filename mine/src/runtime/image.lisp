@@ -22,8 +22,8 @@
        (mine/runtime/server-main:main))
       ((equal (first args) "--build-executable")
        (handler-case
-           (destructuring-bind (asd output entry &rest roots) (rest args)
-             (mine/runtime/asdf:build-executable asd output entry roots))
+           (destructuring-bind (asd output entry level &rest roots) (rest args)
+             (mine/runtime/asdf:build-executable asd output entry roots :level (parse-integer level)))
          (error (condition)
            (format *error-output* "~&;; Build failed: ~A~%" condition)
            (miser-sys:exit :code 2))))

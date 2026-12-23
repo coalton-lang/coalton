@@ -146,17 +146,21 @@
              (coalton-toplevel
                (declare main (Void -> Void))
                (define (main)
-                 (lisp (-> Void) () (cl:write-line +mode+) (cl:values))))"
+                 (lisp (-> Void) ()
+                   (cl:write-line +mode+)
+                   (cl:unless coalton-impl/entry:*compiler-metadata-stripped* (cl:write-line \"compiler\"))
+                   (cl:values))))"
             (merge-pathnames "main.ct" project))
            (check-project-reader asd roots)
-           (dolist (mode (list runtime:Release runtime:Development))
-             (let ((code (mine/app/build::%run-build
-                          (namestring asd) (namestring output) (namestring log)
-                          "mine-mode-smoke::main" mode roots #'identity)))
-               (assert (eql 0 code) () "Build failed: ~A" (uiop:read-file-string log)))
-             (assert (string= (runtime:compiler-mode-name mode)
-                              (uiop:stripln (uiop:run-program (list (namestring output)) :output ':string))))
-             (delete-file output)))
+           (dolist (build (list (list runtime:Release 3) (list runtime:Development 3) (list runtime:Release 0)))
+             (destructuring-bind (mode level) build
+               (let ((code (mine/app/build::%run-build
+                            (namestring asd) (namestring output) (namestring log)
+                            "mine-mode-smoke::main" mode level roots #'identity)))
+                 (assert (eql 0 code) () "Build failed: ~A" (uiop:read-file-string log)))
+               (assert (equal (cons (runtime:compiler-mode-name mode) (when (< level 2) '("compiler")))
+                              (uiop:run-program (list (namestring output)) :output ':lines)))
+               (delete-file output))))
       (uiop:delete-directory-tree root :validate t))))
 
 (defun check-compiler (connection development-p)

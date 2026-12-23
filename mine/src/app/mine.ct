@@ -1732,7 +1732,7 @@ Uses the preceding (in-package ...) form to determine the compilation package."
     (render-app st term)
     (match (build:prompt term project system)
       ((None) (status:statusbar-set-message! (.ms-status st) "Build cancelled"))
-      ((Some (dialogs:BuildForm asd output logf entry mode))
+      ((Some (dialogs:BuildForm asd output logf entry mode level))
        (when (== entry "")
          (return (user-error! st "Build cancelled: entry point is required")))
        (unless (%is-asd-file asd)
@@ -1741,7 +1741,7 @@ Uses the preceding (in-package ...) form to determine the compilation package."
          ((Err msg) (user-error! st msg))
          ((Ok path)
           (when (%save-project-files! st term path "Save and Build")
-            (match (build:run! term path output logf entry mode
+            (match (build:run! term path output logf entry mode level
                                (.config-project-roots (.ms-config st)))
               ((Err msg) (user-error! st msg))
               ((Ok file) (status:statusbar-set-message! (.ms-status st)

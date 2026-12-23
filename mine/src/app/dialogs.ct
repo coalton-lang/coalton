@@ -518,31 +518,24 @@ scroll; any other key closes."
 
   (define-type-alias PathCompletion (String -> #[String (List String)]))
 
-  (define-struct FormField
-    (field-label String)
-    (field-widget widget-input:InputWidget)
-    (field-complete (Optional PathCompletion)))
+  (define-type (FormField :choice)
+    (TextField String widget-input:InputWidget (Optional PathCompletion))
+    ;; A selector displays the current choices and steps one of them, backwards on True.
+    (Selector String color:Attr (:choice -> String) (:choice * Boolean -> :choice)))
 
-  (define-struct ProjectForm
-    "Text fields followed by a two-way selector and a pair of buttons."
+  (define-struct (ProjectForm :choice)
+    "Text fields and selectors followed by a pair of buttons."
     (form-title String)
     (form-width UFix)
-    (form-height UFix)
     (form-label-width UFix)
-    (form-fields (Vector FormField))
-    (form-selector String)
-    (form-selector-attr color:Attr)
+    (form-fields (Vector (FormField :choice)))
     (form-submit String))
 
-  (declare %form-field (String * String * Optional PathCompletion -> FormField))
-  (define (%form-field label initial complete)
+  (declare %form-input (String -> widget-input:InputWidget))
+  (define (%form-input initial)
     (let widget = (widget-input:input-widget-new "" form-label-style form-field-style))
     (widget-input:input-widget-set-text! widget initial)
-    (FormField label widget complete))
-
-  (declare %field-text (FormField -> String))
-  (define (%field-text field)
-    (widget-input:input-widget-text (.field-widget field)))
+    widget)
 
   (declare %form-width (UFix * UFix -> UFix))
   (define (%form-width cols preferred)
@@ -557,23 +550,17 @@ scroll; any other key closes."
   (define (%selector-text value)
     (<> "← " (<> value " →")))
 
-  (declare %selector-key? (input:Key -> Boolean))
-  (define (%selector-key? key)
-    (match key
-      ((input:KeyLeft) True)
-      ((input:KeyRight) True)
-      ((input:KeyChar #\Space) True)
-      (_ False)))
-
   (declare %draw-project-form
-    (term:Terminal * ProjectForm * UFix * String -> wt:Rect * wt:Rect * wt:Rect * wt:Rect))
+    (term:Terminal * ProjectForm :choice * UFix * :choice -> wt:Rect * wt:Rect * wt:Rect * wt:Rect))
   (define (%draw-project-form term form focus choice)
     "Draw the form and return the box, field, submit and cancel areas for mouse presses."
     (let scr = (.terminal-screen term))
     (let cols = (term:terminal-cols term))
     (let rows = (term:terminal-rows term))
+    (let fields = (.form-fields form))
+    (let count = (vec:length fields))
     (let w = (%form-width cols (.form-width form)))
-    (let h = (.form-height form))
+    (let h = (+ count 6))
     (let x = (%center-offset cols w))
     (let y = (%center-offset rows h))
     (let box = (wt:Rect x y w h))
@@ -582,61 +569,57 @@ scroll; any other key closes."
     (render:fill-rect scr (wt:Rect (+ x 1) (+ y 1) inner-w (- h 2)) #\Space form-bg)
     (screen:screen-set-string scr (+ y 1) (+ x 3) (.form-title form) form-title-style)
 
-    (let fields = (.form-fields form))
-    (let selector = (vec:length fields))
     (let label-x = (+ x 2))
     (let fx = (min cols (+ x (+ 1 (.form-label-width form)))))
     (let fy = (+ y 3))
     (let fw = (min (- inner-w (.form-label-width form)) (- cols fx)))
-    (let field-area = (wt:Rect fx fy fw (+ selector 1)))
+    (let field-area = (wt:Rect fx fy fw count))
     (let draw-field =
       (fn (i)
-        (let field = (vec:index-unsafe i fields))
         (let row = (+ fy i))
-        (screen:screen-set-string scr row label-x (.field-label field) form-label-style)
-        (widget-input:input-widget-render (.field-widget field) scr (wt:Rect fx row fw (if (< row rows) 1 0)))))
+        (match (vec:index-unsafe i fields)
+          ((TextField label widget _)
+           (screen:screen-set-string scr row label-x label form-label-style)
+           (widget-input:input-widget-render widget scr (wt:Rect fx row fw (if (< row rows) 1 0))))
+          ((Selector label attr display _)
+           (screen:screen-set-string scr row label-x label form-label-style)
+           (let style = (if (== focus i)
+                            (color:Style color:info-fg color:field-bg attr)
+                            form-label-style))
+           (render:draw-text-clipped scr field-area (%selector-text (display choice)) row fx style)))))
     ;; Each widget positions the cursor, so draw the focused one last.
-    (for ((i 0 (+ i 1))) :repeat selector
+    (for ((i 0 (+ i 1))) :repeat count
       (unless (== i focus) (draw-field i)))
-    (if (< focus selector)
-        (draw-field focus)
-        (screen:screen-hide-cursor scr))
-    (let selector-y = (+ fy selector))
-    (screen:screen-set-string scr selector-y label-x (.form-selector form) form-label-style)
-    (let selector-style = (if (== focus selector)
-                              (color:Style color:info-fg color:field-bg (.form-selector-attr form))
-                              form-label-style))
-    (render:draw-text-clipped scr field-area (%selector-text choice) selector-y fx selector-style)
+    (screen:screen-hide-cursor scr)
+    (when (< focus count) (draw-field focus))
 
-    (let button-y = (+ selector-y 2))
+    (let button-y = (+ fy (+ count 1)))
     (let button-x = (+ x (max 1 (%center-offset inner-w 20))))
     (let draw-button =
       (fn (col index text)
         (screen:screen-set-string scr button-y col text
                                   (if (== focus index) form-button-style form-label-style))
         (wt:Rect col button-y (cellw:string-cell-width text) 1)))
-    (let submit = (draw-button button-x (+ selector 1) (.form-submit form)))
+    (let submit = (draw-button button-x count (.form-submit form)))
     (let cancel-x = (+ button-x (+ (.rect-width submit) 3)))
-    (let cancel = (draw-button cancel-x (+ selector 2) " Cancel "))
+    (let cancel = (draw-button cancel-x (+ count 1) " Cancel "))
     (values box field-area submit cancel))
 
-  (declare %project-form
-    (term:Terminal * ProjectForm * :choice * (:choice -> String) * (:choice -> :choice) -> Optional :choice))
-  (define (%project-form term form initial choice-name toggle)
-    "Return the selected value on submission, leaving the edited text in the fields."
+  (declare %project-form (term:Terminal * ProjectForm :choice * :choice -> Optional :choice))
+  (define (%project-form term form initial)
+    "Return the selections on submission, leaving the edited text in the fields."
     (let fields = (.form-fields form))
-    (let selector = (vec:length fields))
-    (let submit = (+ selector 1))
-    (let cancel = (+ selector 2))
+    (let submit = (vec:length fields))
+    (let cancel = (+ submit 1))
     (rec edit ((focus 0) (choice initial))
       (let (values box field-area submit-area cancel-area) =
-        (%draw-project-form term form focus (choice-name choice)))
+        (%draw-project-form term form focus choice))
       (term:terminal-flush term)
       (match #[(term:terminal-wait-for-key term) (vec:index focus fields)]
         (#[(input:IEvKey (input:KeyEscape) _) _] None)
         (#[(input:IEvKey (input:KeyEnter) _) _]
          (if (== focus cancel) None (Some choice)))
-        (#[(input:IEvKey (input:KeyTab) _) (Some (FormField _ widget (Some complete)))]
+        (#[(input:IEvKey (input:KeyTab) _) (Some (TextField _ widget (Some complete)))]
          (let text = (widget-input:input-widget-text widget))
          (widget-input:input-widget-set-text! widget (fst (complete text)))
          (edit focus choice))
@@ -646,26 +629,31 @@ scroll; any other key closes."
          (edit (if (< focus submit) (+ focus 1) focus) choice))
         (#[(input:IEvKey (input:KeyUp) _) _]
          (edit (if (and (> focus 0) (<= focus submit)) (- focus 1) focus) choice))
-        (#[(input:IEvPaste text) (Some field)]
-         (widget-input:input-widget-insert-string! (.field-widget field) text)
+        (#[(input:IEvPaste text) (Some (TextField _ widget _))]
+         (widget-input:input-widget-insert-string! widget text)
          (edit focus choice))
-        (#[(input:IEvKey key modifier) (Some field)]
-         (widget-input:input-widget-handle-key! (.field-widget field) key modifier)
+        (#[(input:IEvKey key modifier) (Some (TextField _ widget _))]
+         (widget-input:input-widget-handle-key! widget key modifier)
          (edit focus choice))
+        (#[(input:IEvKey key _) (Some (Selector _ _ _ change))]
+         (match key
+           ((input:KeyLeft) (edit focus (change choice True)))
+           ((input:KeyRight) (edit focus (change choice False)))
+           ((input:KeyChar #\Space) (edit focus (change choice False)))
+           (_ (edit focus choice))))
         (#[(input:IEvKey key _) (None)]
-         (cond
-           ((== focus selector)
-            (edit focus (if (%selector-key? key) (toggle choice) choice)))
-           (True
-            (match key
-              ((input:KeyLeft) (edit submit choice))
-              ((input:KeyRight) (edit cancel choice))
-              (_ (edit focus choice))))))
+         (match key
+           ((input:KeyLeft) (edit submit choice))
+           ((input:KeyRight) (edit cancel choice))
+           (_ (edit focus choice))))
         (#[(input:IEvMouse (input:MousePress) (input:MouseLeft) col row) _]
          (cond
            ((layout:rect-contains? field-area col row)
             (let index = (- row (.rect-y field-area)))
-            (edit index (if (== index selector) (toggle choice) choice)))
+            (match (vec:index-unsafe index fields)
+              ((Selector _ _ _ change)
+               (edit index (change choice (== col (.rect-x field-area)))))
+              (_ (edit index choice))))
            ((layout:rect-contains? submit-area col row) (Some choice))
            ((layout:rect-contains? cancel-area col row) None)
            ((layout:rect-contains? box col row) (edit focus choice))
@@ -692,33 +680,58 @@ scroll; any other key closes."
            (term:Terminal * cfgt:MineConfig -> Optional #[String #[String Boolean]]))
   (define (new-project-dialog term config)
     "Show a 3-field form for New Project. Returns (name, (location, is-coalton?)) or None."
-    (let name = (%form-field "Project name:" "" None))
-    (let location = (%form-field "Location:" (new-project-default-location config) None))
-    (let form = (ProjectForm "New Project" 60 9 14 [name location]
-                             "Language:" color:AttrBold " Create "))
-    (let language = (%project-form term form (/= (.config-repl-language config) "lisp")
-                                   ƒc.(if c "Coalton" "Common Lisp") not))
-    (map ƒc.#[(%field-text name) #[(%field-text location) c]] language))
+    (let name = (%form-input ""))
+    (let location = (%form-input (new-project-default-location config)))
+    (let form =
+      (ProjectForm "New Project" 60 14
+                   [(TextField "Project name:" name None)
+                    (TextField "Location:" location None)
+                    (Selector "Language:" color:AttrBold
+                              ƒc.(if c "Coalton" "Common Lisp")
+                              (fn (c _) (not c)))]
+                   " Create "))
+    (let language = (%project-form term form (/= (.config-repl-language config) "lisp")))
+    (map (fn (c) #[(widget-input:input-widget-text name) #[(widget-input:input-widget-text location) c]])
+         language))
 
 ;;; Build Executable dialog
 
   (define-type BuildForm
-    (BuildForm String String String String lifecycle:CompilerMode))
+    (BuildForm String String String String lifecycle:CompilerMode UFix))
 
   (declare build-form-dialog
            (term:Terminal * String * String * String * String -> Optional BuildForm))
   (define (build-form-dialog term init-asd init-output init-log init-entry)
-    "Choose an independent compiler mode for this build, defaulting to Release."
-    (let asd = (%form-field "Project .asd:" init-asd (Some comp:complete-project-path)))
-    (let output = (%form-field "Output file:" init-output (Some comp:complete-file-path)))
-    (let log-path = (%form-field "Build log:" init-log (Some comp:complete-file-path)))
-    (let entry = (%form-field "Entry point:" init-entry None))
-    (let form = (ProjectForm "Build Executable" 70 12 15 [asd output log-path entry]
-                             "Coalton mode:" color:AttrNone " Build "))
-    (let mode = (%project-form term form lifecycle:Release
-                               lifecycle:compiler-mode-name lifecycle:other-compiler-mode))
-    (map (fn (selected)
-           (BuildForm (%field-text asd) (%field-text output) (%field-text log-path) (%field-text entry) selected))
-         mode))
+    "Choose the compiler mode and stripping level for this build only."
+    (let asd = (%form-input init-asd))
+    (let output = (%form-input init-output))
+    (let log-path = (%form-input init-log))
+    (let entry = (%form-input init-entry))
+    (let levels = (the (Vector String)
+                   ["0 - No stripping"
+                    "1 - Remove documentation and source locations"
+                    "2 - Remove compilers and debug info"
+                    "3 - Remove unused code (tree shaking)"
+                    "4 - Experimental (same as 3)"]))
+    (let form =
+      (ProjectForm "Build Executable" 70 15
+                   [(TextField "Project .asd:" asd (Some comp:complete-project-path))
+                    (TextField "Output file:" output (Some comp:complete-file-path))
+                    (TextField "Build log:" log-path (Some comp:complete-file-path))
+                    (TextField "Entry point:" entry None)
+                    (Selector "Coalton mode:" color:AttrNone
+                              ƒs.(lifecycle:compiler-mode-name (fst s))
+                              (fn (#[mode level] _) #[(lifecycle:other-compiler-mode mode) level]))
+                    (Selector "Strip level:" color:AttrNone
+                              ƒs.(vec:index-unsafe (snd s) levels)
+                              (fn (#[mode level] backward?)
+                                (let n = (vec:length levels))
+                                #[mode (mod (+ level (if backward? (- n 1) 1)) n)]))]
+                   " Build "))
+    (map (fn (#[mode level])
+           (BuildForm (widget-input:input-widget-text asd) (widget-input:input-widget-text output)
+                      (widget-input:input-widget-text log-path) (widget-input:input-widget-text entry)
+                      mode level))
+         (%project-form term form #[lifecycle:Release 3])))
 
 ) ;; end coalton-toplevel

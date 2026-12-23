@@ -87,7 +87,9 @@ The REPL starts in **Development** so you can redefine code as you work. **Relea
 
 **F4:REPL > Restart**, `,restart`, and `,rs` keep the current mode. Use **Restart in Release...** or **Restart in Development...** on the same menu, or type `,restart release` or `,restart development`, to choose a mode. Switching a live REPL asks for confirmation. Restarting discards the REPL's definitions and running work, keeps open buffers and unsaved edits, then registers `:project-roots` and runs `:repl-init` again.
 
-**F5:Project > Build Executable** starts at **Release** each time. To change **Coalton mode** for this build, click the selector or use ←, →, or Space. Either choice builds from saved project files in a fresh process without restarting the REPL or using its definitions.
+**F5:Project > Build Executable** starts at **Release** and **Strip level 3** each time. Click either selector or use ←, →, or Space to change it for this build. Both compiler modes build from saved project files in a fresh process without restarting the REPL or using its definitions.
+
+**Strip level** controls what Miser removes from the executable, independently of **Coalton mode**. Level **0** keeps everything. Level **1** removes documentation and source locations. Level **2** also removes the compilers, debugger, and debug information. Level **3** adds tree shaking to remove unused code. Level **4** is experimental and currently behaves like level 3.
 
 ### Projects
 
@@ -147,7 +149,7 @@ make mine-app  # build the desktop application (requires Node.js and Rust)
 
 The Release editor embeds three compressed worlds: a headless `mine/runtime` for each compiler mode and a smaller `mine-worker/project-reader`. Each is built in a fresh Miser process and has its own tape cache. Only `mine` (or the desktop `mine-core` sidecar) needs to be installed.
 
-The editor omits both compilers. The project reader retains only the Lisp compiler and the file classes from `coalton-asdf/classes`. Neither needs Miser's cold section. Both compiler worlds serve interactive REPLs, so they keep documentation, source locations for jump-to-definition, and debug information for argument hints. Build Executable strips this metadata from the delivered program in either mode.
+The editor omits both compilers. The project reader retains only the Lisp compiler and the file classes from `coalton-asdf/classes`. Neither needs Miser's cold section. Both compiler worlds serve interactive REPLs, so they keep documentation, source locations for jump-to-definition, and debug information for argument hints. Build Executable strips this metadata from the delivered program by default.
 
 REPLs, project readers, and builds run without the editor or its protocol client. Each world is stored as a single raw DEFLATE stream. A fresh worker inflates just the selected world directly into an anonymous temporary file on its main thread, then runs it from the open file. This needs temporary space for one uncompressed world per worker, but no persistent copy. The OS reclaims the file when the worker exits.
 
