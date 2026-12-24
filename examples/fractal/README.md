@@ -1,25 +1,21 @@
-# Fractal
+# Mandelbrot viewer
 
-This is a crude implementation of an infinite-zoom viewer of the Mandelbrot set. This uses the `Num` type class, Coalton's `Big-Float` type, and Coalton-Lisp interop.
+In Mine, open [`fractal.asd`](fractal.asd), choose **F5:Project > Beam Project**,
+and run `(fractal:main)` in the REPL. [Outside Mine](../../graphics/README.md#running-outside-mine),
+run `(asdf:load-system "fractal")` first. With SBCL, you can also use `make run`.
 
-Try it with:
+Drag a rectangle with the left mouse button to zoom in. The picture
+starts with large blocks and sharpens down to individual pixels. You can
+zoom again before it finishes. Press **R** to reset or **Space** to redraw
+the current view.
 
-```
-make run
-```
+The viewer keeps the bounds as exact fractions. It samples with `F64`
+for ordinary views and switches to `Big-Float` for deep zooms.
 
-After some compilation output, a black window will pop up and some dots `....` will be printed to the terminal. After 50 dots are printed, the window should get populated with an image of the Mandelbrot set.
+## Try a live edit
 
-Click-and-drag a rectangle to zoom. (Note: The UI doesn't display the rectangle live.) Again, the terminal will print some progress output while it renders.
-
-Press the `Esc` key to quit.
-
-## Instructions for macOS on Apple silicon
-
-To run this on macOS, you will need to follow a few extra steps. Here's what works as of August 2025.
-
-1. `brew install sdl2`
-2. Follow [these instructions](https://github.com/lispgames/cl-sdl2/issues/154#issuecomment-1280030566) to get a working Lisp SDL library.
-3. Make the Lisp SDL library and its dependencies discoverable by ASDF, then run `sbcl --eval '(require :asdf)' --eval '(asdf:load-system "sdl2")' --quit`.
-4. `cd path/to/coalton/examples/fractal/`
-5. `make run`
+In **Development** mode, open [`src/main.ct`](src/main.ct). Change
+`gfx:Black` to `gfx:Yellow` in `color` and press **Alt+c** inside the definition.
+The viewer repaints the interior in yellow without losing your zoom.
+If you edit the calculation instead, beam it and press **Space** in the
+graphics window.

@@ -1,0 +1,222 @@
+(cl:defpackage #:fractal
+  (:use #:coalton #:coalton-prelude)
+  (:local-nicknames (#:arr #:coalton/lisparray)
+                    (#:bf #:coalton/xmath/big-float)
+                    (#:bits #:coalton/bits)
+                    (#:cell #:coalton/cell)
+                    (#:fun #:coalton/functions)
+                    (#:gfx #:coalton/graphics)
+                    (#:iter #:coalton/iterator)
+                    (#:math #:coalton/math)
+                    (#:sys #:coalton/system))
+  (:export
+   #:main))
+
+(cl:in-package #:fractal)
+
+;; Give the compiler a concrete numeric type in the inner loop in both modes.
+(define-toplevel-macro define-mandel (name type)
+  `(progn
+     (declare ,name (,type * ,type -> UFix * ,type))
+     (define (,name x0 y0)
+       "Return the escape iteration and squared magnitude."
+       (rec step ((x 0) (y 0) (xx 0) (yy 0) (n 0))
+         (let r2 = (+ xx yy))
+         (cond
+           ((or (== n max-iter) (> r2 4)) (values n r2))
+           (True
+            (let xn = (+ x0 (- xx yy)))
+            (let yn = (+ y0 (* 2 (* x y))))
+            (step xn yn (* xn xn) (* yn yn) (1+ n))))))))
+
+(coalton-toplevel
+  (define size (the Integer 400))
+  (define max-iter (the UFix 200))
+  (define-mandel mandel F64)
+  (define-mandel big-mandel bf:Big-Float)
+
+  ;; Keep the viewport exact, even when the current picture fits in a double.
+  (define-struct Viewport
+    (left Fraction) (top Fraction)
+    (dx Fraction) (dy Fraction))
+
+  (define initial-view
+    (Viewport -2 (math:exact/ -112 100)
+              (math:exact/ 247 (* 100 size))
+              (math:exact/ 224 (* 100 size))))
+
+  (declare at-pixel (Viewport * Integer * Integer -> Fraction * Fraction))
+  (define (at-pixel view x y)
+    (values (+ (.left view) (* (fromInt x) (.dx view)))
+            (+ (.top view) (* (fromInt y) (.dy view)))))
+
+  (declare zoom (Viewport * Integer * Integer * Integer * Integer -> Viewport))
+  (define (zoom view x0 y0 x1 y1)
+    (let (values left top) = (at-pixel view (min x0 x1) (min y0 y1)))
+    (Viewport left top
+              (* (.dx view) (math:exact/ (abs (- x1 x0)) size))
+              (* (.dy view) (math:exact/ (abs (- y1 y0)) size))))
+
+  ;; Walk the six edges of the RGB color wheel once, starting at cyan.
+  (declare rainbow (Integer -> gfx:Color))
+  (define (rainbow i)
+    (let (values sector offset) = (math:divMod i 255))
+    (let up = (fromInt offset))
+    (let down = (- 255 up))
+    (match sector
+      (0 (gfx:rgb 0 down 255))
+      (1 (gfx:rgb up 0 255))
+      (2 (gfx:rgb 255 0 down))
+      (3 (gfx:rgb 255 up 0))
+      (4 (gfx:rgb down 255 0))
+      (_ (gfx:rgb 0 255 up))))
+
+  (declare palette (arr:LispArray gfx:Color))
+  (define palette [(rainbow i) :for i :below (* 6 255)])
+
+  (define ln-2 (ln 2d0))
+
+  (declare color (UFix * F64 -> gfx:Color))
+  (define (color n r2)
+    "Interpolate between escape iterations to avoid bands of solid color."
+    (when (== n max-iter) (return gfx:Black))
+    (let nu = (/ (ln (/ (ln r2) (* 2 ln-2))) ln-2))
+    (let hue = (/ (- (math:integral->num (1+ n)) nu) (math:integral->num max-iter)))
+    (let colors = (arr:length palette))
+    (arr:aref palette (fromInt (mod (round (* (math:integral->num colors) hue)) (into colors)))))
+
+  (declare axis (Fraction * Fraction -> arr:LispArray F64))
+  (define (axis origin delta)
+    [(math:fromfrac (+ origin (* (fromInt i) delta))) :for i :below size])
+
+  (declare sampler (Viewport -> Integer * Integer -> UFix * F64))
+  (define (sampler view)
+    (let depth = (bits:bit-length (ceiling (reciprocal (min (.dx view) (.dy view))))))
+    (cond
+      ;; Keep at least twenty bits of headroom below the pixel spacing.
+      ((<= depth 32)
+       (let xs = (axis (.left view) (.dx view)))
+       (let ys = (axis (.top view) (.dy view)))
+       (fn (px py)
+         (mandel (arr:aref xs (fromInt px)) (arr:aref ys (fromInt py)))))
+      (True
+       (fn (px py)
+         (let (values x y) = (at-pixel view px py))
+         (bf:with-precision
+           (fn ()
+             (let (values n r2) = (big-mandel (into x) (into y)))
+             (values n (bf:round-to-f64 r2)))
+           :precision (+ 64 depth))))))
+
+  ;; Each pass halves the block size. The canvas keeps all completed work
+  ;; between frames, so even a deep zoom can be interrupted by a new drag.
+  (define-struct Pass
+    (view Viewport)
+    (sample (Integer * Integer -> UFix * F64))
+    (paint (UFix * F64 -> gfx:Color))
+    (block Integer)
+    (cursor Integer))
+
+  (define coarse (the Integer 8))
+
+  (declare first-pass (Viewport -> Pass))
+  (define (first-pass view)
+    (Pass view (sampler view) color coarse 0))
+
+  (define rendering (cell:new (first-pass initial-view)))
+
+  (declare start! (Viewport -> Void))
+  (define (start! view)
+    (cell:write! rendering (first-pass view))
+    (gfx:clear! gfx:Black))
+
+  (declare refine! (Pass -> Void))
+  (define (refine! (Pass view sample paint block cursor))
+    (when (== block 0) (return (values)))
+    (let across = (math:ceiling/ size block))
+    (let total = (* across across))
+    ;; Give input and the REPL a turn after about ten milliseconds.
+    (let deadline = (+ (sys:get-real-time) (math:ceiling/ sys:internal-time-units-per-second 100)))
+    (let next =
+      (for ((i cursor (1+ i)))
+        :returns i
+        :while (and (< i total) (or (== i cursor) (< (sys:get-real-time) deadline)))
+        (let (values row col) = (math:divMod i across))
+        ;; The upper-left quarter of each previous block is already correct.
+        (when (or (== block coarse) (odd? row) (odd? col))
+          (let px = (* col block))
+          (let py = (* row block))
+          (let (values n r2) = (sample px py))
+          (let ink = (paint n r2))
+          (if (== block 1)
+              (gfx:pixel! px py ink)
+              (gfx:rectangle! px py block block ink)))))
+    (cell:write! rendering
+                 (if (== next total)
+                     (Pass view sample paint (math:div block 2) 0)
+                     (Pass view sample paint block next)))
+    (values))
+
+  (define-type Drag
+    Idle
+    (Dragging Integer Integer (List #[Integer Integer gfx:Color])))
+
+  (define selection (cell:new Idle))
+
+  (declare outline! (Integer * Integer * Integer * Integer -> List #[Integer Integer gfx:Color]))
+  (define (outline! x0 y0 x1 y1)
+    "Save only the pixels under the selection border so we can erase it next frame."
+    (let left = (min x0 x1))
+    (let top = (min y0 y1))
+    (let right = (max x0 x1))
+    (let bottom = (max y0 y1))
+    (let saved = (cell:new Nil))
+    (let save! = (fn (x y)
+                   (cell:push! saved #[x y (gfx:pixel-at x y)])
+                   (values)))
+    (for ((x left (1+ x))) :while (<= x right)
+      (save! x top)
+      (when (/= top bottom) (save! x bottom)))
+    (for ((y (1+ top) (1+ y))) :while (< y bottom)
+      (save! left y)
+      (when (/= left right) (save! right y)))
+    (gfx:rectangle! left top (1+ (- right left)) (1+ (- bottom top)) gfx:White :outline True)
+    (cell:read saved))
+
+  (declare draw (F32 -> Void))
+  (define (draw _)
+    (let (values mx my) = (gfx:mouse-position))
+    (let x = (max 0 (min (1- size) mx)))
+    (let y = (max 0 (min (1- size) my)))
+    (let current = (cell:read rendering))
+    (let view = (.view current))
+    (match (cell:read selection)
+      ((Idle)
+       (cond
+         ((gfx:key-pressed? (gfx:key #\R)) (start! initial-view))
+         ((gfx:mouse-pressed? gfx:MouseLeft)
+          (cell:write! selection (Dragging x y Nil))
+          (values))
+         ;; A beamed definition of `color` replaces the function object.
+         ((or (gfx:key-pressed? gfx:KeySpace)
+              (not (fun:unsafe-pointer-eq? (.paint current) color)))
+          (refine! (first-pass view)))
+         (True (refine! current))))
+      ((Dragging x0 y0 saved)
+       (iter:for-each! (fn (#[px py ink]) (gfx:pixel! px py ink)) (iter:into-iter saved))
+       (cond
+         ((gfx:mouse-down? gfx:MouseLeft)
+          (cell:write! selection (Dragging x0 y0 (outline! x0 y0 x y)))
+          (values))
+         (True
+          (cell:write! selection Idle)
+          (when (and (/= x x0) (/= y y0))
+            (start! (zoom view x0 y0 x y))))))))
+
+  (declare main (Void -> Void))
+  (define (main)
+    "Open the Mandelbrot viewer. Drag a rectangle to zoom in or press R to reset the view."
+    (gfx:screen! size size :title "Mandelbrot")
+    (cell:write! selection Idle)
+    (start! initial-view)
+    (gfx:animate! draw)))
