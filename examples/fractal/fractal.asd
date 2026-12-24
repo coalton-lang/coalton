@@ -1,7 +1,8 @@
-(defsystem "fractal"
-  :description "Mandelbrot viewer with infinite zoom"
+(asdf:defsystem "fractal"
+  :description "An interactive Mandelbrot viewer with arbitrary-precision zoom"
   :author "Robert Smith <robert@stylewarning.com>"
   :license "MIT"
-  :depends-on ("sdl2" "coalton" "coalton/xmath")
-  :serial t
-  :components ((:file "fractal")))
+  :defsystem-depends-on ("coalton-asdf")
+  :depends-on ("coalton/graphics" "coalton/xmath")
+  :pathname "src/"
+  :components ((:ct-file "main")))

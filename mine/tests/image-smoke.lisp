@@ -216,9 +216,9 @@
     (flet ((submit (code &optional coalton)
              (request connection (msg:ReqEval (msg:RequestId (incf id)) code
                                   (if coalton "COALTON-USER" "CL-USER") coalton)))
-           (beam (code)
+           (beam (code &optional (package "COALTON-USER"))
              (request connection (msg:ReqCompileString (msg:RequestId (incf id)) code
-                                  "buffer://draw" "COALTON-USER" 0 0 coalton:True))))
+                                  "buffer://draw" package 0 0 coalton:True))))
       (submit "(coalton/graphics:screen! 120 90 :title \"Drawing\")" t)
       (submit "(coalton/graphics:clear! coalton/graphics:Black)
                (coalton/graphics:line! 1 2 30 2 (coalton/graphics:rgb 10 20 30))")
@@ -262,7 +262,20 @@
       (submit "(assert (coalton/graphics:paused?))
                (assert (= (coalton/graphics:pixel-at 40 40) coalton/graphics:Blue))
                (coalton/graphics:stop!) (coalton/graphics:close!)
-               (assert (handler-case (coalton/graphics:pixel-at 0 0) (coalton/graphics:screen-closed () t)))"))))
+               (assert (handler-case (coalton/graphics:pixel-at 0 0) (coalton/graphics:screen-closed () t)))")
+      ;; Step past the first tile. Beaming a new color function should
+      ;; repaint it without another call to MAIN.
+      (submit (format nil "(mine/runtime/asdf:beam-system \"fractal\" ~S)"
+                      (namestring (asdf:system-source-file "fractal"))))
+      (submit "(fractal:main)" t)
+      (submit "(coalton/graphics:pause!) (coalton/graphics:step!)
+               (coalton/graphics:pixel! 0 0 coalton/graphics:Black)")
+      (beam "(coalton-toplevel
+               (declare color (UFix * F64 -> gfx:Color))
+               (define (color _ _) gfx:Yellow))" "FRACTAL")
+      (submit "(coalton/graphics:step!)
+               (assert (= (coalton/graphics:pixel-at 0 0) coalton/graphics:Yellow))
+               (coalton/graphics:close!)"))))
 
 (defun check-compiler (manager connection development-p)
   (let ((mode (request connection
