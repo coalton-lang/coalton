@@ -1,0 +1,350 @@
+(cl:defpackage #:ablate
+  (:use #:coalton #:coalton-prelude)
+  (:local-nicknames (#:cell #:coalton/cell)
+                    (#:gfx #:coalton/graphics)
+                    (#:int #:coalton/math/integral)
+                    (#:iter #:coalton/iterator)
+                    (#:list #:coalton/list))
+  (:export
+   #:main))
+
+(cl:in-package #:ablate)
+
+(coalton-toplevel
+  (declare paddle-y Integer)
+  (define paddle-y 644)
+
+  (declare half-width Integer)
+  (define half-width 68)
+
+  (declare brick-width Integer)
+  (define brick-width 80)
+
+  (declare brick-height Integer)
+  (define brick-height 28)
+
+  ;; Four frames at 60 fps, independent of the display refresh rate.
+  (declare heat-ticks Integer)
+  (define heat-ticks 8)
+
+  (derive Eq)
+  (define-struct Brick
+    (left Integer) (top Integer) (splitter Boolean))
+
+  (define-struct Ray
+    (x Integer) (y Integer) (dx Integer) (dy Integer)
+    (trail Integer))
+
+  ;; Stored light is still in play. A splitter becomes two pulses on release.
+  (define-type Pulse
+    (Flying Ray)
+    (Heating Brick Integer (List Ray)))
+
+  (define-struct Flash
+    (brick Brick) (age Integer))
+
+  (define-struct Game
+    (lives Integer) (score Integer) (bricks (List Brick))
+    (pulses (List Pulse)) (flashes (List Flash)))
+
+  (declare splitter? (Integer * Integer -> Boolean))
+  (define (splitter? row column)
+    (let edge = (min column (- 9 column)))
+    (match row
+      (1 (== edge 1))
+      (3 (== edge 4))
+      (5 (== edge 3))
+      (_ False)))
+
+  (declare initial Game)
+  (define initial
+    (Game 3 0
+          [(Brick (+ 44 (* (+ brick-width 8) col)) (+ 112 (* (+ brick-height 8) row))
+                  (splitter? row col))
+           :for row :below 6 :for col :below 10]
+          [] []))
+
+  (declare launch (Integer -> Ray))
+  (define (launch paddle)
+    (Ray paddle (- paddle-y 24) 2 -4 6))
+
+  (declare aim (Integer * Integer -> Integer))
+  (define (aim offset dx)
+    "Center hits preserve the horizontal velocity. The ends give a wider angle."
+    (let speed = (1+ (int:div (abs offset) 16)))
+    (cond
+      ((< (abs offset) 8) dx)
+      ((negative? offset) (negate speed))
+      (True speed)))
+
+  ;; The bright tip is the collision point. A short step keeps it from
+  ;; crossing an entire brick or skipping the paddle between samples.
+  (declare advance (Integer * List Brick * Ray -> Optional Pulse))
+  (define (advance paddle bricks (Ray x y dx dy trail))
+    (let vx = (if (or (< (+ x dx) 36) (> (+ x dx) 924)) (negate dx) dx))
+    (let vy = (if (< (+ y dy) 84) (negate dy) dy))
+    (let px = (+ x vx))
+    (let py = (+ y vy))
+    (let offset = (- px paddle))
+    (when (and (< y paddle-y) (>= py paddle-y) (<= (abs offset) half-width))
+      (return (Some (Flying (Ray px paddle-y (aim offset vx) (negate vy) 0)))))
+    (when (>= py 672)
+      (return None))
+    (let hit = (find (fn (b)
+                       (and (<= (.left b) px) (< px (+ (.left b) brick-width))
+                            (<= (.top b) py) (< py (+ (.top b) brick-height))))
+                     bricks))
+    (match hit
+      ((None)
+       ;; Grow a new streak after a bounce instead of drawing through the wall.
+       (let span = (if (or (/= vx dx) (/= vy dy)) 1 (min 14 (1+ trail))))
+       (Some (Flying (Ray px py vx vy span))))
+      ((Some b)
+       (let side = (and (<= (.top b) y) (< y (+ (.top b) brick-height))))
+       (let reflected = (if side
+                            (Ray px py (negate vx) vy 0)
+                            (Ray px py vx (negate vy) 0)))
+       ;; A splitter transmits a second pulse along the incident ray.
+       (let rays = (if (.splitter b) [reflected (Ray px py vx vy 0)] [reflected]))
+       (Some (Heating b heat-ticks rays)))))
+
+  (declare heating? (Pulse -> Boolean))
+  (define (heating? pulse)
+    (match pulse
+      ((Heating _ _ _) True)
+      ((Flying _) False)))
+
+  (declare tick (Integer * Game -> Game))
+  (define (tick paddle (Game lives score bricks pulses flashes))
+    (let reward = (* 100 (into (length pulses))))
+    (let fading = [(Flash (.brick f) (1+ (.age f))) :for f :in flashes :when (< (.age f) 23)])
+    (rec move ((pending pulses) (next Nil) (wall bricks) (effects fading) (points score))
+      (match pending
+        ((Cons (Heating b 1 rays) more)
+         (move more (append (map Flying rays) next) wall (Cons (Flash b 0) effects) points))
+        ((Cons (Heating b remaining rays) more)
+         (move more (Cons (Heating b (1- remaining) rays) next) wall effects points))
+        ((Cons (Flying p) more)
+         (match (advance paddle wall p)
+           ((None) (move more next wall effects points))
+           ;; A second pulse cannot split on a brick that's already heating.
+           ((Some (= hit (Heating b _ _)))
+            (move more (Cons hit next) (list:remove b wall) effects (+ points reward)))
+           ((Some live) (move more (Cons live next) wall effects points))))
+        ((Nil)
+         (let missed = (and (list:cons? pulses) (list:null? next)))
+         (let cleared = (and (list:null? wall) (not (any heating? next))))
+         (Game (if missed (1- lives) lives) points wall
+               (if cleared Nil next) effects)))))
+
+  (declare finished? (Game -> Boolean))
+  (define (finished? g)
+    (or (zero? (.lives g))
+        (and (list:null? (.bricks g)) (list:null? (.pulses g)))))
+
+  (declare game-state (Cell Game))
+  (define game-state (cell:new initial))
+
+  (declare paddle-x (Cell Integer))
+  (define paddle-x (cell:new 480))
+
+  (declare last-mouse-x (Cell Integer))
+  (define last-mouse-x (cell:new 0))
+
+  (declare paused (Cell Boolean))
+  (define paused (cell:new False))
+
+  (declare partial-tick (Cell F32))
+  (define partial-tick (cell:new 0.0f0))
+
+  (declare reset! (Void -> Void))
+  (define (reset!)
+    (let (values mx _) = (gfx:mouse-position))
+    (cell:write! last-mouse-x mx)
+    (cell:write! paddle-x 480)
+    (cell:write! game-state initial)
+    (cell:write! paused False)
+    (cell:write! partial-tick 0)
+    (values))
+
+  (declare update! (F32 -> Void))
+  (define (update! seconds)
+    (let g = (cell:read game-state))
+    (let click = (gfx:mouse-pressed? gfx:MouseLeft))
+    (let action = (or click (gfx:key-pressed? gfx:KeySpace)))
+    (let (values mx _) = (gfx:mouse-position))
+    (let moved = (/= mx (cell:swap! last-mouse-x mx)))
+    (cond
+      ((or (gfx:key-pressed? (gfx:key #\R)) (and action (finished? g)))
+       (reset!))
+      ((and action (list:cons? (.pulses g)))
+       (cell:update! not paused)
+       (values))
+      ((cell:read paused) (values))
+      (True
+       ;; Poll controls once per frame, but run physics at 120 Hz.
+       (let elapsed = (+ (cell:read partial-tick) (* 120 (min seconds 0.05f0))))
+       (let steps = (floor elapsed))
+       (cell:write! partial-tick (- elapsed (fromInt steps)))
+       (let delta = (* 6 steps))
+       (let x = (cell:read paddle-x))
+       (let target = (cond
+                       ((gfx:key-down? gfx:KeyLeft) (- x delta))
+                       ((gfx:key-down? gfx:KeyRight) (+ x delta))
+                       ((or moved click) mx)
+                       (True x)))
+       (let paddle = (max (+ 36 half-width) (min (- 924 half-width) target)))
+       (cell:write! paddle-x paddle)
+       (when action
+         (cell:write! game-state (Game (.lives g) (.score g) (.bricks g)
+                                       [(Flying (launch paddle))] [])))
+       (for () :repeat (fromInt steps)
+         (cell:update! (fn (state) (tick paddle state)) game-state)))))
+
+  (declare silver gfx:Color)
+  (define silver (gfx:rgb 224 231 234))
+
+  (declare muted gfx:Color)
+  (define muted (gfx:rgb 134 145 152))
+
+  (declare brick-color (Brick -> gfx:Color))
+  (define (brick-color b)
+    (if (.splitter b) (gfx:rgba 225 255 245 24) (gfx:rgb 61 70 79)))
+
+  (declare draw-solid! (Brick * gfx:Color -> Void))
+  (define (draw-solid! (Brick x y _) tint)
+    (gfx:rectangle! x (+ y 3) brick-width (- brick-height 6) tint)
+    (gfx:rectangle! (1+ x) (1+ y) (- brick-width 2) (- brick-height 2) tint)
+    (gfx:rectangle! (+ x 3) y (- brick-width 6) brick-height tint)
+    (gfx:rectangle! (+ x 3) y (- brick-width 6) 1 muted)
+    (gfx:rectangle! (1+ x) (1+ y) (- brick-width 2) 2 (gfx:rgba 255 255 255 12)))
+
+  (declare draw-prism! (Brick * gfx:Color -> Void))
+  (define (draw-prism! (Brick x y _) tint)
+    (let apex = (+ x (int:div brick-width 2)))
+    (let bottom = (+ y (1- brick-height)))
+    (gfx:rectangle! x y brick-width brick-height tint)
+    (gfx:rectangle! x y brick-width brick-height muted :outline True)
+    (for ((px (- apex 14) (1+ px))) :repeat 10
+      (gfx:line! px y (- px 16) bottom (gfx:rgba 255 255 255 64)))
+    (gfx:line! apex y (- apex 16) bottom silver))
+
+  (declare draw-brick! (Brick -> Void))
+  (define (draw-brick! b)
+    (let tint = (brick-color b))
+    (if (.splitter b)
+        (draw-prism! b tint)
+        (draw-solid! b tint)))
+
+  (declare glow! (Integer * Integer * Integer -> Void))
+  (define (glow! x y strength)
+    (for ((radius 5 (+ radius 3))) :repeat 8
+      (let opacity = (int:div (* 50 strength) (* radius radius)))
+      (when (positive? opacity)
+        (gfx:circle! x y radius (gfx:rgba 255 29 6 (fromInt opacity))))))
+
+  (declare draw-heat! (Brick * Integer -> Void))
+  (define (draw-heat! b remaining)
+    (let x = (.left b))
+    (let y = (.top b))
+    (let heat = (int:div (* 8 (1+ (- heat-ticks remaining))) heat-ticks))
+    (for ((px (+ x 4) (+ px 12))) :repeat 7
+      (glow! px (+ y 14) (* heat 4)))
+    (draw-solid! b (gfx:rgb 255 (fromInt (* 22 heat)) (fromInt (* heat heat))))
+    (for ((i 1 (1+ i))) :repeat 8
+      (gfx:rectangle! (+ x (* 3 i)) (+ y i) (- brick-width (* 6 i)) (- brick-height (* 2 i))
+                      (gfx:rgba 255 253 230 (fromInt (* heat 7))))))
+
+  (declare draw-flash! (Flash -> Void))
+  (define (draw-flash! (Flash b age))
+    (let x = (+ (.left b) (int:div brick-width 2)))
+    (let y = (+ (.top b) (int:div brick-height 2)))
+    (let sparks = (gfx:rgba 255 253 247 (fromInt (* 10 (- 24 age)))))
+    (when (< age 8)
+      (let energy = (- 8 age))
+      (let flare = (gfx:rgba 255 241 204 (fromInt (* 12 energy))))
+      (glow! x y (* energy 8))
+      (for ((i 1 (1+ i))) :repeat 6
+        (gfx:circle! x y (* i 2) flare)
+        (gfx:line! (- x (* i 11)) y (+ x (* i 11)) y flare)))
+    (for ((i 0 (1+ i))) :repeat 14
+      (let angle = (* 2.4f0 (fromInt i)))
+      (let reach = (fromInt (+ 10 (* age (1+ (mod i 4))))))
+      (let dx = (* reach (cos angle)))
+      (let dy = (* reach (sin angle)))
+      (gfx:line! (+ x (round (* 0.72f0 dx))) (+ y (round (* 0.72f0 dy)))
+                 (+ x (round dx)) (+ y (round dy)) sparks)))
+
+  (declare draw-ray! (Ray -> Void))
+  (define (draw-ray! (Ray x y dx dy trail))
+    (let edge = (gfx:rgba 255 75 35 46))
+    (let core = (gfx:rgba 255 250 236 84))
+    (for ((i 0 (1+ i))) :while (<= i trail)
+      (glow! (- x (* i dx)) (- y (* i dy)) (- 16 i)))
+    ;; Layer strokes of decreasing length to taper the white-hot core.
+    (for ((i trail (1- i))) :while (>= i 0)
+      (let px = (- x (* i dx)))
+      (let py = (- y (* i dy)))
+      (gfx:line! (1- px) py (1- x) y edge)
+      (gfx:line! (1+ px) py (1+ x) y edge)
+      (gfx:line! px py x y core)))
+
+  (declare draw-pulse! (Pulse -> Void))
+  (define (draw-pulse! pulse)
+    (match pulse
+      ((Flying r) (draw-ray! r))
+      ((Heating b remaining _) (draw-heat! b remaining))))
+
+  (declare draw-paddle! (Integer -> Void))
+  (define (draw-paddle! x)
+    (let left = (- x half-width))
+    (let width = (* 2 half-width))
+    (gfx:rectangle! left (1+ paddle-y) width 5 muted)
+    (gfx:rectangle! (1+ left) paddle-y (- width 2) 2 gfx:White)
+    (gfx:rectangle! (+ left 2) (+ paddle-y 5) (- width 4) 3 (gfx:rgb 64 75 85))
+    (for ((i 1 (1+ i))) :repeat 8
+      (gfx:rectangle! (+ left (* i 3)) (- paddle-y i) (- width (* i 6)) i
+                      (gfx:rgba 209 235 255 5))))
+
+  (declare render! (Game * Integer -> Void))
+  (define (render! g paddle)
+    (gfx:clear! (gfx:rgb 13 16 20))
+    (gfx:text! "A B L A T E" 32 30 20 silver)
+    (gfx:text! (<> "Score   " (into (.score g))) 426 30 20 silver)
+    (gfx:text! (<> "Pulses   " (into (length (.pulses g)))) 634 30 20 silver)
+    (gfx:text! "Lives" 803 30 20 muted)
+    (for ((i 0 (1+ i))) :repeat 3
+      (gfx:rectangle! (+ 873 (* 20 i)) 38 15 3
+                      (if (< i (.lives g)) silver (gfx:rgb 54 61 66))))
+    (gfx:rectangle! 32 80 896 592 (gfx:rgb 8 10 13))
+    (gfx:rectangle! 32 80 896 592 (gfx:rgb 43 49 54) :outline True)
+    (iter:for-each! draw-brick! (iter:into-iter (.bricks g)))
+    (iter:for-each! draw-flash! (iter:into-iter (.flashes g)))
+    (iter:for-each! draw-pulse! (iter:into-iter (.pulses g)))
+    (draw-paddle! paddle)
+    (cond
+      ((zero? (.lives g)) (gfx:text! "Game over" 423 439 20 silver))
+      ((finished? g) (gfx:text! "Wall clear" 423 439 20 silver))
+      ((cell:read paused) (gfx:text! "Paused" 444 439 20 silver))
+      ((list:null? (.pulses g))
+       (let shot = (launch paddle))
+       (gfx:line! (.x shot) (.y shot) (+ (.x shot) 58) (- (.y shot) 116) (gfx:rgb 106 35 30))
+       (draw-ray! shot)
+       (gfx:text! "Click or press Space to fire" 337 448 20 silver))
+      (True (values)))
+    (when (finished? g)
+      (gfx:text! "Click or press Space to reset" 330 474 20 muted))
+    (gfx:text! "Mouse or arrows to move" 32 688 16 muted)
+    (gfx:text! "Space to pause    R to reset" 688 688 16 muted))
+
+  (declare draw (F32 -> Void))
+  (define (draw seconds)
+    (update! seconds)
+    (render! (cell:read game-state) (cell:read paddle-x)))
+
+  (declare main (Void -> Void))
+  (define (main)
+    "Reflect laser pulses to clear the wall. Glass prisms split a pulse in two."
+    (gfx:screen! 960 720 :title "Ablate")
+    (reset!)
+    (gfx:animate! draw)))

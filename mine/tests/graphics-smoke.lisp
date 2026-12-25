@@ -5,6 +5,7 @@
 (load (merge-pathnames "../coalton-config.lisp" (uiop:pathname-directory-pathname *load-truename*)))
 (let ((previous (find-package "GFX")))
   (asdf:load-system "lorenz")
+  (asdf:test-system "ablate")
   (assert (eq previous (find-package "GFX"))))
 
 (defpackage #:graphics-smoke
