@@ -11,7 +11,9 @@
    #:partial-resize-sequence-is-preserved?
    #:plain-key-code
    #:paste-then-key?
-   #:legacy-escape-keys?))
+   #:legacy-escape-keys?
+   #:kitty-keypad-keys?
+   #:ss3-keypad-keys?))
 
 (in-package #:mine-tests/syntax)
 
@@ -69,6 +71,57 @@
              (Cons (input:IEvKey (input:KeyChar #\x) (input:ModNone))
                    (Cons (input:IEvKey (input:KeyChar #\y) (input:ModAlt))
                          (Cons (input:IEvKey (input:KeyUp) (input:ModNone)) (Nil)))))
+       True)
+      (_ False)))
+
+  (declare kitty-keypad-keys? (List input:InputEvent -> Boolean))
+  (define (kitty-keypad-keys? events)
+    (match events
+      ((Cons (input:IEvKey (input:KeyChar #\0) (input:ModNone))
+        (Cons (input:IEvKey (input:KeyChar #\5) (input:ModNone))
+         (Cons (input:IEvKey (input:KeyChar #\9) (input:ModNone))
+          (Cons (input:IEvKey (input:KeyChar #\.) (input:ModNone))
+           (Cons (input:IEvKey (input:KeyChar #\/) (input:ModNone))
+            (Cons (input:IEvKey (input:KeyChar #\*) (input:ModNone))
+             (Cons (input:IEvKey (input:KeyChar #\-) (input:ModNone))
+              (Cons (input:IEvKey (input:KeyChar #\+) (input:ModNone))
+               (Cons (input:IEvKey (input:KeyChar #\=) (input:ModNone))
+                (Cons (input:IEvKey (input:KeyChar #\,) (input:ModNone))
+                 (Cons (input:IEvKey (input:KeyChar #\1) (input:ModCtrl))
+                  (Cons (input:IEvKey (input:KeyEnter) (input:ModNone))
+                   (Cons (input:IEvKey (input:KeyEnter) (input:ModShift))
+                    (Cons (input:IEvKey (input:KeyLeft) (input:ModNone))
+                     (Cons (input:IEvKey (input:KeyRight) (input:ModShift))
+                      (Cons (input:IEvKey (input:KeyUp) (input:ModNone))
+                       (Cons (input:IEvKey (input:KeyDown) (input:ModNone))
+                        (Cons (input:IEvKey (input:KeyPageUp) (input:ModNone))
+                         (Cons (input:IEvKey (input:KeyPageDown) (input:ModNone))
+                          (Cons (input:IEvKey (input:KeyHome) (input:ModNone))
+                           (Cons (input:IEvKey (input:KeyEnd) (input:ModNone))
+                            (Cons (input:IEvKey (input:KeyInsert) (input:ModNone))
+                             (Cons (input:IEvKey (input:KeyDelete) (input:ModNone))
+                                   (Nil))))))))))))))))))))))))
+       True)
+      (_ False)))
+
+  (declare ss3-keypad-keys? (List input:InputEvent -> Boolean))
+  (define (ss3-keypad-keys? events)
+    (match events
+      ((Cons (input:IEvKey (input:KeyChar #\0) (input:ModNone))
+        (Cons (input:IEvKey (input:KeyChar #\9) (input:ModNone))
+         (Cons (input:IEvKey (input:KeyChar #\*) (input:ModNone))
+          (Cons (input:IEvKey (input:KeyChar #\+) (input:ModNone))
+           (Cons (input:IEvKey (input:KeyChar #\,) (input:ModNone))
+            (Cons (input:IEvKey (input:KeyChar #\-) (input:ModNone))
+             (Cons (input:IEvKey (input:KeyChar #\.) (input:ModNone))
+              (Cons (input:IEvKey (input:KeyChar #\/) (input:ModNone))
+               (Cons (input:IEvKey (input:KeyChar #\=) (input:ModNone))
+                (Cons (input:IEvKey (input:KeyEnter) (input:ModNone))
+                 (Cons (input:IEvKey (input:KeyUp) (input:ModNone))
+                  (Cons (input:IEvKey (input:KeyDown) (input:ModNone))
+                   (Cons (input:IEvKey (input:KeyRight) (input:ModNone))
+                    (Cons (input:IEvKey (input:KeyLeft) (input:ModNone))
+                          (Nil)))))))))))))))
        True)
       (_ False))))
 
@@ -165,6 +218,36 @@
       (miser-concurrency:send-message mailbox key)
       (dispatch)
       (%check (equal (list key) events) "Poll lost a pending key or dispatched a wakeup"))))
+
+(defun check-kitty-and-ss3-keypad-input ()
+  (flet ((bytes-of (s)
+           (map 'vector #'char-code s)))
+    (let* ((esc (code-char 27))
+           (kitty-seq (format nil
+                              "~{~C[~Au~}"
+                              (loop :for body :in '("57399" "57404;129" "57408"
+                                                    "57409" "57410" "57411" "57412"
+                                                    "57413;2" "57415" "57416"
+                                                    "57400;133"
+                                                    "57414" "57414;2"
+                                                    "57417" "57418;2" "57419" "57420"
+                                                    "57421" "57422" "57423" "57424"
+                                                    "57425" "57426")
+                                    :append (list esc body))))
+           (kitty-parsed (input:parse-input (bytes-of kitty-seq)))
+           (ss3-seq (format nil
+                            "~{~CO~C~}"
+                            (loop :for ch :across "pyjklmnoXMABCD"
+                                  :append (list esc ch))))
+           (ss3-parsed (input:parse-input (bytes-of ss3-seq))))
+      (%check (and (zerop (length (coalton-prelude:snd kitty-parsed)))
+                   (mine-tests/syntax:kitty-keypad-keys? (coalton-prelude:fst kitty-parsed)))
+              "Expected Kitty CSI u keypad sequences to decode cleanly, got ~S"
+              kitty-parsed)
+      (%check (and (zerop (length (coalton-prelude:snd ss3-parsed)))
+                   (mine-tests/syntax:ss3-keypad-keys? (coalton-prelude:fst ss3-parsed)))
+              "Expected SS3 keypad and cursor sequences to decode cleanly, got ~S"
+              ss3-parsed))))
 
 (defun check-terminal-input-eof-signals-terminal-eof ()
   (let* ((runtime (term::make-%terminal-input-runtime))
