@@ -8,6 +8,7 @@ This folder contains example Coalton projects to show off the features as well a
 - `small-coalton-programs`: A collection of small, example programs in Coalton for educational or illustrative purposes.
 - `quil-coalton`: A monadic parser for Quil written in Coalton.
 - `thih`: An implementation of *Typing Haskell in Haskell* in Coalton.
+- [`ablate`](ablate/): A paddle game with laser pulses and beam-splitting bricks.
 - [`fractal`](fractal/): An interactive Mandelbrot viewer that uses `Big-Float` for deep zooms.
 - [`lorenz`](lorenz/): A Lorenz attractor with luminous trails and a rotatable 3D view.
 - [`mandelbrot`](mandelbrot/): The Mandelbrot set and a 50x zoom rendered side by side in the terminal using Unicode Braille.

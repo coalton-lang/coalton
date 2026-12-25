@@ -1,7 +1,8 @@
 # `coalton/graphics`
 
 Coalton and Common Lisp draw on the same 2D canvas. For complete programs,
-see the [Lorenz attractor](../examples/lorenz/) and the [Mandelbrot viewer](../examples/fractal/).
+see [Ablate](../examples/ablate/), the
+[Lorenz attractor](../examples/lorenz/), and the [Mandelbrot viewer](../examples/fractal/).
 
 ## Running in Mine
 
