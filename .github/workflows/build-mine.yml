@@ -52,7 +52,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-24.04
+          # Ubuntu 24.04's SBCL 2.2.9 aborts while compiling Coalton in release mode.
+          - os: ubuntu-26.04
             name: linux-x86_64
             miser-platform: linux-x64-glibc
             binary: mine
@@ -191,9 +192,25 @@ jobs:
         shell: pwsh
         run: .\mine\ci\build-mine.ps1
 
+      - name: Run standalone graphics on Miser
+        if: runner.os == 'Linux'
+        env:
+          COALTON_ENV: release
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth libgl1-mesa-dri
+          xvfb-run -a miser mine/tests/graphics-smoke.lisp
+
       - name: Test saved executable
         shell: bash
-        run: COALTON_ENV=release miser mine/tests/image-smoke.lisp ./mine/${{ matrix.binary }}
+        env:
+          COALTON_ENV: release
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            MINE_TEST_GRAPHICS=window xvfb-run -a miser mine/tests/image-smoke.lisp ./mine/${{ matrix.binary }}
+          else
+            MINE_TEST_GRAPHICS=image miser mine/tests/image-smoke.lisp ./mine/${{ matrix.binary }}
+          fi
 
       - name: Test saved executable --print-font-config
         shell: bash
@@ -222,6 +239,18 @@ jobs:
             echo "Expected an invalid font size to fail" >&2
             exit 1
           fi
+
+      - name: Run standalone graphics on SBCL
+        if: runner.os == 'Linux'
+        env:
+          COALTON_ENV: release
+          GRAPHICS_CORE: ${{ runner.temp }}/graphics.core
+        run: |
+          sudo apt-get install -y sbcl libffi-dev
+          # Exercise the same by-value native calls before and after a raw SBCL save.
+          xvfb-run -a sbcl --no-userinit --non-interactive --load mine/tests/graphics-smoke.lisp \
+            --eval '(sb-ext:save-lisp-and-die (uiop:getenv "GRAPHICS_CORE"))'
+          xvfb-run -a sbcl --core "$GRAPHICS_CORE" --script mine/tests/graphics-smoke.lisp
 
       # --- Upload ---
 
