@@ -382,6 +382,21 @@ Returns (event next-pos)."
             ;; Function keys F1-F12 (CSI u codepoints 57364-57375)
             ((and (>= codepoint 57364) (<= codepoint 57375))
              (IEvKey (KeyF (+ 1 (- codepoint 57364))) modifier))
+            ;; Keypad keys (Kitty CSI u functional codes 57399-57426)
+            ((== codepoint 57414) (IEvKey KeyEnter modifier))
+            ((== codepoint 57417) (IEvKey KeyLeft modifier))
+            ((== codepoint 57418) (IEvKey KeyRight modifier))
+            ((== codepoint 57419) (IEvKey KeyUp modifier))
+            ((== codepoint 57420) (IEvKey KeyDown modifier))
+            ((== codepoint 57421) (IEvKey KeyPageUp modifier))
+            ((== codepoint 57422) (IEvKey KeyPageDown modifier))
+            ((== codepoint 57423) (IEvKey KeyHome modifier))
+            ((== codepoint 57424) (IEvKey KeyEnd modifier))
+            ((== codepoint 57425) (IEvKey KeyInsert modifier))
+            ((== codepoint 57426) (IEvKey KeyDelete modifier))
+            ((and (>= codepoint 57399) (<= codepoint 57416))
+             (let final-mod = (if shifted (%strip-shift modifier) modifier))
+             (IEvKey (KeyChar (%keypad-codepoint-to-char codepoint)) final-mod))
             ;; Ctrl+letter: emit KeyCtrl to match legacy key bindings.
             ;; When shift is also held the codepoint is uppercased so
             ;; callers can distinguish e.g. Ctrl+z (undo) from Ctrl+Shift+z
@@ -414,15 +429,45 @@ Returns (event next-pos)."
   (define (dispatch-ss3 final-byte)
     "Map an SS3 final byte to an InputEvent."
     (cond
+      ;; Application cursor keys
+      ((== final-byte 65) (IEvKey KeyUp ModNone))
+      ((== final-byte 66) (IEvKey KeyDown ModNone))
+      ((== final-byte 67) (IEvKey KeyRight ModNone))
+      ((== final-byte 68) (IEvKey KeyLeft ModNone))
+      ((== final-byte 72) (IEvKey KeyHome ModNone))
+      ((== final-byte 70) (IEvKey KeyEnd ModNone))
+      ;; Function keys F1-F4
       ((== final-byte 80) (IEvKey (KeyF 1) ModNone))
       ((== final-byte 81) (IEvKey (KeyF 2) ModNone))
       ((== final-byte 82) (IEvKey (KeyF 3) ModNone))
       ((== final-byte 83) (IEvKey (KeyF 4) ModNone))
-      ((== final-byte 72) (IEvKey KeyHome ModNone))
-      ((== final-byte 70) (IEvKey KeyEnd ModNone))
+      ;; Application keypad keys (DECKPAM)
+      ((== final-byte 77) (IEvKey KeyEnter ModNone))
+      ((== final-byte 88) (IEvKey (KeyChar #\=) ModNone))
+      ((== final-byte 106) (IEvKey (KeyChar #\*) ModNone))
+      ((== final-byte 107) (IEvKey (KeyChar #\+) ModNone))
+      ((== final-byte 108) (IEvKey (KeyChar #\,) ModNone))
+      ((== final-byte 109) (IEvKey (KeyChar #\-) ModNone))
+      ((== final-byte 110) (IEvKey (KeyChar #\.) ModNone))
+      ((== final-byte 111) (IEvKey (KeyChar #\/) ModNone))
+      ((and (>= final-byte 112) (<= final-byte 121))
+       (IEvKey (KeyChar (ufix-to-char (+ 48 (- final-byte 112)))) ModNone))
       (True (IEvKey (KeyUnknown final-byte) ModNone))))
 
   ;;; Helpers
+
+  (declare %keypad-codepoint-to-char (UFix -> Char))
+  (define (%keypad-codepoint-to-char cp)
+    "Map a Kitty CSI u printable keypad codepoint (57399-57416, excluding 57414) to its Char."
+    (cond
+      ((<= cp 57408) (ufix-to-char (+ 48 (- cp 57399))))
+      ((== cp 57409) #\.)
+      ((== cp 57410) #\/)
+      ((== cp 57411) #\*)
+      ((== cp 57412) #\-)
+      ((== cp 57413) #\+)
+      ((== cp 57415) #\=)
+      (True #\,)))
 
   (declare %strip-shift (Modifier -> Modifier))
   (define (%strip-shift m)
