@@ -487,12 +487,7 @@ scroll; any other key closes."
          ((and (== click-row btn-y)
                (and (>= click-col no-x) (< click-col (+ no-x (+ no-len 2)))))
           False)
-         ;; Click outside box -> cancel (no)
-         ((or (< click-col bx) (>= click-col (+ bx box-w)))
-          False)
-         ((or (< click-row by) (>= click-row (+ by box-h)))
-          False)
-         ;; Click elsewhere inside box -> ignore
+         ;; Click anywhere else -> ignore
          (True
           (%confirm-dialog-loop term scr bx by box-w box-h
                                 message btn-yes btn-no yes-x no-x btn-y yes-len no-len
@@ -551,9 +546,9 @@ scroll; any other key closes."
     (<> "← " (<> value " →")))
 
   (declare %draw-project-form
-    (term:Terminal * ProjectForm :choice * UFix * :choice -> wt:Rect * wt:Rect * wt:Rect * wt:Rect))
+    (term:Terminal * ProjectForm :choice * UFix * :choice -> wt:Rect * wt:Rect * wt:Rect))
   (define (%draw-project-form term form focus choice)
-    "Draw the form and return the box, field, submit and cancel areas for mouse presses."
+    "Draw the form and return the field, submit and cancel areas for mouse presses."
     (let scr = (.terminal-screen term))
     (let cols = (term:terminal-cols term))
     (let rows = (term:terminal-rows term))
@@ -563,9 +558,8 @@ scroll; any other key closes."
     (let h = (+ count 6))
     (let x = (%center-offset cols w))
     (let y = (%center-offset rows h))
-    (let box = (wt:Rect x y w h))
     (let inner-w = (- w 2))
-    (render:draw-box scr box form-border-style)
+    (render:draw-box scr (wt:Rect x y w h) form-border-style)
     (render:fill-rect scr (wt:Rect (+ x 1) (+ y 1) inner-w (- h 2)) #\Space form-bg)
     (screen:screen-set-string scr (+ y 1) (+ x 3) (.form-title form) form-title-style)
 
@@ -603,7 +597,7 @@ scroll; any other key closes."
     (let submit = (draw-button button-x count (.form-submit form)))
     (let cancel-x = (+ button-x (+ (.rect-width submit) 3)))
     (let cancel = (draw-button cancel-x (+ count 1) " Cancel "))
-    (values box field-area submit cancel))
+    (values field-area submit cancel))
 
   (declare %project-form (term:Terminal * ProjectForm :choice * :choice -> Optional :choice))
   (define (%project-form term form initial)
@@ -612,7 +606,7 @@ scroll; any other key closes."
     (let submit = (vec:length fields))
     (let cancel = (+ submit 1))
     (rec edit ((focus 0) (choice initial))
-      (let (values box field-area submit-area cancel-area) =
+      (let (values field-area submit-area cancel-area) =
         (%draw-project-form term form focus choice))
       (term:terminal-flush term)
       (match #[(term:terminal-wait-for-key term) (vec:index focus fields)]
@@ -656,8 +650,7 @@ scroll; any other key closes."
               (_ (edit index choice))))
            ((layout:rect-contains? submit-area col row) (Some choice))
            ((layout:rect-contains? cancel-area col row) None)
-           ((layout:rect-contains? box col row) (edit focus choice))
-           (True None)))
+           (True (edit focus choice))))
         (#[(input:IEvResize cols rows) _]
          (handle-dialog-resize! term cols rows)
          (edit focus choice))
