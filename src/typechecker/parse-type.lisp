@@ -725,6 +725,72 @@ the substitution :b +-> T can be inferred.
                                          env)))))))))
 
 ;;;
+;;; Kind Mismatch Diagnostics
+;;;
+
+(defun type-constructor-source-text (type)
+  "Return the name of the type constructor TYPE as it is written in the source."
+  (declare (type parser:tycon type)
+           (values string &optional))
+  (let ((location (source:location type)))
+    (or (source:extract-source-text (source:location-source location)
+                                    (source:location-span location))
+        (symbol-name (parser:tycon-name type)))))
+
+(defun example-type-applications (name kind)
+  "Return a string with examples of the type constructor NAME applied to all its arguments."
+  (declare (type string name)
+           (type tc:kind kind)
+           (values string &optional))
+  (let* ((arity (tc:kind-arity kind))
+         (variables (loop :repeat arity
+                          :for letter :across "abcdefghijklmnopqrstuvwxyz"
+                          :collect (format nil ":~A" letter)))
+         (with-variables (format nil "`(~A~{ ~A~})`" name variables)))
+    ;; Ordinary types are only valid arguments if every parameter has kind *.
+    (if (tc:simple-kind-p kind)
+        (format nil "`(~A~{ ~A~})` or ~A"
+                name
+                (make-list arity :initial-element "String")
+                with-variables)
+        with-variables)))
+
+(defun type-argument-help (type expected-kind ksubs env)
+  "Return a list of help notes for a kind mismatch in TYPE.
+
+The list is empty unless the type constructor at the head of TYPE has
+too few or too many arguments."
+  (declare (type parser:ty type)
+           (type tc:kind expected-kind)
+           (type tc:ksubstitution-list ksubs)
+           (type partial-type-env env)
+           (values list &optional))
+  (destructuring-bind (head &rest arguments) (parser:flatten-type type)
+    (when (typep head 'parser:tycon)
+      (let* ((head-kind (tc:apply-ksubstitution
+                         ksubs
+                         (tc:kind-of (partial-type-env-lookup-type env head))))
+             (arity (tc:kind-arity head-kind))
+             (given (length arguments))
+             (name (type-constructor-source-text head)))
+        (cond
+          ;; The arity is not known yet.
+          ((not (tc:kstar-p (tc:kind-return-type head-kind)))
+           nil)
+          ((< arity given)
+           (list (source:help (source:location head) #'identity
+                              "`~A` ~[does not take type arguments~:;takes only ~:*~D type argument~:P~]."
+                              name
+                              arity)))
+          ((and (< given arity)
+                (tc:kstar-p (tc:apply-ksubstitution ksubs expected-kind)))
+           (list (source:help (source:location head) #'identity
+                              "`~A` takes ~D type argument~:P. Try something like ~A."
+                              name
+                              arity
+                              (example-type-applications name head-kind)))))))))
+
+;;;
 ;;; Kind Inference
 ;;;
 
@@ -771,10 +837,11 @@ the substitution :b +-> T can be inferred.
                      (tc:apply-ksubstitution ksubs (tc:kind-of type_)))
                     ksubs)
                    (tc:kind-of type_))))
-            (tc-error "Kind mismatch"
-                      (tc-note type "Expected kind '~S' but got kind '~S'"
-                               expected-kind
-                               actual-kind)))))))
+            (apply #'tc-error "Kind mismatch"
+                   (tc-note type "Expected kind '~S' but got kind '~S'"
+                            expected-kind
+                            actual-kind)
+                   (type-argument-help type expected-kind ksubs env)))))))
 
   (:method ((type parser:tapp) expected-kind ksubs env)
     (declare (type tc:kind expected-kind)
@@ -827,12 +894,13 @@ the substitution :b +-> T can be inferred.
                  (tc:apply-type-argument fun-ty arg-ty :ksubs ksubs)
                  ksubs))
             (tc:coalton-internal-type-error ()
-              (tc-error "Kind mismatch"
-                        (tc-note (parser:tapp-from type) "Expected kind '~S' but got kind '~S'"
-                                 (tc:make-kfun
-                                  :from (tc:apply-ksubstitution ksubs arg-kind)
-                                  :to (tc:apply-ksubstitution ksubs expected-kind))
-                                 (tc:apply-ksubstitution ksubs fun-kind)))))))))
+              (apply #'tc-error "Kind mismatch"
+                     (tc-note (parser:tapp-from type) "Expected kind '~S' but got kind '~S'"
+                              (tc:make-kfun
+                               :from (tc:apply-ksubstitution ksubs arg-kind)
+                               :to (tc:apply-ksubstitution ksubs expected-kind))
+                              (tc:apply-ksubstitution ksubs fun-kind))
+                     (type-argument-help type expected-kind ksubs env))))))))
 
   (:method ((entry parser:keyword-ty-entry) expected-kind ksubs env)
     (declare (ignore expected-kind)

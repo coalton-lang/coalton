@@ -134,7 +134,10 @@ help: message 5
   --> test:5:43
    |
  5 |    (cf (:a -> Tuple Integer Integer -> List Tuple Integer Integer)))
-   |                                             ^^^^^ Expected kind '*' but got kind '* → (* → *)'"))
+   |                                             ^^^^^ Expected kind '*' but got kind '* → (* → *)'
+help: `Tuple` takes 2 type arguments. Try something like `(Tuple String String)` or `(Tuple :a :b)`.
+ 5 |   (cf (:a -> Tuple Integer Integer -> List Tuple Integer Integer)))
+   |                                            -----"))
 
 (deftest explicit-forall-rejects-unbound-type-variables ()
   (let ((msg (collect-compiler-error

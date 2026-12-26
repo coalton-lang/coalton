@@ -102,6 +102,9 @@ error: Kind mismatch
    |
  3 |  (declare x (Integer Integer))
    |              ^^^^^^^ Expected kind '* -> *' but got kind '*'
+help: `Integer` does not take type arguments.
+ 3 | (declare x (Integer Integer))
+   |             -------
 
 ================================================================================
 106 Check that variables can not be declared to have kind (* -> *)
@@ -124,6 +127,118 @@ error: Kind mismatch
    |
  7 |  (declare x Maybe)
    |             ^^^^^ Expected kind '*' but got kind '* -> *'
+help: `Maybe` takes 1 type argument. Try something like `(Maybe String)` or `(Maybe :a)`.
+ 7 | (declare x Maybe)
+   |            -----
+
+================================================================================
+Kind mismatch help shows how to apply a type constructor
+================================================================================
+
+(package test-package)
+
+(define-type (MyType :a :b)
+  (MyType :a :b))
+
+(declare f (MyType -> Integer))
+(define (f _) 1)
+
+--------------------------------------------------------------------------------
+
+error: Kind mismatch
+  --> test:6:12
+   |
+ 6 |  (declare f (MyType -> Integer))
+   |              ^^^^^^ Expected kind '*' but got kind '* -> (* -> *)'
+help: `MyType` takes 2 type arguments. Try something like `(MyType String String)` or `(MyType :a :b)`.
+ 6 | (declare f (MyType -> Integer))
+   |             ------
+
+================================================================================
+Kind mismatch help for a partially applied type constructor
+================================================================================
+
+(package test-package)
+
+(define-type (MyType :a :b)
+  (MyType :a :b))
+
+(declare f ((MyType Integer) -> Integer))
+(define (f _) 1)
+
+--------------------------------------------------------------------------------
+
+error: Kind mismatch
+  --> test:6:13
+   |
+ 6 |  (declare f ((MyType Integer) -> Integer))
+   |               ^^^^^^ Expected kind '* -> *' but got kind '* -> (* -> *)'
+help: `MyType` takes 2 type arguments. Try something like `(MyType String String)` or `(MyType :a :b)`.
+ 6 | (declare f ((MyType Integer) -> Integer))
+   |              ------
+
+================================================================================
+Kind mismatch help for too many type arguments
+================================================================================
+
+(package test-package)
+
+(declare f ((List Integer String) -> Integer))
+(define (f _) 1)
+
+--------------------------------------------------------------------------------
+
+error: Kind mismatch
+  --> test:3:12
+   |
+ 3 |  (declare f ((List Integer String) -> Integer))
+   |              ^^^^^^^^^^^^^^^^^^^^^ Expected kind '* -> *' but got kind '*'
+help: `List` takes only 1 type argument.
+ 3 | (declare f ((List Integer String) -> Integer))
+   |              ----
+
+================================================================================
+Kind mismatch help for a type constructor with a higher-kinded parameter
+================================================================================
+
+(package test-package)
+
+(define-type (Fix :f)
+  (Fix (:f Integer)))
+
+(declare f (Fix -> Integer))
+(define (f _) 1)
+
+--------------------------------------------------------------------------------
+
+error: Kind mismatch
+  --> test:6:12
+   |
+ 6 |  (declare f (Fix -> Integer))
+   |              ^^^ Expected kind '*' but got kind '(* -> *) -> *'
+help: `Fix` takes 1 type argument. Try something like `(Fix :a)`.
+ 6 | (declare f (Fix -> Integer))
+   |             ---
+
+================================================================================
+Kind mismatch without help when the number of type arguments is right
+================================================================================
+
+(package test-package)
+
+(define-type (Fix :f)
+  (Fix (:f Integer)))
+
+(declare f ((Fix String) -> Integer))
+(define (f _) 1)
+
+--------------------------------------------------------------------------------
+
+error: Kind mismatch
+  --> test:6:17
+   |
+ 6 |  (declare f ((Fix String) -> Integer))
+   |                   ^^^^^^ Expected kind '* -> *' but got kind '*'
 
 ================================================================================
 107 Match branches must return the same type
