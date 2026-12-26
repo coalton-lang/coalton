@@ -3133,7 +3133,7 @@ Return False on cancellation or after reporting a failed save."
         ((None) (lisp (-> String) () (cl:namestring (cl:truename "."))))))
     (mini:minibuffer-prompt-with-completion! (.ms-minibuffer st)
                                              "Open File: " start-dir
-                                             ƒp.(open-loose-file! st p)
+                                             ƒp.(open-loose-file! st (complete:expand-home p))
                                              complete:complete-file-path)
     (mini:minibuffer-set-footer-hint! (.ms-minibuffer st)
                                       "Tab to complete, Enter to open, Ctrl+g to cancel"))
@@ -3642,7 +3642,7 @@ Enter or Space inserts the matching Unicode character at the cursor."
        (let default-dir = (dialogs:new-project-default-location (.ms-config st)))
        (mini:minibuffer-prompt-with-completion! (.ms-minibuffer st)
                                                 "Open Project (.asd): " default-dir
-                                                ƒp.(open-project-selection! st p)
+                                                ƒp.(open-project-selection! st (complete:expand-home p))
                                                 complete:complete-project-path)
        (mini:minibuffer-set-footer-hint! (.ms-minibuffer st)
                                          "Tab to complete, Enter to open, Ctrl+g to cancel"))
@@ -4256,22 +4256,11 @@ FALLBACK-PACKAGE-NAME applies while PACKAGE-NAME does not exist in the runtime."
             (cl:format out "  (~A:animate! #'draw))~%" gfx))
            (cl:t (cl:format out "  (write-line \"Hello!\"))~%"))))))))
 
-(cl:defun %expand-project-input-path (text)
-  "Expand a leading ~ in TEXT to the user's home directory."
-  (cl:if (cl:and (cl:plusp (cl:length text))
-                 (cl:char= (cl:char text 0) #\~))
-         (cl:let ((home (cl:namestring (cl:user-homedir-pathname))))
-           (cl:concatenate 'cl:string
-                           (cl:string-right-trim "/" home)
-                           (cl:subseq text 1)))
-         text))
-
 (cl:defun %resolve-project-selection-impl (text)
   "Return #[code payload] for an Open Project selection.
 Code 0/1 => payload is the path to open. Code 2 => payload is an error message."
   (cl:handler-case
-      (cl:let* ((expanded (%expand-project-input-path text))
-                (dir (uiop:directory-exists-p expanded)))
+      (cl:let ((dir (uiop:directory-exists-p text)))
         (cl:cond
           (dir
            (cl:let* ((dir-path (uiop:ensure-directory-pathname dir))
@@ -4294,6 +4283,6 @@ Code 0/1 => payload is the path to open. Code 2 => payload is an error message."
                (cl:t
                 #[2 (cl:format cl:nil "Multiple .asd files found in: ~A" text)]))))
           (cl:t
-           #[0 expanded])))
+           #[0 text])))
     (cl:error ()
       #[0 text])))

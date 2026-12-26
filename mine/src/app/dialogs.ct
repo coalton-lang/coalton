@@ -540,6 +540,10 @@ which may be cut off on the screen."
     (widget-input:input-widget-set-text! widget initial)
     widget)
 
+  (declare %form-path (widget-input:InputWidget -> String))
+  (define (%form-path widget)
+    (comp:expand-home (widget-input:input-widget-text widget)))
+
   (declare %form-width (UFix * UFix -> UFix))
   (define (%form-width cols preferred)
     ;; Keep the 20-column button row and borders even if the screen clips them.
@@ -725,7 +729,7 @@ BG-FN draws what is behind the form."
                               (fn (#[c g] _) #[c (not g)]))]
                    " Create "))
     (map (fn (options)
-           #[#[(widget-input:input-widget-text name) (widget-input:input-widget-text location)] options])
+           #[#[(widget-input:input-widget-text name) (%form-path location)] options])
          (%project-form term form #[(/= (.config-repl-language config) "lisp") False] bg-fn)))
 
 ;;; Build Executable dialog
@@ -765,9 +769,8 @@ BG-FN draws what is behind the form."
                                 #[mode (mod (+ level (if backward? (- n 1) 1)) n)]))]
                    " Build "))
     (map (fn (#[mode level])
-           (BuildForm (widget-input:input-widget-text asd) (widget-input:input-widget-text output)
-                      (widget-input:input-widget-text log-path) (widget-input:input-widget-text entry)
-                      mode level))
+           (BuildForm (%form-path asd) (%form-path output) (%form-path log-path)
+                      (widget-input:input-widget-text entry) mode level))
          (%project-form term form #[lifecycle:Release 3] bg-fn)))
 
 ) ;; end coalton-toplevel

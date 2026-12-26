@@ -16,6 +16,7 @@
    #:complete-file-path
    #:complete-directory-path
    #:complete-project-path
+   #:expand-home
    #:Candidate
    #:CompletionState
    #:completion-new
@@ -257,41 +258,36 @@ with backslashes; elsewhere a backslash is part of a name."
     (lisp (-> Boolean) (a b)
       (cl:if (#+win32 cl:char-equal #-win32 cl:char= a b) True False)))
 
+  (declare expand-home (String -> String))
+  (define (expand-home path)
+    "Replace ~ or a leading ~/ in PATH with the home directory."
+    (with-default path
+      (do
+       (rest <- (str:strip-prefix "~/" (if (== path "~") "~/" (%forward-slashes path))))
+       (home <- (%home-directory))
+       (pure (<> home rest)))))
+
   (declare %split-path (String -> #[String String]))
-  (define (%split-path path)
-    "Split PATH after its last slash, into a directory and the start of a name."
+  (define (%split-path text)
+    "Split typed TEXT after its last slash, into a directory and the start of a name.
+A lone ~ is a directory."
+    (let path = (if (== text "~") "~/" (%forward-slashes text)))
     (rec scan ((end (str:length path)))
       (if (or (== end 0) (== (str:ref-unchecked path (- end 1)) #\/))
           (str:split-at end path)
           (scan (- end 1)))))
 
-  (declare %complete-name ((String -> Boolean) * String -> Optional #[String (List String)]))
-  (define (%complete-name entry? path)
-    "Complete the last part of PATH to names satisfying ENTRY?, or return None without a match.
-The second value lists the names in order when there are several."
-    (let #[directory name] = (%split-path path))
-    (map (fn (#[completed names])
-           #[(<> directory completed) (list:sort names)])
-         (prefix:complete-prefix name (filter entry? (%directory-entries directory))
-                                 :same? %same-name-char?)))
-
   (declare %complete-path ((String -> Boolean) * String -> #[String (List String)]))
   (define (%complete-path entry? text)
     "Complete TEXT to names satisfying ENTRY?, or return it unchanged without a match.
-A leading ~ stands for the home directory, and stays when the completed path is inside it."
-    (let path = (%forward-slashes text))
-    (with-default #[text Nil]
-      (match (str:strip-prefix "~" path)
-        ((None) (%complete-name entry? path))
-        ((Some rest)
-         (do
-          (home <- (%home-directory))
-          (let base = (with-default home (str:strip-suffix "/" home)))
-          (#[completed names] <- (%complete-name entry? (<> base rest)))
-          (let shown = (match (str:strip-prefix home completed)
-                         ((Some inside) (<> "~/" inside))
-                         ((None) completed)))
-          (pure #[shown names]))))))
+The second value lists the names in order when there are several."
+    (let #[directory name] = (%split-path text))
+    (match (prefix:complete-prefix name
+                                   (filter entry? (%directory-entries (expand-home directory)))
+                                   :same? %same-name-char?)
+      ((None) #[text Nil])
+      ((Some #[completed names])
+       #[(<> directory completed) (list:sort names)])))
 
   (declare complete-file-path (String -> #[String (List String)]))
   (define (complete-file-path text)
