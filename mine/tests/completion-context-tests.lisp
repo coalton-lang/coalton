@@ -28,7 +28,15 @@
       (check-path-completion #'completion:complete-file-path "sample/s" "sample/s"
                              "src-one/" "src-two/" "src.ASD" "stuff.txt")
       (check-path-completion #'completion:complete-directory-path "sample/st" "sample/st")
-      (check-path-completion #'completion:complete-file-path "sample/S" "sample/S")
+      ;; Windows separates names with backslashes too, and ignores their case.
+      #+win32
+      (progn
+        (check-path-completion #'completion:complete-file-path "SAMPLE\\ST" "SAMPLE/stuff.txt")
+        (check-path-completion #'completion:complete-project-path "sample\\SR" "sample/src"
+                               "src-one/" "src-two/" "src.ASD"))
+      #-win32
+      (dolist (path '("sample/S" "sample\\s"))
+        (check-path-completion #'completion:complete-file-path path path))
       (check-path-completion #'completion:complete-directory-path "sam" "sample/")
       (check-path-completion #'completion:complete-project-path "sample/src." "sample/src.ASD")
       ;; Reach the fixture through ~/ without creating anything in the user's home.
