@@ -75,22 +75,22 @@ Note: `(break)` and `(continue)` do not work inside these loop macros. `(return)
                   (< i n))))
 
   (inline)
-  (declare %sumtimes (Num :t => UFix * (UFix -> :t) -> :t))
+  (declare %sumtimes (Additive :t => UFix * (UFix -> :t) -> :t))
   (define (%sumtimes n func)
-    "Sum the evaluations of `func` applied to every `UFix` in `[0, n)`. Returns 0 for `n = 0`."
+    "Sum the evaluations of `func` applied to every `UFix` in `[0, n)`. Returns `zero` for `n = 0`."
     (for ((declare i UFix)
           (i 0 (1+ i))
-          (acc 0 (+ acc (func i))))
+          (acc zero (+ acc (func i))))
       :returns acc
       :while (< i n)))
 
   (inline)
-  (declare %prodtimes (Num :t => UFix * (UFix -> :t) -> :t))
+  (declare %prodtimes (Multiplicative :t => UFix * (UFix -> :t) -> :t))
   (define (%prodtimes n func)
-    "Multiply the evaluations of `func` applied to every `UFix` in `[0, n)`. Returns 1 for `n = 0`."
+    "Multiply the evaluations of `func` applied to every `UFix` in `[0, n)`. Returns `one` for `n = 0`."
     (for ((declare i UFix)
           (i 0 (1+ i))
-          (acc 1 (* acc (func i))))
+          (acc one (* acc (func i))))
       :returns acc
       :while (< i n)))
 
@@ -212,7 +212,7 @@ Note: `(break)` and `(continue)` do not work inside these loop macros. `(return)
          (break)))))
 
   (inline)
-  (declare %dorange ((Ord :t1) (Num :t1) => :t1 * :t1 * :t1 * (:t1 -> Void) -> Void))
+  (declare %dorange ((PartialOrd :t1) (Num :t1) => :t1 * :t1 * :t1 * (:t1 -> Void) -> Void))
   (define (%dorange from to step func)
     "Apply `func` to every number in `[from, to)` in increments/decrements of `step`.
 
@@ -242,7 +242,7 @@ COALTON::UNIT/UNIT
        (values))))
 
   (inline)
-  (declare %dorange-increasing. ((Ord :t1) (Num :t1) => :t1 * :t1 * :t1 * (:t1 -> Void) -> Void))
+  (declare %dorange-increasing. ((PartialOrd :t1) (Num :t1) => :t1 * :t1 * :t1 * (:t1 -> Void) -> Void))
   (define (%dorange-increasing. from to step func)
     "Unsafe. Apply `func` to every number in `[from, to)` in increments of `step`."
     (for ((i from (+ step i)))
@@ -250,7 +250,7 @@ COALTON::UNIT/UNIT
       (func i)))
 
   (inline)
-  (declare %dorange-increasing ((Ord :t1) (Num :t1) => :t1 * :t1 * :t1 * (:t1 -> Void) -> Void))
+  (declare %dorange-increasing ((PartialOrd :t1) (Num :t1) => :t1 * :t1 * :t1 * (:t1 -> Void) -> Void))
   (define (%dorange-increasing from to step func)
     "Apply `func` to every number in `[from, to)` in increments of `step`."
     (cond
@@ -260,7 +260,7 @@ COALTON::UNIT/UNIT
        (values))))
 
   (inline)
-  (declare %dorange-decreasing. ((Ord :t1) (Num :t1) => :t1 * :t1 * :t1 * (:t1 -> Void) -> Void))
+  (declare %dorange-decreasing. ((PartialOrd :t1) (Num :t1) => :t1 * :t1 * :t1 * (:t1 -> Void) -> Void))
   (define (%dorange-decreasing. from to step func)
     "Apply `func` to every number in `(to, from]`, starting with `from`, in decrements of `step`."
     (for ((i from (+ step i)))
@@ -268,7 +268,7 @@ COALTON::UNIT/UNIT
       (func i)))
 
   (inline)
-  (declare %dorange-decreasing ((Ord :t1) (Num :t1) => :t1 * :t1 * :t1 * (:t1 -> Void) -> Void))
+  (declare %dorange-decreasing ((PartialOrd :t1) (Num :t1) => :t1 * :t1 * :t1 * (:t1 -> Void) -> Void))
   (define (%dorange-decreasing from to step func)
     "Apply `func` to every number in `(to, from]`, starting with `from`, in decrements of `step`."
     (cond

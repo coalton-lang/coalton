@@ -74,7 +74,7 @@
   (define-instance (Eq OrdTreeTestEntry)
     (define (== a b)
       (== (ordtree-test-entry-key a) (ordtree-test-entry-key b))))
-  (define-instance (Ord OrdTreeTestEntry)
+  (define-total-order OrdTreeTestEntry
     (define (<=> a b)
       (<=> (ordtree-test-entry-key a) (ordtree-test-entry-key b))))
   )

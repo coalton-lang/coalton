@@ -13,7 +13,7 @@
 ;;;;
 ;;;; and R is the root that makes the topmost edge x[N] equal 0.
 ;;;;
-;;;; Everything is computed with 256-bit Big-Floats from coalton/xmath and
+;;;; Everything is computed with 256-bit BigFloat arithmetic from coalton/xmath and
 ;;;; rounded to double precision only when written out, so the tables
 ;;;; are exact to the last bit and do not depend on any Lisp's exp or
 ;;;; log.
@@ -29,7 +29,7 @@
 (named-readtables:in-readtable coalton:coalton)
 
 (coalton-toplevel
-  (define-type-alias Big bf:Big-Float)
+  (define-type-alias Big bf:BigFloat)
 
   (declare layers UFix)
   (define layers 256)
@@ -173,7 +173,7 @@
   (define (%dyadic pair)
     \"The float m 2^e for the pair #[m e], where |m| < 2^53. Both steps are exact.\"
     (match pair
-      ((Tuple m e) (* (the F64 (fromInt m)) (math:^^ 2d0 e)))))
+      ((Tuple m e) (* (the F64 (from-int m)) (math:^^ 2d0 e)))))
 
   (declare %dyadic-table (List #[Integer Integer] -> array:LispArray F64))
   (define (%dyadic-table pairs)

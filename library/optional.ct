@@ -63,6 +63,14 @@
         ((Tuple (None) (None)) True)
         (_ False))))
 
+  (define-instance (PartialOrd :a => PartialOrd (Optional :a))
+    (define (partial-compare x y)
+      (match (Tuple x y)
+        ((Tuple (Some a) (Some b)) (partial-compare a b))
+        ((Tuple (Some _) (None)) (Some GT))
+        ((Tuple (None) (Some _)) (Some LT))
+        ((Tuple (None) (None)) (Some EQ)))))
+
   (define-instance (Ord :a => Ord (Optional :a))
     (inline)
     (define (<=> x y)

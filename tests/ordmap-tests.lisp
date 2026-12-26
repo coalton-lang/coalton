@@ -331,7 +331,7 @@
   (define-instance (Eq OrdMapSearchKey)
     (define (== a b)
       (== (ordmap-search-key-number a) (ordmap-search-key-number b))))
-  (define-instance (Ord OrdMapSearchKey)
+  (define-total-order OrdMapSearchKey
     (define (<=> a b)
       (<=> (ordmap-search-key-number a) (ordmap-search-key-number b)))))
 

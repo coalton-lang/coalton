@@ -125,9 +125,10 @@
       :location location
       :inline nil))))
 
-(defmethod tc:derive-methods ((class (eql 'classes:Ord)) def env)
+(defun derive-ordering-method (def partialp)
   "Compare constructors in declaration order, then fields lexicographically."
-  (let ((location (source:location def)))
+  (let ((location (source:location def))
+        (method (if partialp 'classes:partial-compare 'classes:<=>)))
     (labels ((var (name)
                (parser:make-node-variable :location location :name name))
              (binding (name)
@@ -145,17 +146,22 @@
                (parser:make-node-match-branch :location location :pattern pattern :body (body expr)))
              (pair-branch (left right expr)
                (branch (ctor-pattern 'classes:Tuple (list left right)) expr))
+             (ordered (order)
+               (if partialp (call 'classes:Some order) (var order)))
+             (equal-pattern ()
+               (let ((eq (ctor-pattern 'classes:EQ nil)))
+                 (if partialp (ctor-pattern 'classes:Some (list eq)) eq)))
              (compare-fields (left right)
                (if (endp left)
-                   (var 'classes:EQ)
-                   (let ((cmp (call 'classes:<=> (first left) (first right))))
+                   (ordered 'classes:EQ)
+                   (let ((cmp (call method (first left) (first right))))
                      (if (endp (rest left))
                          cmp
                          (let ((order (gensym "ORDER-")))
                            (parser:make-node-match
                             :location location
                             :expr cmp
-                            :branches (list (branch (ctor-pattern 'classes:EQ nil)
+                            :branches (list (branch (equal-pattern)
                                                     (compare-fields (rest left) (rest right)))
                                             (branch (binding order) (var order)))))))))
              (comparison-branches ()
@@ -172,18 +178,24 @@
                      ;; If only one side matches this one, it is the lesser value.
                      :when later
                        :append (let ((pattern (ctor-pattern name (loop :repeat arity :collect (wildcard)))))
-                                 (list (pair-branch pattern (wildcard) (var 'classes:LT))
-                                       (pair-branch (wildcard) pattern (var 'classes:GT)))))))
+                                 (list (pair-branch pattern (wildcard) (ordered 'classes:LT))
+                                       (pair-branch (wildcard) pattern (ordered 'classes:GT)))))))
       (list
        (parser:make-instance-method-definition
         :location location
-        :name (var 'classes:<=>)
+        :name (var method)
         :params (list (binding 'a) (binding 'b))
         :function-syntax-p t
         :body (body (parser:make-node-match :location location
                                             :expr (call 'classes:Tuple 'a 'b)
                                             :branches (comparison-branches)))
         :inline nil)))))
+
+(defmethod tc:derive-methods ((class (eql 'classes:PartialOrd)) def env)
+  (derive-ordering-method def t))
+
+(defmethod tc:derive-methods ((class (eql 'classes:Ord)) def env)
+  (derive-ordering-method def nil))
 
 (defun hash-symbols (symbol &rest symbols)
   (flet ((hash-symbol (sym)

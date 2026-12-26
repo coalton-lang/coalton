@@ -128,6 +128,14 @@ computation that threw it is unwound before `try` returns."
         ((Tuple (Err a) (Err b)) (== a b))
         (_ False))))
 
+  (define-instance ((PartialOrd :a) (PartialOrd :b) => PartialOrd (Result :a :b))
+    (define (partial-compare a b)
+      (match (Tuple a b)
+        ((Tuple (Ok x) (Ok y)) (partial-compare x y))
+        ((Tuple (Err x) (Err y)) (partial-compare x y))
+        ((Tuple (Err _) (Ok _)) (Some LT))
+        ((Tuple (Ok _) (Err _)) (Some GT)))))
+
   (define-instance ((Ord :a) (Ord :b) => Ord (Result :a :b))
     (define (<=> a b)
       (match (Tuple a b)

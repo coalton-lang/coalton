@@ -4166,7 +4166,8 @@ Returns (VALUES PREDS ACCESSORS SUBS)."
                        :collect (cons (tc:apply-substitution match pred) match))
                :test #'tc:type-predicate= :key #'car)))
         (when (= 1 (length matches))
-          (setf subs (tc:compose-substitution-lists (cdar matches) subs)))))
+          ;; PREDICATE-MATCH already composed the new bindings with SUBS.
+          (setf subs (cdar matches)))))
     (let ((preds (tc:apply-substitution subs preds)))
       (dolist (pred preds)
         (when (some (lambda (var) (>= (tc:tyvar-id var) watermark))
@@ -4873,12 +4874,12 @@ Returns (VALUES INFERRED-TYPE PREDICATES NODE SUBSTITUTIONS)")
              (type tc-env env)
              (values tc:ty tc:ty-predicate-list accessor-list node-integer-literal tc:substitution-list &optional))
     
-    (let* ((num
-             (util:find-symbol "NUM" "COALTON/CLASSES"))
+    (let* ((ring
+             (util:find-symbol "RING" "COALTON/CLASSES"))
            (tvar
              (tc:make-variable))
            (pred
-             (tc:make-ty-predicate :class num :types (list tvar) :location (source:location node))))
+             (tc:make-ty-predicate :class ring :types (list tvar) :location (source:location node))))
       (handler-case
           (progn
             (setf subs (tc:unify subs tvar expected-type))
@@ -7132,10 +7133,11 @@ The returned list has fresh cons cells and may be destructively combined."
   (typecase pattern
     (pattern-literal
      (when (integerp (pattern-literal-value pattern))
-       (list (tc:make-ty-predicate
-              :class (util:find-symbol "NUM" "COALTON/CLASSES")
-              :types (list (tc:qualified-ty-type (pattern-type pattern)))
-              :location (source:location pattern)))))
+       (loop :for name :in '("RING" "EQ")
+             :collect (tc:make-ty-predicate
+                       :class (util:find-symbol name "COALTON/CLASSES")
+                       :types (list (tc:qualified-ty-type (pattern-type pattern)))
+                       :location (source:location pattern)))))
     (pattern-binding (pattern-predicates (pattern-binding-pattern pattern)))
     (pattern-constructor (pattern-predicates (pattern-constructor-patterns pattern)))
     (list (mapcan #'pattern-predicates pattern))))

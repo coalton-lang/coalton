@@ -56,7 +56,7 @@
       (lisp (:clonable t :flushable t) (-> Boolean) (a b)
         (cl:= a b))))
 
-  (define-instance (Ord Hash)
+  (define-total-order Hash
     (inline)
     (define (<=> a b)
       (if (== a b)
