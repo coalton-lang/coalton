@@ -68,6 +68,8 @@
                (cl:write-string (%panic-message condition) stream)))
     (:documentation "The condition signaled when a Coalton program detects a bug at runtime, for example through `error`, `unwrap`, `unreachable`, or a failed `assert`.")))
 
+(coalton-impl/util:declare-stable-type Panic)
+
 (coalton-toplevel
 
   ;;
