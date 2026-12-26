@@ -108,6 +108,11 @@ automatically based on each item's height."
      (Binding "Alt+[ / Alt+]"       "Previous / Next diagnostic (project)")
      (Binding "Alt+{ / Alt+}"       "Previous / Next diagnostic (everywhere)")
      Blank
+     (Section "Dialogs and Prompts")
+     (Binding "Shift+←/→ / Mouse drag"   "Select text")
+     (Binding "Ctrl+c / Ctrl+x / Ctrl+v" "Copy / Cut / Paste")
+     (Tip "In an error message, Ctrl+c copies all of it, including anything cut off on the screen.")
+     Blank
      (Section "Build Executable")
      (Paragraph "F5:Project > Build Executable builds from saved files in a fresh process. Each build starts in Release mode at strip level 3 (tree shaking). Use ←, →, Space or a click to change either setting without affecting the REPL.")
      (Paragraph "For projects that depend on coalton/graphics, distribute the raylib library that mine copies beside the executable.")

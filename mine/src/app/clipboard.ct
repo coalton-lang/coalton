@@ -1,11 +1,14 @@
 (cl:defpackage #:mine/app/clipboard
   (:use #:coalton #:coalton-prelude)
   (:local-nicknames
+   (#:input #:mine/term/input)
+   (#:widget-input #:mine/widget/input)
    (#:find-clipboard #:mine/app/find-clipboard))
   (:export
    #:initialize-clipboard!
    #:clipboard-copy!
-   #:clipboard-paste))
+   #:clipboard-paste
+   #:clipboard-key!))
 
 (in-package #:mine/app/clipboard)
 
@@ -48,4 +51,31 @@
        find-clipboard:*clipboard-paste*
        (cl:lambda (command)
          (uiop:run-program command :force-shell cl:nil :output ':string
-                                   :external-format mine/utils/file-system:*source-external-format*))))))
+                                   :external-format mine/utils/file-system:*source-external-format*)))))
+
+  (declare %copy-selection! (widget-input:InputWidget * (widget-input:InputWidget -> Void) -> Result String Unit))
+  (define (%copy-selection! iw finish!)
+    "Copy the selected text, if any, and call FINISH! once it is on the clipboard."
+    (match (widget-input:input-widget-selected-text iw)
+      ((None) (Ok Unit))
+      ((Some text)
+       (match (clipboard-copy! text)
+         ((Ok _)
+          (finish! iw)
+          (Ok Unit))
+         ((Err message) (Err message))))))
+
+  (declare clipboard-key! (widget-input:InputWidget * input:Key -> Optional (Result String Unit)))
+  (define (clipboard-key! iw key)
+    "Copy, cut or paste in a text field for Ctrl+c, Ctrl+x or Ctrl+v. Return None for other keys."
+    (match key
+      ((input:KeyCtrl #\c)
+       (Some (%copy-selection! iw widget-input:input-widget-clear-selection!)))
+      ((input:KeyCtrl #\x)
+       (Some (%copy-selection! iw ƒi.(widget-input:input-widget-insert-string! i ""))))
+      ((input:KeyCtrl #\v)
+       (Some (map (fn (text)
+                    (widget-input:input-widget-insert-string! iw text)
+                    Unit)
+                  (clipboard-paste))))
+      (_ None))))

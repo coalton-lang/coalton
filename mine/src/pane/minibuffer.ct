@@ -21,10 +21,11 @@
    #:minibuffer-prompt-symbol-picker!
    #:minibuffer-prompt-find!
    #:minibuffer-find-results!
-   #:MinibufferGeometry #:minibuffer-geometry
    #:minibuffer-render
    #:minibuffer-set-footer-hint!
+   #:minibuffer-edit!
    #:minibuffer-handle-key!
+   #:minibuffer-handle-mouse!
    #:minibuffer-paste!
    #:minibuffer-cancel!
    ))
@@ -159,21 +160,29 @@ who has typed enough of a unique name can press Space to insert."
        (%set-find-results! mb (search (cell:read (.find-results mb)) text direction)))
       ((None) (values))))
 
+  (declare minibuffer-edit! (Minibuffer * (widget-input:InputWidget -> :a) -> :a))
+  (define (minibuffer-edit! mb edit)
+    "Apply EDIT to the input. If that changes the text, hide completions of the old text
+and search for the new one."
+    (let iw = (.input-widget mb))
+    (let previous = (widget-input:input-widget-text iw))
+    (let result = (edit iw))
+    (unless (== previous (widget-input:input-widget-text iw))
+      (cell:write! (.completions mb) Nil)
+      (%find! mb find:FromCursor))
+    result)
+
   (declare minibuffer-paste! (Minibuffer * String -> Void))
   (define (minibuffer-paste! mb text)
-    (cell:write! (.completions mb) Nil)
-    (widget-input:input-widget-insert-string! (.input-widget mb) text)
-    (%find! mb find:FromCursor))
+    (minibuffer-edit! mb (fn (iw)
+                           (widget-input:input-widget-insert-string! iw text)
+                           Unit))
+    (values))
 
   (declare %delegate-key! (Minibuffer * input:Key * input:Modifier -> wt:EventResult))
   (define (%delegate-key! mb key modifier)
     (cell:write! (.completions mb) Nil)
-    (let iw = (.input-widget mb))
-    (let previous = (widget-input:input-widget-text iw))
-    (let result = (widget-input:input-widget-handle-key! iw key modifier))
-    (unless (== previous (widget-input:input-widget-text iw))
-      (%find! mb find:FromCursor))
-    result)
+    (minibuffer-edit! mb ƒi.(widget-input:input-widget-edit-key! i key modifier)))
 
   (declare %confirm! (Minibuffer -> wt:EventResult))
   (define (%confirm! mb)
@@ -248,6 +257,28 @@ who has typed enough of a unique name can press Space to insert."
                         (wt:Rect text-x text-y text-w candidate-h)
                         (wt:Rect text-x (+ text-y candidate-h) text-w footer-h)
                         col-w columns))
+
+  (declare minibuffer-handle-mouse!
+    (Minibuffer * UFix * UFix * input:MouseAction * UFix * UFix -> Void))
+  (define (minibuffer-handle-mouse! mb cols rows action col row)
+    "Select text in the input with the left button, or dismiss the prompt with a press outside it."
+    (let geometry = (minibuffer-geometry mb cols rows))
+    (let input-rect = (.mg-input geometry))
+    (let iw = (.input-widget mb))
+    (let index = ƒ.(widget-input:input-widget-index-at iw input-rect col row))
+    (match action
+      ((input:MousePress)
+       (widget-input:input-widget-clear-selection! iw)
+       (cond
+         ((wt:rect-contains? input-rect col row)
+          (widget-input:input-widget-place-cursor! iw (index)))
+         ((not (wt:rect-contains? (.mg-box geometry) col row))
+          (minibuffer-cancel! mb))
+         (True (values))))
+      ((input:MouseDrag)
+       (when (widget-input:input-widget-selecting? iw)
+         (widget-input:input-widget-drag-cursor! iw (index))))
+      ((input:MouseRelease) (values))))
 
   (declare minibuffer-render (Minibuffer * screen:Screen * UFix * UFix -> Void))
   (define (minibuffer-render mb scr cols rows)

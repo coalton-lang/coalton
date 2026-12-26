@@ -9,6 +9,7 @@
    (#:editor #:mine/pane/editor)
    (#:mgr #:mine/buffer/manager)
    (#:buf #:mine/buffer/buffer))
+  (:import-from #:mine/widget/types #:rect-contains?)
   (:export
    #:CenterGeometry
    #:center-geometry #:center-screen-geometry
@@ -29,11 +30,6 @@
     (cg-repl (Optional wt:Rect))
     (cg-repl-status (Optional wt:Rect))
     (cg-repl-strip (Optional wt:Rect)))
-
-  (declare rect-contains? (wt:Rect * UFix * UFix -> Boolean))
-  (define (rect-contains? rect x y)
-    (and (and (>= x (.rect-x rect)) (< x (+ (.rect-x rect) (.rect-width rect))))
-         (and (>= y (.rect-y rect)) (< y (+ (.rect-y rect) (.rect-height rect))))))
 
   (declare optional-rect-contains? (Optional wt:Rect * UFix * UFix -> Boolean))
   (define (optional-rect-contains? rect x y)
