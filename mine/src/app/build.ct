@@ -35,8 +35,8 @@
            ""))
       ((None) "")))
 
-  (declare prompt (term:Terminal * String * String -> Optional dialogs:BuildForm))
-  (define (prompt term asd-path system-name)
+  (declare prompt (term:Terminal * String * String * (term:Terminal -> Void) -> Optional dialogs:BuildForm))
+  (define (prompt term asd-path system-name bg-fn)
     (let output =
       (if (== asd-path "")
           system-name
@@ -49,7 +49,7 @@
     (let log-path = (lisp (-> String) ()
                       (cl:format cl:nil "~Amine-build.log" (uiop:temporary-directory))))
     (dialogs:build-form-dialog term asd-path output log-path
-                               (guess-entry-point asd-path system-name))))
+                               (guess-entry-point asd-path system-name) bg-fn)))
 
 ;;; CL-side: check if project defines main in the system's package
 

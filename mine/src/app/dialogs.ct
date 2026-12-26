@@ -12,6 +12,7 @@
    (#:widget-input #:mine/widget/input)
    (#:cfgt #:mine/config/types)
    (#:lifecycle #:mine/protocol/lifecycle)
+   (#:clipboard #:mine/app/clipboard)
    (#:comp #:mine/app/completion)
    (#:layout #:mine/app/layout))
   (:export
@@ -318,7 +319,8 @@ scroll; any other key closes."
 
   (declare alert-dialog (term:Terminal * String * String * (List String) * (term:Terminal -> Void) -> Void))
   (define (alert-dialog term title message help-lines bg-fn)
-    "Show a modal alert dialog with a single OK button."
+    "Show a modal alert dialog with a single OK button. Ctrl+c copies all of MESSAGE,
+which may be cut off on the screen."
     (let scr = (.terminal-screen term))
     (let cols = (term:terminal-cols term))
     (let rows = (term:terminal-rows term))
@@ -369,6 +371,12 @@ scroll; any other key closes."
       ((input:IEvKey (input:KeyChar #\Space) _) (values))
       ((input:IEvKey (input:KeyChar #\o) _) (values))
       ((input:IEvKey (input:KeyChar #\O) _) (values))
+      ((input:IEvKey (input:KeyCtrl #\c) _)
+       (let outcome = (match (clipboard:clipboard-copy! message)
+                        ((Ok _) "Copied")
+                        ((Err problem) problem)))
+       (bg-fn term)
+       (alert-dialog term title message [outcome] bg-fn))
       ((input:IEvMouse (input:MousePress) (input:MouseLeft) click-col click-row)
        (unless (and (== click-row ok-y)
                     (and (>= click-col ok-x) (< click-col (+ ok-x ok-len))))
@@ -573,6 +581,8 @@ scroll; any other key closes."
         (let row = (+ fy i))
         (match (vec:index-unsafe i fields)
           ((TextField label widget _)
+           ;; Only the field being edited keeps its selection.
+           (unless (== focus i) (widget-input:input-widget-clear-selection! widget))
            (screen:screen-set-string scr row label-x label form-label-style)
            (widget-input:input-widget-render widget scr (wt:Rect fx row fw (if (< row rows) 1 0))))
           ((Selector label attr display _)
@@ -599,17 +609,26 @@ scroll; any other key closes."
     (let cancel = (draw-button cancel-x (+ count 1) " Cancel "))
     (values field-area submit cancel))
 
-  (declare %project-form (term:Terminal * ProjectForm :choice * :choice -> Optional :choice))
-  (define (%project-form term form initial)
-    "Return the selections on submission, leaving the edited text in the fields."
+  (declare %project-form
+    (term:Terminal * ProjectForm :choice * :choice * (term:Terminal -> Void) -> Optional :choice))
+  (define (%project-form term form initial bg-fn)
+    "Return the selections on submission, leaving the edited text in the fields.
+BG-FN draws what is behind the form."
     (let fields = (.form-fields form))
     (let submit = (vec:length fields))
     (let cancel = (+ submit 1))
     (rec edit ((focus 0) (choice initial))
       (let (values field-area submit-area cancel-area) =
         (%draw-project-form term form focus choice))
+      (let text-index =
+        (fn (widget index col row)
+          (widget-input:input-widget-index-at
+           widget
+           (wt:Rect (.rect-x field-area) (+ (.rect-y field-area) index) (.rect-width field-area) 1)
+           col row)))
       (term:terminal-flush term)
-      (match #[(term:terminal-wait-for-key term) (vec:index focus fields)]
+      (let field = (vec:index focus fields))
+      (match #[(term:terminal-wait-for-key term) field]
         (#[(input:IEvKey (input:KeyEscape) _) _] None)
         (#[(input:IEvKey (input:KeyEnter) _) _]
          (if (== focus cancel) None (Some choice)))
@@ -627,7 +646,14 @@ scroll; any other key closes."
          (widget-input:input-widget-insert-string! widget text)
          (edit focus choice))
         (#[(input:IEvKey key modifier) (Some (TextField _ widget _))]
-         (widget-input:input-widget-handle-key! widget key modifier)
+         (match (clipboard:clipboard-key! widget key)
+           ((None)
+            (widget-input:input-widget-edit-key! widget key modifier)
+            (values))
+           ((Some (Ok _)) (values))
+           ((Some (Err message))
+            (alert-dialog term "Error" message Nil bg-fn)
+            (bg-fn term)))
          (edit focus choice))
         (#[(input:IEvKey key _) (Some (Selector _ _ _ change))]
          (match key
@@ -641,18 +667,29 @@ scroll; any other key closes."
            ((input:KeyRight) (edit cancel choice))
            (_ (edit focus choice))))
         (#[(input:IEvMouse (input:MousePress) (input:MouseLeft) col row) _]
+         ;; Any press ends the last selection, so dragging can't extend it from elsewhere.
+         (match field
+           ((Some (TextField _ widget _)) (widget-input:input-widget-clear-selection! widget))
+           (_ (values)))
          (cond
            ((layout:rect-contains? field-area col row)
             (let index = (- row (.rect-y field-area)))
             (match (vec:index-unsafe index fields)
               ((Selector _ _ _ change)
                (edit index (change choice (== col (.rect-x field-area)))))
-              (_ (edit index choice))))
+              ((TextField _ widget _)
+               (widget-input:input-widget-place-cursor! widget (text-index widget index col row))
+               (edit index choice))))
            ((layout:rect-contains? submit-area col row) (Some choice))
            ((layout:rect-contains? cancel-area col row) None)
            (True (edit focus choice))))
+        (#[(input:IEvMouse (input:MouseDrag) (input:MouseLeft) col row) (Some (TextField _ widget _))]
+         (when (widget-input:input-widget-selecting? widget)
+           (widget-input:input-widget-drag-cursor! widget (text-index widget focus col row)))
+         (edit focus choice))
         (#[(input:IEvResize cols rows) _]
          (handle-dialog-resize! term cols rows)
+         (bg-fn term)
          (edit focus choice))
         (_ (edit focus choice)))))
 
@@ -670,8 +707,9 @@ scroll; any other key closes."
        (lisp (-> String) () (cl:namestring (cl:truename "."))))))
 
   (declare new-project-dialog
-           (term:Terminal * cfgt:MineConfig -> Optional #[#[String String] #[Boolean Boolean]]))
-  (define (new-project-dialog term config)
+           (term:Terminal * cfgt:MineConfig * (term:Terminal -> Void)
+            -> Optional #[#[String String] #[Boolean Boolean]]))
+  (define (new-project-dialog term config bg-fn)
     "Choose a name, location, language, and whether to start with graphics."
     (let name = (%form-input ""))
     (let location = (%form-input (new-project-default-location config)))
@@ -688,7 +726,7 @@ scroll; any other key closes."
                    " Create "))
     (map (fn (options)
            #[#[(widget-input:input-widget-text name) (widget-input:input-widget-text location)] options])
-         (%project-form term form #[(/= (.config-repl-language config) "lisp") False])))
+         (%project-form term form #[(/= (.config-repl-language config) "lisp") False] bg-fn)))
 
 ;;; Build Executable dialog
 
@@ -698,8 +736,8 @@ scroll; any other key closes."
     "The project file, output path, log path, entry point, compiler mode, and strip level, in that order.")
 
   (declare build-form-dialog
-           (term:Terminal * String * String * String * String -> Optional BuildForm))
-  (define (build-form-dialog term init-asd init-output init-log init-entry)
+           (term:Terminal * String * String * String * String * (term:Terminal -> Void) -> Optional BuildForm))
+  (define (build-form-dialog term init-asd init-output init-log init-entry bg-fn)
     "Choose the compiler mode and stripping level for this build only."
     (let asd = (%form-input init-asd))
     (let output = (%form-input init-output))
@@ -730,6 +768,6 @@ scroll; any other key closes."
            (BuildForm (widget-input:input-widget-text asd) (widget-input:input-widget-text output)
                       (widget-input:input-widget-text log-path) (widget-input:input-widget-text entry)
                       mode level))
-         (%project-form term form #[lifecycle:Release 3])))
+         (%project-form term form #[lifecycle:Release 3] bg-fn)))
 
 ) ;; end coalton-toplevel

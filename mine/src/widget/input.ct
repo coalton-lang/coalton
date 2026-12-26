@@ -17,7 +17,7 @@
    #:input-widget-render
    #:InputViewport
    #:input-widget-viewport #:input-widget-completion-anchor
-   #:input-widget-handle-key!
+   #:input-widget-handle-key! #:input-widget-edit-key!
    #:input-widget-text
    #:input-widget-set-text!
    #:input-widget-clear!
@@ -71,15 +71,12 @@
     (cell:write! (.iw-text iw) text)
     (cell:write! (.iw-cursor iw) (str:length text))
     (cell:write! (.iw-scroll iw) 0)
-    (values))
+    (input-widget-clear-selection! iw))
 
   (declare input-widget-clear! (InputWidget -> Void))
   (define (input-widget-clear! iw)
     "Clear the text content and reset cursor."
-    (cell:write! (.iw-text iw) "")
-    (cell:write! (.iw-cursor iw) 0)
-    (cell:write! (.iw-scroll iw) 0)
-    (values))
+    (input-widget-set-text! iw ""))
 
   (declare input-widget-set-hint! (InputWidget * String -> Void))
   (define (input-widget-set-hint! iw hint)
@@ -145,18 +142,22 @@
     (cell:write! (.iw-cursor iw) (+ cursor 1))
     (values))
 
+  (declare %replace-range! (InputWidget * UFix * UFix * String -> Void))
+  (define (%replace-range! iw start end replacement)
+    "Replace the text from START to END, leaving the cursor after REPLACEMENT."
+    (let text = (input-widget-text iw))
+    (cell:write! (.iw-text iw)
+                 (<> (str:substring text 0 start)
+                     (<> replacement (str:substring text end (str:length text)))))
+    (cell:write! (.iw-cursor iw) (+ start (str:length replacement)))
+    (input-widget-clear-selection! iw))
+
   (declare input-widget-insert-string! (InputWidget * String -> Void))
   (define (input-widget-insert-string! iw s)
-    "Insert a string at the cursor position, normalizing line breaks to LF."
-    (let normalized = (newline:normalize-newlines newline:LF s))
-    (let text = (cell:read (.iw-text iw)))
-    (let cursor = (cell:read (.iw-cursor iw)))
-    (let len = (str:length text))
-    (let before = (str:substring text 0 (min cursor len)))
-    (let after = (str:substring text (min cursor len) len))
-    (cell:write! (.iw-text iw) (<> before (<> normalized after)))
-    (cell:write! (.iw-cursor iw) (+ cursor (str:length normalized)))
-    (values))
+    "Insert a string at the cursor or over the selection, normalizing line breaks to LF."
+    (let cursor = (min (cell:read (.iw-cursor iw)) (str:length (input-widget-text iw))))
+    (let #[start end] = (with-default #[cursor cursor] (%selection-range iw)))
+    (%replace-range! iw start end (newline:normalize-newlines newline:LF s)))
 
   ;;; Rendering
 
@@ -491,4 +492,43 @@ Prompt is shown on the first visible line; continuation lines are indented."
           wt:Consumed)
          (True wt:Ignored)))
       ;; Anything else: not handled
-      (_ wt:Ignored))))
+      (_ wt:Ignored)))
+
+  (declare %extends-selection? (input:Key * input:Modifier -> Boolean))
+  (define (%extends-selection? key modifier)
+    (and (or (== modifier input:ModShift) (== modifier input:ModCtrlShift))
+         (match key
+           ((input:KeyLeft) True)
+           ((input:KeyRight) True)
+           ((input:KeyHome) True)
+           ((input:KeyEnd) True)
+           (_ False))))
+
+  (declare input-widget-edit-key! (InputWidget * input:Key * input:Modifier -> wt:EventResult))
+  (define (input-widget-edit-key! iw key modifier)
+    "Handle a key as the editor does when text is selected: Shift extends the
+selection, other motion drops it, and typing or deleting replaces it."
+    (when (%extends-selection? key modifier)
+      (unless (input-widget-selecting? iw)
+        (input-widget-place-cursor! iw (cell:read (.iw-cursor iw))))
+      (return (input-widget-handle-key! iw key modifier)))
+    (let selection = (%selection-range iw))
+    (input-widget-clear-selection! iw)
+    (match #[selection key]
+      (#[(Some #[start end]) (input:KeyChar ch)]
+       (%replace-range! iw start end (into ch))
+       wt:Consumed)
+      (#[(Some #[start end]) (input:KeyBackspace)]
+       (%replace-range! iw start end "")
+       wt:Consumed)
+      (#[(Some #[start end]) (input:KeyDelete)]
+       (%replace-range! iw start end "")
+       wt:Consumed)
+      ;; Without Shift, Left and Right go to that end of the selection.
+      (#[(Some #[start _]) (input:KeyLeft)]
+       (cell:write! (.iw-cursor iw) start)
+       wt:Consumed)
+      (#[(Some #[_ end]) (input:KeyRight)]
+       (cell:write! (.iw-cursor iw) end)
+       wt:Consumed)
+      (_ (input-widget-handle-key! iw key modifier)))))

@@ -678,7 +678,7 @@
     (miser-concurrency:send-message (term::%terminal-input-runtime-mailbox input)
                                     (input:IEvKey input:KeyEscape input:ModNone))
     (%check (coalton/optional:none?
-             (mine/app/dialogs:build-form-dialog terminal "demo.asd" "demo" "log" "demo::main"))
+             (mine/app/dialogs:build-form-dialog terminal "demo.asd" "demo" "log" "demo::main" #'%no-background))
             "A narrow build form could not be cancelled")))
 
 (defun check-project-form-navigation ()
@@ -715,7 +715,7 @@
             (send (input:IEvMouse input:MousePress input:MouseLeft 36 15))
             (send (input:IEvResize 20 12))
             (let* ((project (app::%coalton-optional-value-or-nil
-                             (mine/app/dialogs:new-project-dialog terminal config)))
+                             (mine/app/dialogs:new-project-dialog terminal config #'%no-background)))
                    (fields (and project (coalton-prelude:fst project)))
                    (options (and project (coalton-prelude:snd project))))
               (%check (and project
@@ -739,7 +739,8 @@
           (key input:KeyLeft)
           (send (input:IEvResize 82 25))
           (key input:KeyEnter)
-          (let ((result (mine/app/dialogs:build-form-dialog terminal "app/d" "app/o" "app/b" "demo::main")))
+          (let ((result (mine/app/dialogs:build-form-dialog terminal "app/d" "app/o" "app/b" "demo::main"
+                                                            #'%no-background)))
             (%check
              (coalton:coalton
                (coalton:match (coalton:lisp (coalton:-> coalton:Optional mine/app/dialogs:BuildForm) () result)
@@ -749,6 +750,84 @@
                   coalton:True)
                  (coalton:_ coalton:False)))
              "Build did not distinguish project completion, file completion and navigation: ~S" result)))))))
+
+(defun check-dialog-fields-select-and-copy ()
+  (with-test-directory (directory)
+    (let* ((runtime (term::make-%terminal-input-runtime))
+           (terminal (%test-terminal 80 24 runtime))
+           (config (mine/config/parser::%make-config (list ':project-roots "old/location")))
+           (copied (merge-pathnames "copied.txt" directory))
+           (backgrounds 0)
+           (mine/app/find-clipboard:*clipboard-copy* (%test-clipboard-copy copied))
+           (*standard-output* (make-broadcast-stream)))
+      (labels ((send (event)
+                 (miser-concurrency:send-message (term::%terminal-input-runtime-mailbox runtime) event))
+               (key (key &optional (modifier input:ModNone)) (send (input:IEvKey key modifier)))
+               (mouse (action x y) (send (input:IEvMouse action input:MouseLeft x y)))
+               (submitted-fields ()
+                 (key input:KeyEnter)
+                 (let ((fields (coalton-prelude:fst
+                                (app::%coalton-optional-value-or-nil
+                                 (mine/app/dialogs:new-project-dialog
+                                  terminal config (lambda (term)
+                                                    (declare (ignore term))
+                                                    (incf backgrounds)
+                                                    (values)))))))
+                   (list (coalton-prelude:fst fields) (coalton-prelude:snd fields)))))
+        (miser-thread:with-timeout 20
+          ;; The name starts at column 25 of row 10. Drag over "alpha" and copy it.
+          (send (input:IEvPaste "alpha beta"))
+          (mouse input:MousePress 25 10)
+          (mouse input:MouseDrag 30 10)
+          (key (input:KeyCtrl #\c) input:ModCtrl)
+          ;; Type over "alpha", then cut "beta" and paste in its place.
+          (key input:KeyHome input:ModShift)
+          (key (input:KeyChar #\x))
+          (key input:KeyEnd)
+          (dotimes (i 4) (key input:KeyLeft input:ModShift))
+          (key (input:KeyCtrl #\x) input:ModCtrl)
+          (key (input:KeyCtrl #\v) input:ModCtrl)
+          ;; Select "XYZ". A drag from outside the form must not extend that selection.
+          (mouse input:MousePress 27 10)
+          (mouse input:MouseDrag 30 10)
+          (mouse input:MousePress 0 0)
+          (mouse input:MouseDrag 25 10)
+          (key (input:KeyChar #\!))
+          (key input:KeyDown)
+          (key input:KeyHome input:ModShift)
+          (send (input:IEvPaste "new/"))
+          (let ((fields (let ((mine/app/find-clipboard:*clipboard-paste*
+                                (%test-clipboard-command '(write-string "XYZ"))))
+                          (submitted-fields))))
+            (%check (equal '("x XYZ!" "new/") fields)
+                    "Editing a selection in a dialog left ~S" fields))
+          (%check (equal '("alpha" "beta") (uiop:read-file-lines copied))
+                  "A dialog copied ~S" (uiop:read-file-lines copied))
+          ;; A failed paste shows an alert over the form, and Enter dismisses only the alert.
+          (setf backgrounds 0)
+          (key (input:KeyCtrl #\v) input:ModCtrl)
+          (key input:KeyEnter)
+          (send (input:IEvPaste "typed"))
+          (let ((fields (let ((mine/app/find-clipboard:*clipboard-paste* nil))
+                          (submitted-fields))))
+            (%check (and (string= "typed" (first fields)) (plusp backgrounds))
+                    "A failed paste did not return to the dialog: ~S" fields)))))))
+
+(defun check-alert-copies-the-whole-message ()
+  (with-test-directory (directory)
+    (let* ((runtime (term::make-%terminal-input-runtime))
+           (terminal (%test-terminal 30 12 runtime))
+           (copied (merge-pathnames "copied.txt" directory))
+           (message "Cannot create the project: the folder is on a disconnected drive")
+           (mine/app/find-clipboard:*clipboard-copy* (%test-clipboard-copy copied))
+           (*standard-output* (make-broadcast-stream)))
+      (dolist (key (list (input:KeyCtrl #\c) input:KeyEnter))
+        (miser-concurrency:send-message (term::%terminal-input-runtime-mailbox runtime)
+                                        (input:IEvKey key input:ModNone)))
+      (miser-thread:with-timeout 10
+        (mine/app/dialogs:alert-dialog terminal "Error" message nil #'%no-background))
+      (%check (equal (list message) (uiop:read-file-lines copied))
+              "An alert copied ~S" (uiop:read-file-lines copied)))))
 
 (defun check-build-saves-the-confirmed-project ()
   (with-test-directory (directory)
@@ -1172,6 +1251,8 @@
                   check-beam-project-offers-to-save-project-files
                   check-compact-compiler-selectors
                   check-project-form-navigation
+                  check-dialog-fields-select-and-copy
+                  check-alert-copies-the-whole-message
                   check-build-saves-the-confirmed-project
                   check-runtime-inflation-failure
                   check-build-drains-worker-output

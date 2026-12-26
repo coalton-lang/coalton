@@ -1,7 +1,7 @@
 (cl:defpackage #:mine/widget/types
   (:use #:coalton #:coalton-prelude)
   (:export
-   #:Rect #:Rect
+   #:Rect #:Rect #:rect-contains?
    #:EventResult #:Consumed #:Ignored))
 
 (in-package #:mine/widget/types)
@@ -16,6 +16,11 @@
     (rect-y      UFix)
     (rect-width  UFix)
     (rect-height UFix))
+
+  (declare rect-contains? (Rect * UFix * UFix -> Boolean))
+  (define (rect-contains? area x y)
+    (and (and (>= x (.rect-x area)) (< x (+ (.rect-x area) (.rect-width area))))
+         (and (>= y (.rect-y area)) (< y (+ (.rect-y area) (.rect-height area))))))
 
   ;;; EventResult
 
