@@ -11,39 +11,41 @@
 
 (coalton-toplevel
 
-  (declare shared-prefix-length (String * UFix * String -> UFix))
-  (define (shared-prefix-length first limit other)
-    "Return how many of the first LIMIT characters of FIRST also begin OTHER."
+  (declare shared-prefix-length ((Char * Char -> Boolean) * String * UFix * String -> UFix))
+  (define (shared-prefix-length same? first limit other)
+    "Return how many of the first LIMIT characters of FIRST also begin OTHER, comparing with SAME?."
     (let end = (min limit (str:length other)))
     (rec scan ((pos 0))
       (if (and (< pos end)
-               (== (str:ref-unchecked first pos) (str:ref-unchecked other pos)))
+               (same? (str:ref-unchecked first pos) (str:ref-unchecked other pos)))
           (scan (+ pos 1))
           pos)))
 
-  (declare string-prefix? (String * String -> Boolean))
-  (define (string-prefix? prefix text)
-    "True if TEXT starts with PREFIX (case-sensitive)."
+  (declare string-prefix? (String * String &key (:same? (Char * Char -> Boolean)) -> Boolean))
+  (define (string-prefix? prefix text &key (same? ==))
+    "True if TEXT starts with PREFIX. Case matters unless SAME? ignores it."
     (let n = (str:length prefix))
-    (== (shared-prefix-length prefix n text) n))
+    (== (shared-prefix-length same? prefix n text) n))
 
-  (declare common-prefix (List String -> String))
-  (define (common-prefix strings)
-    "Return the longest prefix shared by all STRINGS, or an empty string if there are none."
+  (declare common-prefix (List String &key (:same? (Char * Char -> Boolean)) -> String))
+  (define (common-prefix strings &key (same? ==))
+    "Return the longest prefix shared by all STRINGS, or an empty string if there are none.
+If SAME? ignores differences between them, it's spelled as in the first string."
     (match strings
       ((Nil) "")
       ((Cons first rest)
        (str:substring first 0
-                      (fold ƒns.(shared-prefix-length first n s)
+                      (fold ƒns.(shared-prefix-length same? first n s)
                             (str:length first)
                             rest)))))
 
-  (declare complete-prefix (String * List String -> Optional #[String (List String)]))
-  (define (complete-prefix prefix names)
+  (declare complete-prefix (String * List String &key (:same? (Char * Char -> Boolean))
+                            -> Optional #[String (List String)]))
+  (define (complete-prefix prefix names &key (same? ==))
     "Extend PREFIX as far as the NAMES that start with it agree, or return None without a match.
 The second value lists the matching names, in order, when there are several to choose from."
-    (let matches = (filter ƒn.(string-prefix? prefix n) names))
+    (let matches = (filter ƒn.(string-prefix? prefix n :same? same?) names))
     (match matches
       ((Nil) None)
       ((Cons name (Nil)) (Some #[name Nil]))
-      (_ (Some #[(common-prefix matches) matches])))))
+      (_ (Some #[(common-prefix matches :same? same?) matches])))))
