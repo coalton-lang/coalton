@@ -700,19 +700,19 @@
             (send (input:IEvPaste (format nil "demo~C" #\Return)))
             (key input:KeyBackspace)
             (key input:KeyTab)
-            (key input:KeyTab)
+            (key input:KeyDown)
             (key (input:KeyChar #\Space))
-            (key input:KeyUp)
+            (send (input:IEvKey input:KeyTab input:ModShift))
             ;; Clicks and scrolling outside the form must not cancel or submit it, and
             ;; batched resizes must use each event's own dimensions.
             (send (input:IEvMouse input:MousePress input:MouseLeft 0 0))
             (send (input:IEvMouse input:MousePress input:MouseScrollDown 0 0))
             (send (input:IEvResize 80 24))
             (send (input:IEvPaste "work/"))
-            (key input:KeyTab)
+            (key input:KeyDown)
             (key input:KeyTab)
             (key (input:KeyChar #\Space))
-            (send (input:IEvMouse input:MousePress input:MouseLeft 36 15))
+            (send (input:IEvMouse input:MousePress input:MouseLeft 36 14))
             (send (input:IEvResize 20 12))
             (let* ((project (app::%coalton-optional-value-or-nil
                              (mine/app/dialogs:new-project-dialog terminal config #'%no-background)))
@@ -775,10 +775,10 @@
                                                     (values)))))))
                    (list (coalton-prelude:fst fields) (coalton-prelude:snd fields)))))
         (miser-thread:with-timeout 20
-          ;; The name starts at column 25 of row 10. Drag over "alpha" and copy it.
+          ;; The name starts at column 25 of row 9. Drag over "alpha" and copy it.
           (send (input:IEvPaste "alpha beta"))
-          (mouse input:MousePress 25 10)
-          (mouse input:MouseDrag 30 10)
+          (mouse input:MousePress 25 9)
+          (mouse input:MouseDrag 30 9)
           (key (input:KeyCtrl #\c) input:ModCtrl)
           ;; Type over "alpha", then cut "beta" and paste in its place.
           (key input:KeyHome input:ModShift)
@@ -788,10 +788,10 @@
           (key (input:KeyCtrl #\x) input:ModCtrl)
           (key (input:KeyCtrl #\v) input:ModCtrl)
           ;; Select "XYZ". A drag from outside the form must not extend that selection.
-          (mouse input:MousePress 27 10)
-          (mouse input:MouseDrag 30 10)
+          (mouse input:MousePress 27 9)
+          (mouse input:MouseDrag 30 9)
           (mouse input:MousePress 0 0)
-          (mouse input:MouseDrag 25 10)
+          (mouse input:MouseDrag 25 9)
           (key (input:KeyChar #\!))
           (key input:KeyDown)
           (key input:KeyHome input:ModShift)
@@ -811,18 +811,221 @@
           (let ((fields (let ((mine/app/find-clipboard:*clipboard-paste* nil))
                           (submitted-fields))))
             (%check (and (string= "typed" (first fields)) (plusp backgrounds))
-                    "A failed paste did not return to the dialog: ~S" fields)))))))
+                    "A failed paste did not return to the dialog: ~S" fields))
+          ;; This dialog keeps a list open below its text, which starts at column 13 of row 6.
+          ;; A drag that strays into the list goes on selecting. One that starts there doesn't.
+          (mouse input:MousePress 13 6)
+          (mouse input:MouseDrag 18 9)
+          (key (input:KeyChar #\x))
+          (mouse input:MousePress 15 6)
+          (mouse input:MouseDrag 19 6)
+          (mouse input:MousePress 14 8)
+          (mouse input:MouseDrag 13 8)
+          (key (input:KeyChar #\!))
+          (key input:KeyEnter)
+          (let ((path (app::%coalton-optional-value-or-nil
+                       (mine/app/dialogs:path-dialog terminal "Open" "File:" "alpha beta"
+                                                     (constantly coalton:True) #'%no-background))))
+            (%check (equal "x beta!" path) "Dragging over the list left ~S" path)))))))
+
+(defun check-form-path-list-browses-directories ()
+  (with-test-directory (directory)
+    (let* ((runtime (term::make-%terminal-input-runtime))
+           (terminal (%test-terminal 80 24 runtime))
+           (root (namestring directory))
+           (*standard-output* (make-broadcast-stream)))
+      (dolist (path '("start/alpha/" "start/beta/inner/" "start/beta/other/" "start/.hidden/"))
+        (ensure-directories-exist (merge-pathnames path directory)))
+      (%write-utf8-file (merge-pathnames "start/file.txt" directory) "")
+      (flet ((location (&rest events)
+               "Submit New Project after sending EVENTS to its Location, which starts at start/."
+               (dolist (event (append (list input:KeyDown) events (list input:KeyEnter)))
+                 (miser-concurrency:send-message
+                  (term::%terminal-input-runtime-mailbox runtime)
+                  (etypecase event
+                    (character (input:IEvKey (input:KeyChar event) input:ModNone))
+                    (cons (input:IEvMouse input:MousePress input:MouseLeft (first event) (second event)))
+                    (input:Key (input:IEvKey event input:ModNone)))))
+               (let ((path (coalton-prelude:snd
+                            (coalton-prelude:fst
+                             (app::%coalton-optional-value-or-nil
+                              (mine/app/dialogs:new-project-dialog
+                               terminal
+                               (mine/config/parser::%make-config
+                                (list ':project-roots (concatenate 'string root "start/")))
+                               #'%no-background))))))
+                 (%check (string= root path :end2 (min (length root) (length path)))
+                         "Browsing left ~S for ~S" root path)
+                 (subseq path (length root)))))
+        (loop :with (tab down up enter escape)
+                := (list input:KeyTab input:KeyDown input:KeyUp input:KeyEnter input:KeyEscape)
+              :for (expected . events)
+                :in `(;; Choose beta/ and then inner/. Enter with nothing chosen closes the list.
+                      ("start/beta/inner/" ,tab ,down ,down ,enter ,down ,enter ,enter)
+                      ;; Tab completes a name, goes into the only match, then steps through the rest.
+                      ("start/beta/other/" ,tab #\b ,tab ,tab ,tab ,enter ,enter)
+                      ;; ../ is above the first name.
+                      ("" ,tab ,down ,up ,enter ,enter)
+                      ("start/.hidden/" ,tab #\. ,tab ,enter)
+                      ;; While the list is open, Enter and Escape only close it.
+                      ("start/new" ,tab #\n #\e ,enter #\w)
+                      ("start/new" ,tab #\n ,escape #\e #\w)
+                      ;; Beside a name that doesn't exist yet, list the directory it would go in.
+                      ("start/alpha/" #\n #\e #\w ,tab ,down ,enter ,enter)
+                      ;; The list's border covers the Language selector, which must not change.
+                      ("start/alpha/" ,tab (30 11) ,down ,enter ,enter)
+                      ;; Open the list with the button beside the path. Double-click beta/, below ../
+                      ;; and alpha/, then inner/. The button closes the list again.
+                      ("start/beta/inner/" (68 10) (30 14) (30 14) (30 13) (30 13) (68 10))
+                      ;; With beta/ chosen, Create goes into it instead of using start/.
+                      ("start/beta/" ,tab (30 14) (32 16) ,enter))
+              :for actual := (miser-thread:with-timeout 5 (apply #'location events))
+              :do (%check (string= expected actual) "Browsing for ~S gave ~S" expected actual))))))
+
+(defun check-path-list-scrolls ()
+  (with-test-directory (directory)
+    (loop :for i :from 1 :to 12
+          :do (%write-utf8-file (merge-pathnames (format nil "n~2,'0D" i) directory) ""))
+    (%write-utf8-file (merge-pathnames ".hidden" directory) "")
+    (let* ((widget (mine/widget/input:input-widget-new "" mine/term/color:default-style
+                                                       mine/term/color:default-style))
+           (field (path:path-field-new widget (constantly coalton:True)))
+           (scr (mine/term/screen:screen-new 12 7))
+           (box (wt:Rect 0 0 12 7)))
+      (mine/widget/input:input-widget-set-text! widget (namestring directory))
+      (path:path-field-open! field)
+      (flet ((rows ()
+               "The first and last names drawn, and any that is highlighted."
+               (path:path-field-draw-list field scr box)
+               (loop :for y :from 1 :to 5
+                     :for name := (string-right-trim
+                                   " " (coerce (loop :for x :from 1 :below 10
+                                                     :collect (mine-tests/editor-layout::screen-cell-character
+                                                               scr x y))
+                                               'string))
+                     :when (or (= y 1) (= y 5))
+                       :collect name
+                     :when (equalp mine/term/color:selection-bg
+                                   (mine-tests/editor-layout::screen-cell-background scr 1 y))
+                       :collect (list name)))
+             (retype (name)
+               "Close the list and replace the text."
+               (path:path-field-close! field)
+               (mine/widget/input:input-widget-set-text! widget (concatenate 'string (namestring directory) name)))
+             (mouse (action button x y) (path:path-field-mouse! field box action button x y)))
+        ;; The list has 13 rows, starting with ../, and shows 5 at a time.
+        (loop :for (expected . step)
+                :in `((("../" "n04") . ,(lambda ()))
+                      (("n08" "n12" ("n12")) . ,(lambda () (path:path-field-key! field input:KeyUp input:ModNone)))
+                      (("n05" "n09") . ,(lambda () (mouse input:MousePress input:MouseScrollUp 2 2)))
+                      (("n05" ("n05") "n09") . ,(lambda () (path:path-field-key! field input:KeyDown input:ModNone)))
+                      ;; Press the top of the scrollbar and drag past its end.
+                      (("../" "n04") . ,(lambda () (mouse input:MousePress input:MouseLeft 10 1)))
+                      (("n08" "n12") . ,(lambda () (mouse input:MouseDrag input:MouseLeft 3 20)))
+                      ;; After the release, dragging leaves the list alone.
+                      (("n08" "n12") . ,(lambda ()
+                                          (mouse input:MouseRelease input:MouseLeft 3 20)
+                                          (mouse input:MouseDrag input:MouseLeft 3 1)))
+                      ;; Beside the name of a file, list its whole directory with the file highlighted.
+                      ;; Windows ignores the case of what was typed.
+                      (("n03" "n07" ("n07")) . ,(lambda ()
+                                                  (retype #+win32 "N07" #-win32 "n07")
+                                                  (path:path-field-open! field)))
+                      ;; Names that start with a dot appear beside one that does.
+                      (("../" (".hidden") "n03") . ,(lambda ()
+                                                      (retype ".hidden")
+                                                      (path:path-field-open! field)))
+                      ;; Tab lists only the names that fit, even when it completes one of them.
+                      (("zz" ("zz") "") . ,(lambda ()
+                                             (dolist (name '("zz" "zz.old"))
+                                               (%write-utf8-file (merge-pathnames name directory) ""))
+                                             (retype "z")
+                                             (path:path-field-key! field input:KeyTab input:ModNone))))
+              :do (funcall step)
+                  (let ((actual (rows)))
+                    (%check (equal expected actual) "Expected the list to show ~S, got ~S"
+                            expected actual)))))))
+
+(defun check-open-dialogs-list-names ()
+  (with-test-directory (directory)
+    (let* ((runtime (term::make-%terminal-input-runtime))
+           (terminal (%test-terminal 80 24 runtime))
+           (state (%test-state))
+           (*default-pathname-defaults* directory)
+           (*standard-output* (make-broadcast-stream)))
+      (dolist (path '("notes.txt" "notes.txt.old" "sub/deep.txt"))
+        (ensure-directories-exist path)
+        (%write-utf8-file path path))
+      (%write-utf8-file "sub/mine-open-demo.asd" "(asdf:defsystem \"mine-open-demo\")")
+      (labels ((send (events)
+                 (dolist (event events)
+                   (etypecase event
+                     (string (send (coerce event 'list)))
+                     (character (send (list (input:KeyChar event))))
+                     (cons (miser-concurrency:send-message
+                            (term::%terminal-input-runtime-mailbox runtime)
+                            (input:IEvMouse input:MousePress input:MouseLeft (first event) (second event))))
+                     (input:Key (miser-concurrency:send-message
+                                 (term::%terminal-input-runtime-mailbox runtime)
+                                 (input:IEvKey event input:ModNone))))))
+               (listed (x)
+                 "The names in the last list drawn, whose first row is 8."
+                 (loop :for y :from 8 :below 16
+                       :for name := (string-right-trim
+                                     " " (coerce (loop :for column :from x :below 73
+                                                       :collect (mine-tests/editor-layout::screen-cell-character
+                                                                 (%test-screen terminal) column y))
+                                                 'string))
+                       :unless (string= name "") :collect name))
+               (relative (path)
+                 ;; Dialogs start from the truename of the working directory.
+                 (and path (enough-namestring path (truename directory))))
+               (open-file (&rest events)
+                 (send events)
+                 (miser-thread:with-timeout 5
+                   (app::prompt-open-file! state terminal :from-cwd coalton:True))
+                 (let ((buffer (%test-current-buffer state)))
+                   (relative (and buffer (app::%coalton-optional-value-or-nil (buf:buffer-path buffer)))))))
+        ;; The list is there without asking for it, so Escape cancels at once.
+        (%check (null (open-file input:KeyEscape)) "Cancelling New/Open File opened a file")
+        (%check (equal '("../" "notes.txt" "notes.txt.old" "sub/") (listed 14))
+                "New/Open File listed ~S" (listed 14))
+        (loop :for (expected . events)
+                :in `(;; A stray click must not lose the path. Double-click sub/, then the first file in it.
+                      ("sub/deep.txt" (0 0) (14 11) (14 11) (14 9) (14 9))
+                      ;; Open takes the chosen name.
+                      ("notes.txt" (14 9) (32 17))
+                      ;; Enter opens the name that was typed, even if it starts another name.
+                      ("note" "note" ,input:KeyEnter)
+                      ;; Tab completes the name of a file without opening it.
+                      ("note" "notes.txt.o" ,input:KeyTab ,input:KeyEscape)
+                      ;; Tab completes to notes.txt, and the next name down replaces it.
+                      ("notes.txt.old" "no" ,input:KeyTab ,input:KeyDown ,input:KeyEnter)
+                      ;; Clicking the text drops the highlight, so Enter opens what was typed.
+                      ("not" "not" ,input:KeyDown (20 6) ,input:KeyEnter))
+              :for actual := (apply #'open-file events)
+              :do (%check (string= expected actual) "Expected ~S to open ~S, got ~S" events expected actual))
+        ;; Open Project offers only folders and .asd files.
+        (flet ((open-project (&rest events)
+                 (send events)
+                 (miser-thread:with-timeout 5
+                   (app::dispatch-menu-action! state terminal mine/pane/menubar:ActionOpenProject))
+                 (relative (app::%coalton-optional-value-or-nil
+                            (coalton/cell:read (get-project-asd-path-cell state))))))
+          (%check (null (open-project input:KeyEscape)) "Cancelling Open Project opened a project")
+          (%check (equal '("../" "sub/") (listed 22)) "Open Project listed ~S" (listed 22))
+          (let ((opened (open-project '(22 9) '(22 9) '(22 9) '(22 9))))
+            (%check (equal "sub/mine-open-demo.asd" opened) "Open Project opened ~S" opened)))))))
 
 (defun check-typed-paths-expand-home ()
   (let* ((runtime (term::make-%terminal-input-runtime))
          (terminal (%test-terminal 80 24 runtime))
          (state (%test-state))
-         (handler (app::make-handler state terminal))
          (home (namestring (user-homedir-pathname)))
          (*standard-output* (make-broadcast-stream)))
     (labels ((home (path) (concatenate 'string home path))
              (events (path)
-               "Replace the text of the current field or prompt with PATH."
+               "Replace the text of the current field with PATH."
                (list (input:IEvKey input:KeyHome input:ModShift) (input:IEvPaste path)))
              (send (&rest events)
                (dolist (event events)
@@ -847,9 +1050,9 @@
                          (equal (list asd output log-path) (mapcar #'home '("a.asd" "b" "c")))))
                       ((coalton:None) coalton:False)))
                   "Build Executable did not expand ~~/ in ~S" result))
-        (app::prompt-open-file! state)
-        (mapc handler (events "~/mine-has-no-such-file.txt"))
-        (funcall handler (key input:KeyEnter))
+        (apply #'send (events "~/mine-has-no-such-file.txt"))
+        (send (key input:KeyEnter))
+        (app::prompt-open-file! state terminal)
         (let ((path (app::%coalton-optional-value-or-nil
                      (buf:buffer-path (%test-current-buffer state)))))
           (%check (equal (home "mine-has-no-such-file.txt") path)
@@ -908,10 +1111,10 @@
                    (cond
                      ((eq toggle ':click)
                       (miser-concurrency:send-message
-                       mailbox (input:IEvMouse input:MousePress input:MouseLeft 32 16)))
+                       mailbox (input:IEvMouse input:MousePress input:MouseLeft 32 15)))
                      ((eq toggle ':strip)
                       (miser-concurrency:send-message
-                       mailbox (input:IEvMouse input:MousePress input:MouseLeft 32 17))
+                       mailbox (input:IEvMouse input:MousePress input:MouseLeft 32 16))
                       (key input:KeyRight))
                      (toggle
                       (dotimes (i 4) (key input:KeyDown))
@@ -1294,6 +1497,9 @@
                   check-compact-compiler-selectors
                   check-project-form-navigation
                   check-dialog-fields-select-and-copy
+                  check-form-path-list-browses-directories
+                  check-path-list-scrolls
+                  check-open-dialogs-list-names
                   check-typed-paths-expand-home
                   check-alert-copies-the-whole-message
                   check-build-saves-the-confirmed-project
