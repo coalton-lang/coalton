@@ -10,8 +10,7 @@
    (#:unify #:coalton-impl/typechecker/unify)
    (#:util #:coalton-impl/util))
   (:export
-   #:lisp-type
-   #:expand-transparent))
+   #:lisp-type))
 
 (in-package #:coalton-impl/typechecker/lisp-type)
 
@@ -30,8 +29,13 @@
       1))
 
 (defun lisp-type (ty env &optional pending-representations)
-  "Return a Lisp type containing every representation of TY. PENDING-REPRESENTATIONS
-maps names in the SCC being defined to their known Lisp types, or * if not yet known."
+  "Return a Lisp type containing every representation of TY. The second value
+is :NATIVE for an explicit native representation, :UNKNOWN for an unresolved
+representation, and NIL for one chosen by Coalton. Transparent types inherit
+the representation of their field.
+
+PENDING-REPRESENTATIONS maps names in the SCC being defined to their known
+Lisp types, or * if not yet known."
   (labels
       ((representation (ty seen &optional storage-p)
          ;; A value bound of T is not a storage specifier. Use * for unknown
@@ -45,7 +49,7 @@ maps names in the SCC being defined to their known Lisp types, or * if not yet k
                 (cond
                   ((or (null name) (and pending (eq (cdr pending) '*)))
                    (if storage-p '* t))
-                  (pending (cdr pending))
+                  (pending (values (cdr pending) ':unknown))
                   ((eq head *keyword-frame-type*)
                    'list)
                   ((function-type-p ty)
@@ -66,11 +70,14 @@ maps names in the SCC being defined to their known Lisp types, or * if not yet k
                      (cond
                        ((null entry)
                         ;; Compiler-generated nominal Lisp types.
-                        name)
-                       ((and (type-entry-newtype entry)
-                             (not storage-p)
-                             (= (length args) (length (type-entry-tyvars entry))))
-                        (transparent-representation ty entry seen))
+                        (values name ':unknown))
+                       ((type-entry-newtype entry)
+                        (if (and (not storage-p)
+                                 (= (length args) (length (type-entry-tyvars entry))))
+                            (transparent-representation ty entry seen)
+                            (values (type-entry-runtime-type entry) ':unknown)))
+                       ((typep (type-entry-explicit-repr entry) '(cons (eql :native)))
+                        (values (type-entry-runtime-type entry) ':native))
                        (t
                         (type-entry-runtime-type entry)))))))))
            (function-ty 'function)
@@ -94,25 +101,19 @@ maps names in the SCC being defined to their known Lisp types, or * if not yet k
            (t (util:coalton-bug "Unable to produce lisp type for ~S" ty))))
 
        (transparent-representation (ty entry seen)
-         (multiple-value-bind (field seen) (expand-transparent ty entry env seen)
-           (if field
-               (representation field seen)
-               t))))
-    (representation ty nil)))
-
-(defun expand-transparent (ty entry env seen)
-  "Return the field type of TY, an instance of the transparent type ENTRY, and
-SEEN extended with this expansion. Return NIL when the expansion would not
-shrink: this permits e.g. (Id (Id F64)), but stops direct, mutual and growing
-recursive expansions, even when the indices change at every step."
-  (let* ((name (type-entry-name entry))
-         (size (application-size ty))
-         (previous (assoc name seen)))
-    (unless (and previous (>= size (cdr previous)))
-      (let* ((constructor (first (type-entry-constructors entry)))
-             (signature (qualified-ty-type (fresh-inst (lookup-value-type env constructor))))
-             (field (function-type-from signature)))
-        (multiple-value-bind (subs possible-p)
-            (unify:try-unify nil (function-return-type signature) ty ':all)
-          (values (if possible-p (subs:apply-substitution subs field) field)
-                  (acons name size seen)))))))
+         ;; Permit e.g. (Id (Id F64)), but stop direct, mutual and growing
+         ;; recursive expansions, even when the indices change at every step.
+         (let* ((name (type-entry-name entry))
+                (size (application-size ty))
+                (previous (assoc name seen)))
+           (when (and previous (>= size (cdr previous)))
+             (return-from transparent-representation t))
+           (let* ((constructor (first (type-entry-constructors entry)))
+                  (signature (qualified-ty-type (fresh-inst (lookup-value-type env constructor))))
+                  (field (function-type-from signature)))
+             (multiple-value-bind (subs possible-p)
+                 (unify:try-unify nil (function-return-type signature) ty ':all)
+               (representation (if possible-p (subs:apply-substitution subs field) field)
+                               (acons name size seen)))))))
+    (multiple-value-bind (type origin) (representation ty nil)
+      (values type (or origin (and (eq type t) ':unknown))))))
