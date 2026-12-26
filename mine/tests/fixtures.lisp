@@ -57,6 +57,18 @@
   (list (namestring (miser-sys:executable-pathname))
         (list "-e" (with-standard-io-syntax (prin1-to-string form)))))
 
+(defun %test-clipboard-copy (path)
+  "A copy command that adds each copied line to the file at PATH."
+  (%test-clipboard-command
+   `(with-open-file (*standard-output* ,(namestring path) :direction ':output :if-exists ':append
+                                                          :if-does-not-exist ':create)
+      (write-line (read-line)))))
+
+(defun %no-background (terminal)
+  "Draw nothing behind a dialog."
+  (declare (ignore terminal))
+  (values))
+
 (defun %random-name-suffix ()
   "A random 64-bit integer from the operating system, to make the names of temporary files and directories unique."
   (coalton:coalton (coalton/random:draw-u64! (coalton/random:make-os-entropy))))
