@@ -813,6 +813,48 @@
             (%check (and (string= "typed" (first fields)) (plusp backgrounds))
                     "A failed paste did not return to the dialog: ~S" fields)))))))
 
+(defun check-typed-paths-expand-home ()
+  (let* ((runtime (term::make-%terminal-input-runtime))
+         (terminal (%test-terminal 80 24 runtime))
+         (state (%test-state))
+         (handler (app::make-handler state terminal))
+         (home (namestring (user-homedir-pathname)))
+         (*standard-output* (make-broadcast-stream)))
+    (labels ((home (path) (concatenate 'string home path))
+             (events (path)
+               "Replace the text of the current field or prompt with PATH."
+               (list (input:IEvKey input:KeyHome input:ModShift) (input:IEvPaste path)))
+             (send (&rest events)
+               (dolist (event events)
+                 (miser-concurrency:send-message (term::%terminal-input-runtime-mailbox runtime) event)))
+             (key (key) (input:IEvKey key input:ModNone)))
+      (miser-thread:with-timeout 5
+        (send (key input:KeyDown))
+        (apply #'send (events "~/work/"))
+        (send (key input:KeyEnter))
+        (let ((project (app::%coalton-optional-value-or-nil
+                        (mine/app/dialogs:new-project-dialog
+                         terminal (mine/config/parser:default-config) #'%no-background))))
+          (%check (string= (home "work/") (coalton-prelude:snd (coalton-prelude:fst project)))
+                  "New Project did not expand ~~/ in ~S" project))
+        (send (key input:KeyEnter))
+        (let ((result (mine/app/dialogs:build-form-dialog terminal "~/a.asd" "~/b" "~/c" "a::main"
+                                                          #'%no-background)))
+          (%check (coalton:coalton
+                    (coalton:match (coalton:lisp (coalton:-> coalton:Optional mine/app/dialogs:BuildForm) () result)
+                      ((coalton:Some (mine/app/dialogs:BuildForm asd output log-path coalton:_ coalton:_ coalton:_))
+                       (coalton:lisp (coalton:-> coalton:Boolean) (asd output log-path)
+                         (equal (list asd output log-path) (mapcar #'home '("a.asd" "b" "c")))))
+                      ((coalton:None) coalton:False)))
+                  "Build Executable did not expand ~~/ in ~S" result))
+        (app::prompt-open-file! state)
+        (mapc handler (events "~/mine-has-no-such-file.txt"))
+        (funcall handler (key input:KeyEnter))
+        (let ((path (app::%coalton-optional-value-or-nil
+                     (buf:buffer-path (%test-current-buffer state)))))
+          (%check (equal (home "mine-has-no-such-file.txt") path)
+                  "Open File opened ~S" path))))))
+
 (defun check-alert-copies-the-whole-message ()
   (with-test-directory (directory)
     (let* ((runtime (term::make-%terminal-input-runtime))
@@ -1252,6 +1294,7 @@
                   check-compact-compiler-selectors
                   check-project-form-navigation
                   check-dialog-fields-select-and-copy
+                  check-typed-paths-expand-home
                   check-alert-copies-the-whole-message
                   check-build-saves-the-confirmed-project
                   check-runtime-inflation-failure
