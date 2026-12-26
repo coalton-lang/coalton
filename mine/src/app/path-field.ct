@@ -1,0 +1,287 @@
+(cl:defpackage #:mine/app/path-field
+  (:use #:coalton #:coalton-prelude)
+  (:local-nicknames
+   (#:cell #:coalton/cell)
+   (#:list #:coalton/list)
+   (#:vec #:coalton/vector)
+   (#:screen #:mine/term/screen)
+   (#:input #:mine/term/input)
+   (#:color #:mine/term/color)
+   (#:wt #:mine/widget/types)
+   (#:render #:mine/widget/render)
+   (#:widget-input #:mine/widget/input)
+   (#:comp #:mine/app/completion))
+  (:export
+   #:PathField
+   #:path-field-new
+   #:path-field-path
+   #:path-field-open? #:path-field-open! #:path-field-close!
+   #:PathOutcome #:PathIgnored #:PathListed #:PathFinished
+   #:path-field-key! #:path-field-mouse!
+   #:path-field-height #:path-field-draw-list))
+
+(in-package #:mine/app/path-field)
+
+(coalton-toplevel
+
+  ;;; A list hangs below the text of a path. It shows the names in the
+  ;;; directory typed so far, and choosing a directory lists that one next.
+
+  (define-struct PathField
+    "The text of a path and a list of names to continue it with."
+    (path-input    widget-input:InputWidget)
+    ;; Which names to offer.
+    (path-entry?   (String -> Boolean))
+    ;; The text whose names are listed, or None while the list is closed.
+    (path-listed   (Cell (Optional String)))
+    ;; The last directory read, so that typing a name in the list doesn't read it again.
+    (path-read     (Cell (Optional #[String (List String)])))
+    (path-rows     (Cell (Vector String)))
+    (path-chosen   (Cell (Optional UFix)))
+    (path-scroll   (Cell UFix))
+    (path-grabbed? (Cell Boolean)))
+
+  (repr :enum)
+  (define-type PathOutcome
+    "What a key or mouse event did to the list."
+    PathIgnored "The event is not for the list."
+    PathListed "The list handled the event."
+    PathFinished "The list handled the event, and the path now names a file.")
+
+  (declare path-field-new (widget-input:InputWidget * (String -> Boolean) -> PathField))
+  (define (path-field-new iw entry?)
+    "Offer the names satisfying ENTRY? for the path in IW. The list starts closed."
+    (PathField iw entry? (cell:new None) (cell:new None) (cell:new (vec:new))
+               (cell:new None) (cell:new 0) (cell:new False)))
+
+  (declare %text (PathField -> String))
+  (define (%text pf)
+    (widget-input:input-widget-text (.path-input pf)))
+
+  (declare path-field-path (PathField -> String))
+  (define (path-field-path pf)
+    "Return the path, with ~/ expanded."
+    (comp:expand-home (%text pf)))
+
+  ;;; Listing names
+
+  (define up "../")
+
+  (declare %names! (PathField * String -> List String))
+  (define (%names! pf directory)
+    "Return every name to offer in DIRECTORY."
+    (match (cell:read (.path-read pf))
+      ((Some #[read names])
+       (when (== read directory) (return names)))
+      ((None) (values)))
+    (let names = (filter (.path-entry? pf) (comp:directory-names directory)))
+    (cell:write! (.path-read pf) (Some #[directory names]))
+    names)
+
+  (declare %list! (PathField * String * List String * Optional String -> Void))
+  (define (%list! pf directory names chosen)
+    "List all of the NAMES in DIRECTORY below ../, with the name CHOSEN."
+    (%show! pf (if (some? (comp:parent-directory directory)) (Cons up names) names) chosen))
+
+  (declare %show! (PathField * List String * Optional String -> Void))
+  (define (%show! pf names chosen)
+    (let rows = (the (Vector String) (into names)))
+    (cell:write! (.path-listed pf) (Some (%text pf)))
+    (cell:write! (.path-rows pf) rows)
+    (cell:write! (.path-chosen pf) (>>= chosen ƒn.(vec:find-elem n rows)))
+    (cell:write! (.path-scroll pf) 0)
+    (values))
+
+  (declare %list-matches! (PathField -> Void))
+  (define (%list-matches! pf)
+    "List the names that fit the text."
+    (let #[directory name] = (comp:split-path (%text pf)))
+    (let names = (comp:matching-names name (%names! pf directory)))
+    (if (== name "")
+        (%list! pf directory names None)
+        (%show! pf names None)))
+
+  (declare %rows! (PathField -> Vector String))
+  (define (%rows! pf)
+    "Return the rows of the list. If it's open and the text has changed, list the names that fit now."
+    (match (cell:read (.path-listed pf))
+      ((Some text) (unless (== text (%text pf)) (%list-matches! pf)))
+      ((None) (values)))
+    (cell:read (.path-rows pf)))
+
+  (declare path-field-open? (PathField -> Boolean))
+  (define (path-field-open? pf)
+    (some? (cell:read (.path-listed pf))))
+
+  (declare path-field-open! (PathField -> Void))
+  (define (path-field-open! pf)
+    "List the names that fit the text. If it already names a file, or one that doesn't exist
+yet, list the whole directory instead so there's something to choose from."
+    (let #[directory name] = (comp:split-path (%text pf)))
+    (let names = (%names! pf directory))
+    (if (or (list:member name names) (list:null? (comp:matching-names name names)))
+        (%list! pf directory (comp:matching-names "" names) (Some name))
+        (%list-matches! pf)))
+
+  (declare path-field-close! (PathField -> Void))
+  (define (path-field-close! pf)
+    "Close the list. The directory is read again the next time it's needed."
+    (cell:write! (.path-listed pf) None)
+    (cell:write! (.path-read pf) None)
+    (cell:write! (.path-rows pf) (vec:new))
+    (cell:write! (.path-chosen pf) None)
+    (values))
+
+  ;;; Choosing names
+
+  (declare %choose! (PathField * Boolean -> Void))
+  (define (%choose! pf forward?)
+    "Choose the next or previous row, wrapping around the ends."
+    (let rows = (cell:read (.path-rows pf)))
+    (let count = (vec:length rows))
+    (when (> count 0)
+      ;; Start at the first name in view, rather than by offering to leave.
+      (let start = (if (and (> count 1) (== (vec:index-unsafe 0 rows) up)) 1 0))
+      (cell:write! (.path-chosen pf)
+                   (Some (match #[(cell:read (.path-chosen pf)) forward?]
+                           (#[(Some row) (True)] (mod (+ row 1) count))
+                           (#[(Some row) (False)] (mod (+ row (- count 1)) count))
+                           (#[(None) (True)] (max start (cell:read (.path-scroll pf))))
+                           (#[(None) (False)] (- count 1)))))
+      (values)))
+
+  (declare %take! (PathField * UFix -> PathOutcome))
+  (define (%take! pf row)
+    "Continue the path with the name in ROW."
+    (let #[directory _] = (comp:split-path (%text pf)))
+    (let name = (vec:index-unsafe row (cell:read (.path-rows pf))))
+    (let path = (if (== name up)
+                    (with-default directory (comp:parent-directory directory))
+                    (<> directory name)))
+    (widget-input:input-widget-set-text! (.path-input pf) path)
+    (if (comp:directory-entry? name) PathListed PathFinished))
+
+  (declare %complete! (PathField -> PathOutcome))
+  (define (%complete! pf)
+    "Complete the name as far as the names offered agree. If that adds nothing, open the
+list or choose the next name in it."
+    (let open? = (path-field-open? pf))
+    (let #[directory name] = (comp:split-path (%text pf)))
+    (let #[completed matches] =
+      (with-default #[name Nil] (comp:complete-name name (%names! pf directory))))
+    (cond
+      ;; Show what's in a directory before going into the only one there.
+      ((or (== completed name) (and (== name "") (not open?)))
+       (if open? (%choose! pf True) (path-field-open! pf))
+       PathListed)
+      (True
+       (widget-input:input-widget-set-text! (.path-input pf) (<> directory completed))
+       (cond
+         ((and (list:null? matches) (not (comp:directory-entry? completed))) PathFinished)
+         (True
+          (unless open? (path-field-open! pf))
+          PathListed)))))
+
+  (declare path-field-key! (PathField * input:Key * input:Modifier -> PathOutcome))
+  (define (path-field-key! pf key modifier)
+    "Complete the path or choose from the list, which Tab opens."
+    (%rows! pf)
+    (let open? = (path-field-open? pf))
+    (let choose = (fn (forward?)
+                    (cond
+                      (open? (%choose! pf forward?) PathListed)
+                      (True PathIgnored))))
+    (match key
+      ((input:KeyTab)
+       (if (== modifier input:ModShift) (choose False) (%complete! pf)))
+      ((input:KeyDown) (choose True))
+      ((input:KeyUp) (choose False))
+      ((input:KeyEnter)
+       (match (cell:read (.path-chosen pf))
+         ((Some row) (%take! pf row))
+         ((None) PathIgnored)))
+      (_ PathIgnored)))
+
+  ;;; Drawing the list, and the mouse
+
+  (declare path-field-height (PathField * UFix -> UFix))
+  (define (path-field-height pf available)
+    "Return how many of the AVAILABLE rows to draw the list in. An empty list says so in one."
+    (min available (max 1 (min 8 (vec:length (%rows! pf))))))
+
+  (declare %scrolls? (Vector String * wt:Rect -> Boolean))
+  (define (%scrolls? rows rect)
+    (> (vec:length rows) (.rect-height rect)))
+
+  (declare %scroll-to! (PathField * wt:Rect * UFix -> Void))
+  (define (%scroll-to! pf rect offset)
+    "Scroll the list drawn in RECT, leaving no row chosen that could be out of view."
+    (let rows = (cell:read (.path-rows pf)))
+    (when (%scrolls? rows rect)
+      (cell:write! (.path-chosen pf) None)
+      (cell:write! (.path-scroll pf) (min offset (- (vec:length rows) (.rect-height rect))))
+      (values)))
+
+  (declare path-field-mouse!
+    (PathField * wt:Rect * input:MouseAction * input:MouseButton * UFix * UFix -> PathOutcome))
+  (define (path-field-mouse! pf rect action button col row)
+    "Take the name clicked in the list drawn in RECT, or scroll with the wheel or scrollbar."
+    (let rows = (%rows! pf))
+    (let count = (vec:length rows))
+    (let height = (.rect-height rect))
+    (let top = (.rect-y rect))
+    (let scroll = (cell:read (.path-scroll pf)))
+    (let inside? = (wt:rect-contains? rect col row))
+    (let drag-to! =
+      (fn (row)
+        (let offset = (if (> row top) (min (- row top) (if (> height 0) (- height 1) 0)) 0))
+        (%scroll-to! pf rect (render:scrollbar-offset-at offset count height))
+        PathListed))
+    (match #[action button]
+      (#[(input:MousePress) (input:MouseLeft)]
+       (let scrollbar? = (and inside? (and (%scrolls? rows rect)
+                                           (== col (- (+ (.rect-x rect) (.rect-width rect)) 1)))))
+       (cell:write! (.path-grabbed? pf) scrollbar?)
+       (cond
+         ((not inside?) PathIgnored)
+         (scrollbar? (drag-to! row))
+         ((< (+ scroll (- row top)) count) (%take! pf (+ scroll (- row top))))
+         (True PathListed)))
+      (#[(input:MouseDrag) (input:MouseLeft)]
+       (if (cell:read (.path-grabbed? pf)) (drag-to! row) PathIgnored))
+      (#[(input:MousePress) (input:MouseScrollUp)]
+       (unless inside? (return PathIgnored))
+       (%scroll-to! pf rect (if (> scroll 3) (- scroll 3) 0))
+       PathListed)
+      (#[(input:MousePress) (input:MouseScrollDown)]
+       (unless inside? (return PathIgnored))
+       (%scroll-to! pf rect (+ scroll 3))
+       PathListed)
+      (_ PathIgnored)))
+
+  (declare path-field-draw-list (PathField * screen:Screen * wt:Rect -> Void))
+  (define (path-field-draw-list pf scr rect)
+    "Draw the list in RECT with the chosen row in view, and a scrollbar if some rows don't fit."
+    (let rows = (%rows! pf))
+    (let count = (vec:length rows))
+    (let (wt:Rect x y w h) = rect)
+    (when (or (== w 0) (== h 0)) (return (values)))
+    (let chosen = (cell:read (.path-chosen pf)))
+    (let kept = (min (cell:read (.path-scroll pf)) (if (> count h) (- count h) 0)))
+    (let scroll = (match chosen
+                    ((Some row) (max (if (>= row h) (- (+ row 1) h) 0) (min kept row)))
+                    ((None) kept)))
+    (cell:write! (.path-scroll pf) scroll)
+    (let style = ƒf.(color:Style f color:panel-bg color:AttrNone))
+    (render:fill-rect scr rect #\Space (style color:text-fg))
+    (when (== count 0)
+      (render:draw-text-clipped scr rect "No matches" y x (style color:text-dimmer-fg)))
+    (let row-w = (if (%scrolls? rows rect) (- w 1) w))
+    (for ((i 0 (+ i 1))) :repeat (min h (- count scroll))
+      (let row = (+ scroll i))
+      (comp:draw-candidate scr (wt:Rect x (+ y i) row-w 1)
+                           (comp:Candidate (vec:index-unsafe row rows) "" "")
+                           (== chosen (Some row))))
+    (render:draw-scrollbar scr (- (+ x w) 1) y h count scroll
+                           (color:Style color:scrollbar-track-fg color:scrollbar-track-bg color:AttrNone)
+                           (color:Style color:scrollbar-thumb-fg color:scrollbar-track-bg color:AttrNone))))

@@ -9,8 +9,8 @@
 (defun candidates (&rest names)
   (mapcar (lambda (name) (completion:Candidate name "function" "")) names))
 
-(defun check-path-completion (complete text expected &rest candidates)
-  (let ((result (funcall complete text)))
+(defun check-path-completion (entry? text expected &rest candidates)
+  (let ((result (completion:complete-path entry? text)))
     (assert (equal expected (coalton-prelude:fst result)))
     (assert (equal candidates (coalton-prelude:snd result)))))
 
@@ -19,33 +19,46 @@
     (let ((*default-pathname-defaults* directory))
       (ensure-directories-exist "sample/src-two/")
       (ensure-directories-exist "sample/src-one/")
+      (ensure-directories-exist "sample/.hidden/")
       (dolist (name '("sample/stuff.txt" "sample/src.ASD"))
         (with-open-file (stream name :direction :output :if-exists :error)))
-      (check-path-completion #'completion:complete-directory-path "sample/s" "sample/src-"
+      (check-path-completion #'completion:directory-entry? "sample/s" "sample/src-"
                              "src-one/" "src-two/")
-      (check-path-completion #'completion:complete-project-path "sample/s" "sample/src"
+      (check-path-completion #'completion:project-entry? "sample/s" "sample/src"
                              "src-one/" "src-two/" "src.ASD")
-      (check-path-completion #'completion:complete-file-path "sample/s" "sample/s"
+      (check-path-completion (constantly coalton:True) "sample/s" "sample/s"
                              "src-one/" "src-two/" "src.ASD" "stuff.txt")
-      (check-path-completion #'completion:complete-directory-path "sample/st" "sample/st")
+      (check-path-completion #'completion:directory-entry? "sample/st" "sample/st")
       ;; Windows separates names with backslashes too, and ignores their case.
       #+win32
       (progn
-        (check-path-completion #'completion:complete-file-path "SAMPLE\\ST" "SAMPLE/stuff.txt")
-        (check-path-completion #'completion:complete-project-path "sample\\SR" "sample/src"
+        (check-path-completion (constantly coalton:True) "SAMPLE\\ST" "SAMPLE/stuff.txt")
+        (check-path-completion #'completion:project-entry? "sample\\SR" "sample/src"
                                "src-one/" "src-two/" "src.ASD"))
       #-win32
       (dolist (path '("sample/S" "sample\\s"))
-        (check-path-completion #'completion:complete-file-path path path))
-      (check-path-completion #'completion:complete-directory-path "sam" "sample/")
-      (check-path-completion #'completion:complete-project-path "sample/src." "sample/src.ASD")
+        (check-path-completion (constantly coalton:True) path path))
+      (check-path-completion #'completion:directory-entry? "sam" "sample/")
+      (check-path-completion #'completion:project-entry? "sample/src." "sample/src.ASD")
+      ;; Offer a name that starts with a dot only once the dot is typed.
+      (check-path-completion #'completion:directory-entry? "sample/" "sample/src-"
+                             "src-one/" "src-two/")
+      (check-path-completion #'completion:directory-entry? "sample/." "sample/.hidden/")
+      ;; Going up removes a name, or adds ../ where there's none to remove. A root has no parent.
+      (loop :for (directory expected)
+              :in `(("a/b/" "a/") ("a/" "") ("" "../") ("../" "../../") ("./" "../") ("a/./" "")
+                    ("~/" ,(namestring (uiop:pathname-parent-directory-pathname (user-homedir-pathname))))
+                    ("/" nil) #+win32 ("X:/" nil))
+            :for parent := (completion:parent-directory directory)
+            :do (assert (equal expected (unless (coalton-impl/runtime/optional:cl-none-p parent)
+                                          (coalton-impl/runtime/optional:unwrap-cl-some parent)))))
       ;; Reach the fixture through ~/ without creating anything in the user's home.
       (let ((home (user-homedir-pathname)))
         (when (equal (uiop:pathname-root home) (uiop:pathname-root directory))
           (let ((prefix (format nil "~~/~{../~*~}~A"
                                 (rest (pathname-directory home))
                                 (uiop:unix-namestring (uiop:relativize-pathname-directory directory)))))
-            (check-path-completion #'completion:complete-directory-path
+            (check-path-completion #'completion:directory-entry?
                                    (concatenate 'string prefix "sam")
                                    (concatenate 'string prefix "sample/"))))))))
 

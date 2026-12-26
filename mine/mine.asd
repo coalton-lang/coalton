@@ -126,10 +126,13 @@
                  (:ct-file "input")
                  (:ct-file "spinner")))
 
-   ;; Incremental Find model shared by the editor and minibuffer
-   (:module "app-find"
+   ;; Find and path completion, which the panes share with the application
+   (:module "app-shared"
     :pathname "app"
-    :components ((:ct-file "find")))
+    :serial t
+    :components ((:ct-file "find")
+                 (:ct-file "completion")
+                 (:ct-file "path-field")))
 
    ;; Pane implementations (depends on syntax/lexer, syntax/highlight)
    (:module "pane"
@@ -157,8 +160,7 @@
    ;; Application entry point
    (:module "app"
     :serial t
-    :components ((:ct-file "completion")
-                 (:ct-file "setup")
+    :components ((:ct-file "setup")
                  (:ct-file "help")
                  (:ct-file "tutorial")
                  (:file "find-clipboard")

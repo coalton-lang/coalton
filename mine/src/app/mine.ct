@@ -1738,7 +1738,6 @@ Uses the preceding (in-package ...) form to determine the compilation package."
   (define (build-executable! st term)
     (let project = (coalton/optional:from-some-or "" (cell:read (.ms-project-asd-path st))))
     (let system = (coalton/optional:from-some-or "" (cell:read (.ms-project-system st))))
-    (render-app st term)
     (match (build:prompt term project system ƒt.(render-app st t))
       ((None) (status:statusbar-set-message! (.ms-status st) "Build cancelled"))
       ((Some (dialogs:BuildForm asd output logf entry mode level))
@@ -3131,12 +3130,8 @@ Return False on cancellation or after reporting a failed save."
       (match path
         ((Some p) (lisp (-> String) (p) (cl:namestring (uiop:pathname-directory-pathname p))))
         ((None) (lisp (-> String) () (cl:namestring (cl:truename "."))))))
-    (mini:minibuffer-prompt-with-completion! (.ms-minibuffer st)
-                                             "Open File: " start-dir
-                                             ƒp.(open-loose-file! st (complete:expand-home p))
-                                             complete:complete-file-path)
-    (mini:minibuffer-set-footer-hint! (.ms-minibuffer st)
-                                      "Tab to complete, Enter to open, Ctrl+g to cancel"))
+    (mini:minibuffer-prompt-path! (.ms-minibuffer st) "Open File: " start-dir (const True)
+                                  ƒp.(open-loose-file! st p)))
 
   (declare toggle-repl! (MineState * term:Terminal -> Void))
   (define (toggle-repl! st term)
@@ -3567,8 +3562,6 @@ Enter or Space inserts the matching Unicode character at the cursor."
                                          ƒt.(render-app st t))
            (return (values)))
          files)))
-    (render-app st term)
-    (term:terminal-flush term)
     (match (dialogs:new-project-dialog term (.ms-config st) ƒt.(render-app st t))
       ((Some #[#[name location] #[is-coalton graphics]])
        (when (%save-documents! st term unsaved)
@@ -3639,13 +3632,10 @@ Enter or Space inserts the matching Unicode character at the cursor."
       ((menubar:ActionQuit) (try-quit! st term))
       ((menubar:ActionNewProject) (new-project! st term))
       ((menubar:ActionOpenProject)
-       (let default-dir = (dialogs:new-project-default-location (.ms-config st)))
-       (mini:minibuffer-prompt-with-completion! (.ms-minibuffer st)
-                                                "Open Project (.asd): " default-dir
-                                                ƒp.(open-project-selection! st (complete:expand-home p))
-                                                complete:complete-project-path)
-       (mini:minibuffer-set-footer-hint! (.ms-minibuffer st)
-                                         "Tab to complete, Enter to open, Ctrl+g to cancel"))
+       (mini:minibuffer-prompt-path! (.ms-minibuffer st) "Open Project (.asd): "
+                                     (dialogs:new-project-default-location (.ms-config st))
+                                     complete:project-entry?
+                                     ƒp.(open-project-selection! st p)))
       ((menubar:ActionBeamSystem) (beam-project! st term))
       ((menubar:ActionRefreshProject) (refresh-project! st))
       ((menubar:ActionCloseProject) (close-project! st))
@@ -3773,9 +3763,9 @@ Enter or Space inserts the matching Unicode character at the cursor."
                (values))
               ((Some (Ok _)) (values))
               ((Some (Err msg)) (user-error! st msg))))
-           ((input:IEvMouse action (input:MouseLeft) col row)
+           ((input:IEvMouse action button col row)
             (mini:minibuffer-handle-mouse! mb (term:terminal-cols term) (term:terminal-rows term)
-                                           action col row))
+                                           action button col row))
            (_ (values))))
         ;; If menu is open, route all input to the menu
         ((menubar:menubar-open? (.ms-menu st))

@@ -109,6 +109,11 @@ automatically based on each item's height."
      (Binding "Alt+{ / Alt+}"       "Previous / Next diagnostic (everywhere)")
      Blank
      (Section "Dialogs and Prompts")
+     (Binding "Tab"                      "Complete a path and list what fits")
+     (Binding "↑ / ↓"                    "Choose from the list")
+     (Binding "Enter"                    "Go into the chosen folder, or take the file")
+     (Binding "Esc"                      "Close the list, then the dialog")
+     (Tip "Keep typing to narrow the list. ../ goes up a folder. Type a dot to see names that start with one.")
      (Binding "Shift+←/→ / Mouse drag"   "Select text")
      (Binding "Ctrl+c / Ctrl+x / Ctrl+v" "Copy / Cut / Paste")
      (Tip "In an error message, Ctrl+c copies all of it, including anything cut off on the screen.")

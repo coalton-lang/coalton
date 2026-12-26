@@ -15,6 +15,7 @@
    (#:term #:mine/term/terminal)
    (#:cursor #:mine/edit/cursor)
    (#:ops #:mine/edit/operations)
+   (#:path #:mine/app/path-field)
    (#:undo #:mine/edit/undo)
    (#:paredit #:mine/syntax/paredit)
    (#:repl #:mine/pane/repl)

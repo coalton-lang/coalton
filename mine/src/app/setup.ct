@@ -471,7 +471,7 @@
          ((input:IEvKey (input:KeyEnter) _) text)
          ((input:IEvKey (input:KeyEscape) _) "")
          ((input:IEvKey (input:KeyTab) _)
-          (match (comp:complete-directory-path text)
+          (match (comp:complete-path comp:directory-entry? text)
             (#[completed new-cands]
              (let new-len = (lisp (-> UFix) (completed) (cl:length completed)))
              (%text-input-loop terminal title description

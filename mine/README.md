@@ -82,6 +82,14 @@ Use Ctrl+s in the editor to save the current file, or F2:File > Save All to save
 
 Beam Project and Build Executable offer to save modified files in the project directory. For a build, that's the directory of the `.asd` file you confirm in the form. **Save All**, **Save and Beam**, and **Save and Build** stop at the first cancellation or error; files already saved stay saved. The build dialog shows the latest output; the build log contains the full output.
 
+### Choosing files and folders
+
+Type a path or browse to it. Open File and Open Project list the current folder right away. In New Project and Build Executable, press Tab or click `▾` beside a path to open the list.
+
+Keep typing to narrow the list, or choose a name with ↑/↓ and Enter or with the mouse. Choosing a folder lists what's inside it, and `../` goes up. Tab completes a name as far as the matches agree. Names that start with a dot stay hidden until you type the dot, and `~/` is your home directory.
+
+Unless you've chosen a name, Enter uses exactly what you typed, so Open File can also start a new file. While a form's list is open, Enter and Esc close the list instead of the form.
+
 ### Coalton compiler modes
 
 The REPL starts in **Development** so you can redefine code as you work. **Release** enables optimizations that assume definitions won't change. Previously compiled callers may not see a new definition. When you open or restart the REPL, its status line shows the selected mode and **Starting** while the runtime connects. Beam, Quick Result, and editor services use that same mode. `,lisp` and `,coalton` change the input language, not the compiler mode.

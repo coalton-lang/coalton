@@ -13,11 +13,11 @@
    (#:cellw #:mine/text/width)
    (#:prefix #:mine/text/prefix))
   (:export
-   #:complete-file-path
-   #:complete-directory-path
-   #:complete-project-path
-   #:expand-home
-   #:Candidate
+   #:directory-entry? #:project-entry?
+   #:expand-home #:split-path #:parent-directory
+   #:directory-names #:matching-names
+   #:complete-name #:complete-path
+   #:Candidate #:draw-candidate
    #:CompletionState
    #:completion-new
    #:completion-active?
@@ -173,8 +173,8 @@ Comments, literals, and escaped symbols use the shared source context."
                   (max name-w (cellw:string-cell-width (.cand-name item)))
                   (max detail-w (cellw:string-cell-width (%candidate-detail item))))))))
 
-  (declare %draw-candidate (screen:Screen * wt:Rect * Candidate * Boolean -> Void))
-  (define (%draw-candidate scr rect item selected?)
+  (declare draw-candidate (screen:Screen * wt:Rect * Candidate * Boolean -> Void))
+  (define (draw-candidate scr rect item selected?)
     (let (wt:Rect x row w _) = rect)
     (let bg = (if selected? color:selection-bg color:panel-bg))
     (let name-style = (color:Style color:text-fg bg color:AttrNone))
@@ -217,7 +217,7 @@ Comments, literals, and escaped symbols use the shared source context."
           (i 0 (+ i 1)))
       :repeat visible
       (let rect = (wt:Rect (+ x 1) (+ (+ y 1) i) (- w 2) 1))
-      (%draw-candidate scr rect (list:car rest) (== (+ scroll i) selected))))
+      (draw-candidate scr rect (list:car rest) (== (+ scroll i) selected))))
 
 ;;; Path completion
 
@@ -228,20 +228,15 @@ Comments, literals, and escaped symbols use the shared source context."
       (cl:let ((home (cl:user-homedir-pathname)))
         (cl:if home (Some (cl:namestring home)) None))))
 
-  (declare %directory-entries (String -> List String))
-  (define (%directory-entries directory)
-    "List the names in DIRECTORY, or none if it cannot be read. Subdirectories end in a slash."
-    (lisp (-> List String) (directory)
-      (%list-directory directory)))
-
-  (declare %directory-entry? (String -> Boolean))
-  (define (%directory-entry? name)
+  (declare directory-entry? (String -> Boolean))
+  (define (directory-entry? name)
+    "True if NAME is a directory, which ends in a slash."
     (some? (str:strip-suffix "/" name)))
 
-  (declare %project-entry? (String -> Boolean))
-  (define (%project-entry? name)
+  (declare project-entry? (String -> Boolean))
+  (define (project-entry? name)
     "True if NAME is a directory or an .asd file."
-    (or (%directory-entry? name)
+    (or (directory-entry? name)
         (some? (str:strip-suffix ".asd" (str:downcase name)))))
 
   (declare %forward-slashes (String -> String))
@@ -267,8 +262,8 @@ with backslashes; elsewhere a backslash is part of a name."
        (home <- (%home-directory))
        (pure (<> home rest)))))
 
-  (declare %split-path (String -> #[String String]))
-  (define (%split-path text)
+  (declare split-path (String -> #[String String]))
+  (define (split-path text)
     "Split typed TEXT after its last slash, into a directory and the start of a name.
 A lone ~ is a directory."
     (let path = (if (== text "~") "~/" (%forward-slashes text)))
@@ -277,32 +272,51 @@ A lone ~ is a directory."
           (str:split-at end path)
           (scan (- end 1)))))
 
-  (declare %complete-path ((String -> Boolean) * String -> #[String (List String)]))
-  (define (%complete-path entry? text)
+  (declare parent-directory (String -> Optional String))
+  (define (parent-directory directory)
+    "Return the directory above DIRECTORY, which comes from SPLIT-PATH, or None for a root."
+    (let path = (if (== directory "~/") (expand-home directory) directory))
+    (let root? = (lisp (-> Boolean) (path)
+                   (cl:if (cl:equal (cl:ignore-errors (cl:pathname-directory path)) '(:absolute))
+                          True False)))
+    (let #[above name] = (split-path (with-default "" (str:strip-suffix "/" path))))
+    (cond
+      (root? None)
+      ;; There's no name to remove here, so add another ../ instead.
+      ((or (== path "") (== name "..")) (Some (<> path "../")))
+      ((== name ".") (parent-directory above))
+      (True (Some above))))
+
+  (declare directory-names (String -> List String))
+  (define (directory-names directory)
+    "List the names in DIRECTORY in alphabetical order, or none if it cannot be read.
+DIRECTORY comes from SPLIT-PATH. Subdirectories end in a slash."
+    (let path = (expand-home directory))
+    (let names = (lisp (-> List String) (path) (%list-directory path)))
+    (map snd (list:sort (map ƒn.#[(str:downcase n) n] names))))
+
+  (declare matching-names (String * List String -> List String))
+  (define (matching-names name names)
+    "Return the NAMES that start with NAME. Names starting with a dot match only if NAME does too."
+    (let hidden? = ƒn.(prefix:string-prefix? "." n))
+    (filter ƒn.(and (prefix:string-prefix? name n :same? %same-name-char?)
+                    (or (hidden? name) (not (hidden? n))))
+            names))
+
+  (declare complete-name (String * List String -> Optional #[String (List String)]))
+  (define (complete-name name names)
+    "Extend NAME as far as the NAMES matching it agree, or return None without a match.
+The second value lists the matches when there are several."
+    (prefix:complete-prefix name (matching-names name names) :same? %same-name-char?))
+
+  (declare complete-path ((String -> Boolean) * String -> #[String (List String)]))
+  (define (complete-path entry? text)
     "Complete TEXT to names satisfying ENTRY?, or return it unchanged without a match.
-The second value lists the names in order when there are several."
-    (let #[directory name] = (%split-path text))
-    (match (prefix:complete-prefix name
-                                   (filter entry? (%directory-entries (expand-home directory)))
-                                   :same? %same-name-char?)
+The second value lists the names when there are several."
+    (let #[directory name] = (split-path text))
+    (match (complete-name name (filter entry? (directory-names directory)))
       ((None) #[text Nil])
-      ((Some #[completed names])
-       #[(<> directory completed) (list:sort names)])))
-
-  (declare complete-file-path (String -> #[String (List String)]))
-  (define (complete-file-path text)
-    "Tab-complete a file path. Returns (completed-text, candidates)."
-    (%complete-path (const True) text))
-
-  (declare complete-directory-path (String -> #[String (List String)]))
-  (define (complete-directory-path text)
-    "Tab-complete a path using only directories as candidates."
-    (%complete-path %directory-entry? text))
-
-  (declare complete-project-path (String -> #[String (List String)]))
-  (define (complete-project-path text)
-    "Tab-complete a project path. Only directories and .asd files are candidates."
-    (%complete-path %project-entry? text)))
+      ((Some #[completed names]) #[(<> directory completed) names]))))
 
 (cl:defun %list-directory (dir-path)
   "List file/directory names in DIR-PATH, or in the current directory if it is empty.
