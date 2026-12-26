@@ -1,10 +1,12 @@
 *.fasl
 *.tape
+*.lx64fsl
 *.swp
 \#*\#
 .\#*
 .DS_Store
 *~
+.direnv
 
 # The reference doc is built automatically by a bot
 docs/reference.md
