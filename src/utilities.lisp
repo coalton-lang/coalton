@@ -40,7 +40,7 @@
    #:tuple-symbol-arity                 ; FUNCTION
    #:ufixnum                            ; TYPE
    #:declare-stable-type                ; MACRO
-   #:stable-type-p                      ; FUNCTION
+   #:stable-type-specifier-p            ; FUNCTION
    ))
 
 (in-package #:coalton-impl/util)
@@ -272,9 +272,16 @@ code. On SBCL, a structure or class NAME is also frozen."
      (when (find-class ',name nil)
        (proclaim '(sb-ext:freeze-type ,name)))))
 
-(defun stable-type-p (name)
-  "Has NAME been declared with DECLARE-STABLE-TYPE?"
-  (and (symbolp name) (get name 'stable-type) t))
+(defun stable-type-specifier-p (spec)
+  "Does SPEC mention only COMMON-LISP symbols and names declared stable?"
+  (typecase spec
+    (symbol
+     (or (eq (symbol-package spec) (cl:find-package "COMMON-LISP"))
+         (get spec 'stable-type)))
+    (cons
+     (and (stable-type-specifier-p (car spec))
+          (stable-type-specifier-p (cdr spec))))
+    (t t)))
 
 (deftype ufixnum ()
   '(and fixnum unsigned-byte))
