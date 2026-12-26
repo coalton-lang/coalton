@@ -10,9 +10,14 @@
   (mapcar (lambda (name) (completion:Candidate name "function" "")) names))
 
 (defun check-path-completion (entry? text expected &rest candidates)
-  (let ((result (completion:complete-path entry? text)))
-    (assert (equal expected (coalton-prelude:fst result)))
-    (assert (equal candidates (coalton-prelude:snd result)))))
+  "Check what TEXT completes to among names satisfying ENTRY?, and which ones fit if several do."
+  (let* ((path (completion:split-path text))
+         (directory (coalton-prelude:fst path))
+         (names (remove-if-not entry? (completion:directory-names directory)))
+         (result (mine/app/mine::%coalton-optional-value-or-nil
+                  (completion:complete-name (coalton-prelude:snd path) names))))
+    (assert (equal expected (if result (concatenate 'string directory (coalton-prelude:fst result)) text)))
+    (assert (equal candidates (and result (coalton-prelude:snd result))))))
 
 (defun test-path-completion ()
   (mine-tests::with-test-directory (directory)

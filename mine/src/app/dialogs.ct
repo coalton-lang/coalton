@@ -1,6 +1,8 @@
 (cl:defpackage #:mine/app/dialogs
   (:use #:coalton #:coalton-prelude)
   (:local-nicknames
+   (#:list #:coalton/list)
+   (#:str #:coalton/string)
    (#:vec #:coalton/vector)
    (#:cellw #:mine/text/width)
    (#:term #:mine/term/terminal)
@@ -150,22 +152,14 @@ Handles terminal resize by calling REDRAW-FN."
   (define (%credits-max-scroll n inner-h)
     (if (> n inner-h) (- n inner-h) 0))
 
-  (declare %draw-credits-lines
+  (declare %draw-lines
     (screen:Screen * (List String) * UFix * UFix * UFix * UFix * UFix * color:Style -> Void))
-  (define (%draw-credits-lines scr lines x y skip avail max-w style)
+  (define (%draw-lines scr lines x y skip avail max-w style)
     "Skip the first SKIP lines, then draw up to AVAIL lines at (Y, X), clipped to MAX-W."
-    (cond
-      ((== avail 0) (values))
-      (True
-       (match lines
-         ((Nil) (values))
-         ((Cons line rest)
-          (cond
-            ((> skip 0)
-             (%draw-credits-lines scr rest x y (- skip 1) avail max-w style))
-            (True
-             (screen:screen-set-string scr y x (%clip-to-width line max-w) style)
-             (%draw-credits-lines scr rest x (+ y 1) 0 (- avail 1) max-w style))))))))
+    (for ((rest (list:drop skip lines) (list:cdr rest))
+          (i 0 (+ i 1)))
+      :until (or (>= i avail) (list:null? rest))
+      (render:draw-text-clipped scr (wt:Rect x (+ y i) max-w 1) (list:car rest) (+ y i) x style)))
 
   (declare %draw-credits (term:Terminal * UFix -> Void))
   (define (%draw-credits term scroll)
@@ -206,7 +200,7 @@ Handles terminal resize by calling REDRAW-FN."
     (let title = "Credits")
     (let tx = (+ bx (lisp (-> UFix) (box-w) (cl:max 1 (cl:floor (cl:- box-w 7) 2)))))
     (screen:screen-set-string scr (+ by 1) tx title title-s)
-    (%draw-credits-lines scr lines (+ bx 2) (+ by 3) scroll inner-h inner-w bg)
+    (%draw-lines scr lines (+ bx 2) (+ by 3) scroll inner-h inner-w bg)
     (render:draw-scrollbar scr (+ bx (- box-w 2)) (+ by 3) inner-h
                            n scroll track-s thumb-s)
     (let scrollable = (> n inner-h))
@@ -529,12 +523,14 @@ which may be cut off on the screen."
     (Selector String color:Attr (:choice -> String) (:choice * Boolean -> :choice)))
 
   (define-struct (DialogForm :choice)
-    "Text fields and selectors followed by a pair of buttons."
+    "Any explanation, then text fields and selectors, then a pair of buttons."
     (form-title String)
+    (form-about (List String))
     (form-width UFix)
     (form-label-width UFix)
     (form-fields (Vector (FormField :choice)))
-    (form-submit String))
+    (form-submit String)
+    (form-cancel String))
 
   (declare %form-input (String -> widget-input:InputWidget))
   (define (%form-input initial)
@@ -585,19 +581,22 @@ box around the open list."
         ((Some (TextField _ _ (= list (Some pf))))
          (let pinned? = (.path-pinned? pf))
          (if (path:path-field-open? pf)
-             #[(<> "Tab: complete  ↑↓: choose  Enter: open  Esc: " (if pinned? "cancel" "close list"))
+             #[(<> "Tab: complete  ↑↓: choose  Enter: open  Esc: "
+                   (if pinned? (str:downcase (.form-cancel form)) "close list"))
                list pinned?]
              #["Tab: browse" None False]))
         (_ #["" None False])))
+    (let about = (.form-about form))
+    (let about-h = (if (list:null? about) 0 (+ (list:length about) 1)))
     (let w = (%form-width cols (.form-width form)))
-    (let h = (+ count 7))
+    (let h = (+ (+ about-h count) 7))
     (let x = (%center-offset cols w))
     ;; Center a form together with its pinned list, whose box replaces a blank row.
     (let y = (%center-offset rows (+ h (if pinned? (+ path:most-rows 1) 0))))
     (let inner-w = (- w 2))
     (let label-x = (+ x 2))
     (let fx = (min cols (+ x (+ 1 (.form-label-width form)))))
-    (let fy = (+ y 3))
+    (let fy = (+ y (+ about-h 3)))
     (let fw = (min (- inner-w (.form-label-width form)) (- cols fx)))
     (let field-area = (wt:Rect fx fy fw (min count (if (> rows fy) (- rows fy) 0))))
 
@@ -614,6 +613,7 @@ box around the open list."
     (render:draw-box scr (wt:Rect x y w (- bottom y)) form-border-style)
     (render:fill-rect scr (wt:Rect (+ x 1) (+ y 1) inner-w (- (- bottom y) 2)) #\Space form-bg)
     (screen:screen-set-string scr (+ y 1) (+ x 3) (.form-title form) form-title-style)
+    (%draw-lines scr about label-x (+ y 3) 0 about-h (- inner-w 2) form-bg)
     (render:draw-text-clipped scr (wt:Rect (+ x 1) (- bottom 2) inner-w 1)
                               hint (- bottom 2) label-x form-hint-style)
     (let draw-field =
@@ -645,13 +645,14 @@ box around the open list."
     (let button-y = (- bottom 3))
     (let button-x = (+ x (max 1 (%center-offset inner-w 20))))
     (let draw-button =
-      (fn (col index text)
+      (fn (col index name)
+        (let text = (<> " " (<> name " ")))
         (screen:screen-set-string scr button-y col text
                                   (if (== focus index) form-button-style form-label-style))
         (wt:Rect col button-y (cellw:string-cell-width text) 1)))
     (let submit = (draw-button button-x count (.form-submit form)))
     (let cancel-x = (+ button-x (+ (.rect-width submit) 3)))
-    (let cancel = (draw-button cancel-x (+ count 1) " Cancel "))
+    (let cancel = (draw-button cancel-x (+ count 1) (.form-cancel form)))
 
     (match open-list
       ((Some pf) (path:path-field-draw-list pf scr list-box))
@@ -688,8 +689,9 @@ the submit button takes the chosen name first, so that it isn't left out."
       (_ False)))
 
   (declare %run-form
-    (term:Terminal * DialogForm :choice * :choice * (term:Terminal -> Void) -> Optional :choice))
-  (define (%run-form term form initial bg-fn)
+    (term:Terminal * DialogForm :choice * :choice * (term:Terminal -> Void)
+     &key (:read-event (term:Terminal -> input:InputEvent)) -> Optional :choice))
+  (define (%run-form term form initial bg-fn &key (read-event term:terminal-wait-for-key))
     "Return the selections on submission, leaving the edited text in the fields.
 BG-FN draws what is behind the form."
     (let fields = (.form-fields form))
@@ -700,7 +702,7 @@ BG-FN draws what is behind the form."
       (let (values field-area submit-area cancel-area list-box) =
         (%draw-form term form focus choice))
       (term:terminal-flush term)
-      (let event = (term:terminal-wait-for-key term))
+      (let event = (read-event term))
       (let field = (vec:index focus fields))
       (match (%browse! field submit-area list-box event)
         ((path:PathListed) (edit focus choice))
@@ -799,7 +801,7 @@ BG-FN draws what is behind the form."
     (let location = (path:path-field-new (%form-input (new-project-default-location config))
                                          comp:directory-entry?))
     (let form =
-      (DialogForm "New Project" 60 14
+      (DialogForm "New Project" Nil 60 14
                   [(TextField "Project name:" name None)
                    (%path-field "Location:" location)
                    (Selector "Language:" color:AttrBold
@@ -808,7 +810,7 @@ BG-FN draws what is behind the form."
                    (Selector "Graphics:" color:AttrNone
                              ƒs.(if (snd s) "Yes" "No")
                              (fn (#[c g] _) #[c (not g)]))]
-                  " Create "))
+                  "Create" "Cancel"))
     (map (fn (options)
            #[#[(widget-input:input-widget-text name) (path:path-field-path location)] options])
          (%run-form term form #[(/= (.config-repl-language config) "lisp") False] bg-fn)))
@@ -817,15 +819,19 @@ BG-FN draws what is behind the form."
 
   (declare path-dialog
            (term:Terminal * String * String * String * (String -> Boolean) * (term:Terminal -> Void)
+            &key (:about (List String)) (:submit String) (:cancel String)
+                 (:read-event (term:Terminal -> input:InputEvent))
             -> Optional String))
-  (define (path-dialog term title label start entry? bg-fn)
+  (define (path-dialog term title label start entry? bg-fn
+                       &key (about Nil) (submit "Open") (cancel "Cancel")
+                            (read-event term:terminal-wait-for-key))
     "Ask for a path, starting from START and listing the names that satisfy ENTRY?."
     (let path = (path:path-field-new (%form-input start) entry? :pinned? True))
     (map (fn (_) (path:path-field-path path))
          (%run-form term
-                    (DialogForm title 70 (+ (cellw:string-cell-width label) 2)
-                                [(%path-field label path)] " Open ")
-                    Unit bg-fn)))
+                    (DialogForm title about 70 (+ (cellw:string-cell-width label) 2)
+                                [(%path-field label path)] submit cancel)
+                    Unit bg-fn :read-event read-event)))
 
 ;;; Build Executable dialog
 
@@ -849,7 +855,7 @@ BG-FN draws what is behind the form."
                     "3 - Remove unused code (tree shaking)"
                     "4 - Experimental (same as 3)"]))
     (let form =
-      (DialogForm "Build Executable" 70 15
+      (DialogForm "Build Executable" Nil 70 15
                   [(%path-field "Project .asd:" asd)
                    (%path-field "Output file:" output)
                    (%path-field "Build log:" log-path)
@@ -862,7 +868,7 @@ BG-FN draws what is behind the form."
                              (fn (#[mode level] backward?)
                                (let n = (vec:length levels))
                                #[mode (mod (+ level (if backward? (- n 1) 1)) n)]))]
-                  " Build "))
+                  "Build" "Cancel"))
     (map (fn (#[mode level])
            (BuildForm (path:path-field-path asd) (path:path-field-path output)
                       (path:path-field-path log-path) (widget-input:input-widget-text entry)

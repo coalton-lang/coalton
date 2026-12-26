@@ -16,8 +16,7 @@
   (:export
    #:directory-entry? #:project-entry?
    #:expand-home #:split-path #:parent-directory
-   #:directory-names #:matching-names
-   #:complete-name #:complete-path
+   #:directory-names #:matching-names #:complete-name
    #:Candidate #:draw-candidate
    #:CompletionState
    #:completion-new
@@ -314,16 +313,7 @@ DIRECTORY comes from SPLIT-PATH. Subdirectories end in a slash."
   (define (complete-name name names)
     "Extend NAME as far as the NAMES matching it agree, or return None without a match.
 The second value lists the matches when there are several."
-    (prefix:complete-prefix name (matching-names name names) :same? %same-name-char?))
-
-  (declare complete-path ((String -> Boolean) * String -> #[String (List String)]))
-  (define (complete-path entry? text)
-    "Complete TEXT to names satisfying ENTRY?, or return it unchanged without a match.
-The second value lists the names when there are several."
-    (let #[directory name] = (split-path text))
-    (match (complete-name name (filter entry? (directory-names directory)))
-      ((None) #[text Nil])
-      ((Some #[completed names]) #[(<> directory completed) names]))))
+    (prefix:complete-prefix name (matching-names name names) :same? %same-name-char?)))
 
 (cl:defun %list-directory (dir-path)
   "List file/directory names in DIR-PATH, or in the current directory if it is empty.

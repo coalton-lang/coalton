@@ -178,6 +178,36 @@
       (%check (and attempted (string= original (%read-utf8-file path)))
               "Failed setup did not retain the old configuration"))))
 
+(defun check-setup-browses-for-the-project-folder ()
+  (with-test-directory (directory)
+    (let* ((path (namestring (merge-pathnames ".mine" directory)))
+           (chosen (merge-pathnames "roots/games/" directory))
+           (runtime (term::make-%terminal-input-runtime))
+           (terminal (%test-terminal 100 36 runtime))
+           (mailbox (term::%terminal-input-runtime-mailbox runtime))
+           (*standard-output* (make-broadcast-stream)))
+      (ensure-directories-exist chosen)
+      ;; The saved root lacks its final slash, but the list still shows what's in it.
+      (%write-utf8-file path (format nil "(:project-roots ~S)" (namestring (merge-pathnames "roots" directory))))
+      ;; Keep the other answers and choose games/. The first click on Accept goes into it, and the
+      ;; second accepts it. Releasing the button must not dismiss the first of the two last screens.
+      (dolist (event (append (loop :for key :in (list input:KeyEnter input:KeyEnter input:KeyEnter input:KeyEnter
+                                                      input:KeyDown)
+                                   :collect (input:IEvKey key input:ModNone))
+                             (list (input:IEvMouse input:MousePress input:MouseLeft 40 25)
+                                   (input:IEvMouse input:MouseRelease input:MouseLeft 40 25)
+                                   (input:IEvMouse input:MousePress input:MouseLeft 40 25)
+                                   (input:IEvMouse input:MouseRelease input:MouseLeft 40 25)
+                                   (input:IEvKey input:KeyEnter input:ModNone)
+                                   (input:IEvKey input:KeyEnter input:ModNone))))
+        (miser-concurrency:send-message mailbox event))
+      (miser-thread:with-timeout 5
+        (mine/app/setup::%run-setup terminal path (%editor-result-ok (mine/config/parser:load-config path))))
+      (%check (equal (list (namestring chosen))
+                     (getf (uiop:read-file-form path :external-format ':utf-8) ':project-roots))
+              "Setup saved ~S" (uiop:read-file-string path))
+      (%check (zerop (miser-concurrency:mailbox-count mailbox)) "A screen was dismissed by the mouse"))))
+
 (defun check-initialization-uses-loaded-config ()
   (with-test-directory (directory)
     (let* ((*default-pathname-defaults* (merge-pathnames "work/" directory))
@@ -485,6 +515,7 @@
                   check-config-rejects-malformed-settings
                   check-setup-preserves-unedited-settings
                   check-setup-reports-write-failure
+                  check-setup-browses-for-the-project-folder
                   check-initialization-uses-loaded-config
                   check-initialization-owns-prompts-and-defers-first-evaluation
                   check-initialization-failure-cancels-deferred-request
