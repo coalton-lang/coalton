@@ -16,6 +16,7 @@
    #:terminal-cols #:terminal-rows #:terminal-update-size! #:terminal-set-size!
    #:terminal-flush
    #:terminal-clear-screen
+   #:terminal-track-mouse!
    #:terminal-dispatch-input!
    #:terminal-dispatch-until!
    #:terminal-wait-for-key
@@ -449,14 +450,22 @@ cursor, and disables raw mode."
     (screen:screen-flush (.terminal-screen term))
     (values))
 
+  (declare %write-escape! (String -> Void))
+  (define (%write-escape! escape)
+    (lisp (-> Void) (escape)
+      (mine/bindings/terminal:terminal-write-string escape)
+      (mine/bindings/terminal:terminal-flush)
+      (cl:values)))
+
   (declare terminal-clear-screen (Terminal -> Void))
   (define (terminal-clear-screen _term)
     "Clear the physical terminal screen."
-    (let s = (esc:clear-screen))
-    (lisp (-> Void) (s)
-      (mine/bindings/terminal:terminal-write-string s)
-      (mine/bindings/terminal:terminal-flush)
-      (cl:values)))
+    (%write-escape! (esc:clear-screen)))
+
+  (declare terminal-track-mouse! (Terminal * Boolean -> Void))
+  (define (terminal-track-mouse! _term on?)
+    "Start or stop receiving mouse events, which TERMINAL-INIT starts."
+    (%write-escape! (if on? (esc:enable-mouse-tracking) (esc:disable-mouse-tracking))))
 
   ;;; Input reading (via byte reads + input parser)
 

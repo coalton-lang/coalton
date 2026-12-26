@@ -158,7 +158,6 @@
    (:module "app"
     :serial t
     :components ((:ct-file "completion")
-                 (:ct-file "setup")
                  (:ct-file "help")
                  (:ct-file "tutorial")
                  (:file "find-clipboard")
@@ -175,6 +174,7 @@
                  (:static-file "CREDITS.txt" :pathname "../../CREDITS.txt")
                  (:ct-file "path-field")
                  (:ct-file "dialogs")
+                 (:ct-file "setup")
                  (:ct-file "build")
                  (:ct-file "symbols")
                  (:ct-file "keyboard-debugger")

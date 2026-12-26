@@ -2,18 +2,16 @@
   (:use #:coalton #:coalton-prelude)
   (:local-nicknames
    (#:cell #:coalton/cell)
-   (#:str #:coalton/string)
+   (#:list #:coalton/list)
    (#:term #:mine/term/terminal)
    (#:screen #:mine/term/screen)
    (#:input #:mine/term/input)
    (#:color #:mine/term/color)
-   (#:esc #:mine/term/escape)
    (#:cellw #:mine/text/width)
-   (#:render #:mine/widget/render)
-   (#:wt #:mine/widget/types)
    (#:cfg #:mine/config/types)
    (#:config #:mine/config/parser)
-   (#:comp #:mine/app/completion))
+   (#:comp #:mine/app/completion)
+   (#:dialogs #:mine/app/dialogs))
   (:export
    #:run-setup))
 
@@ -141,10 +139,7 @@
     (screen:screen-resize (.terminal-screen terminal)
                            (term:terminal-cols terminal)
                            (term:terminal-rows terminal))
-    (lisp (-> Void) ()
-      (mine/bindings/terminal:terminal-write-string
-       (cl:format cl:nil "~C[2J" (cl:code-char 27)))
-      (cl:values)))
+    (term:terminal-clear-screen terminal))
 
   (declare %wait-with-redraw (term:Terminal * (screen:Screen -> Void) -> Void))
   (define (%wait-with-redraw terminal draw-fn)
@@ -152,6 +147,8 @@
     (let ev = (term:terminal-wait-for-key terminal))
     (match ev
       ((input:IEvPaste _) (%wait-with-redraw terminal draw-fn))
+      ;; The click that ended the folder form may still be coming in.
+      ((input:IEvMouse _ _ _ _) (%wait-with-redraw terminal draw-fn))
       ((input:IEvResize _ _)
        (%handle-resize! terminal)
        (draw-fn (.terminal-screen terminal))
@@ -187,15 +184,17 @@
 
   ;;; Exit keys
 
-  (declare %exit-key? (input:InputEvent -> Boolean))
-  (define (%exit-key? ev)
-    "True if the event is Ctrl+c, Ctrl+d, Ctrl+q, or Ctrl+g."
-    (match ev
-      ((input:IEvKey (input:KeyCtrl #\c) _) True)
-      ((input:IEvKey (input:KeyCtrl #\d) _) True)
-      ((input:IEvKey (input:KeyCtrl #\q) _) True)
-      ((input:IEvKey (input:KeyCtrl #\g) _) True)
-      (_ False)))
+  (declare %wait-for-key (term:Terminal &key (:quit-keys (List Char)) -> input:InputEvent))
+  (define (%wait-for-key terminal &key (quit-keys [#\c #\d #\q #\g ]))
+    "Wait for an event. Ctrl with any of the QUIT-KEYS quits mine."
+    (let ev = (term:terminal-wait-for-key terminal))
+    (when (match ev
+            ((input:IEvKey (input:KeyCtrl ch) _) (list:member ch quit-keys))
+            (_ False))
+      (term:terminal-shutdown terminal)
+      (lisp (-> Void) ()
+        (miser-sys:exit :code 0)))
+    ev)
 
   ;;; Selection loop
 
@@ -203,52 +202,46 @@
                          * (List String) * UFix * UFix * UFix * UFix -> UFix))
   (define (select-loop terminal scr title description options row center-col selected n)
     "Read keys and update selection until Enter is pressed. Redraws on resize."
-    (let ev = (term:terminal-wait-for-key terminal))
-    (cond
-      ((%exit-key? ev)
-       (term:terminal-shutdown terminal)
-       ;; Return type is a fiction — miser-sys:exit never returns
-       (lisp (-> UFix) () (miser-sys:exit :code 0)))
-      (True
-       (match ev
-         ((input:IEvResize _ _)
-          (%handle-resize! terminal)
-          (let new-row = (draw-question-screen scr title description options selected))
-          (let cols = (cell:read (.screen-width scr)))
-          (let max-opt-len = (%max-string-length options))
-          (let new-col = (if (> (+ max-opt-len 3) cols) 0
-                             (lisp (-> UFix) (cols max-opt-len)
-                               (cl:floor (cl:- cols (cl:+ max-opt-len 3)) 2))))
-          (screen:screen-hide-cursor scr)
-          (term:terminal-flush terminal)
-          (select-loop terminal scr title description options new-row new-col selected n))
-         ((input:IEvKey (input:KeyUp) _)
-          (let new-sel = (if (> selected 0) (- selected 1) selected))
-          (draw-options scr row center-col options new-sel)
-          (screen:screen-hide-cursor scr)
-          (term:terminal-flush terminal)
-          (select-loop terminal scr title description options row center-col new-sel n))
-         ((input:IEvKey (input:KeyDown) _)
-          (let new-sel = (if (< selected (- n 1)) (+ selected 1) selected))
-          (draw-options scr row center-col options new-sel)
-          (screen:screen-hide-cursor scr)
-          (term:terminal-flush terminal)
-          (select-loop terminal scr title description options row center-col new-sel n))
-         ((input:IEvKey (input:KeyEnter) _)
-          selected)
-         ((input:IEvKey (input:KeyChar #\k) _)
-          (let new-sel = (if (> selected 0) (- selected 1) selected))
-          (draw-options scr row center-col options new-sel)
-          (screen:screen-hide-cursor scr)
-          (term:terminal-flush terminal)
-          (select-loop terminal scr title description options row center-col new-sel n))
-         ((input:IEvKey (input:KeyChar #\j) _)
-          (let new-sel = (if (< selected (- n 1)) (+ selected 1) selected))
-          (draw-options scr row center-col options new-sel)
-          (screen:screen-hide-cursor scr)
-          (term:terminal-flush terminal)
-          (select-loop terminal scr title description options row center-col new-sel n))
-         (_ (select-loop terminal scr title description options row center-col selected n))))))
+    (let ev = (%wait-for-key terminal))
+    (match ev
+      ((input:IEvResize _ _)
+       (%handle-resize! terminal)
+       (let new-row = (draw-question-screen scr title description options selected))
+       (let cols = (cell:read (.screen-width scr)))
+       (let max-opt-len = (%max-string-length options))
+       (let new-col = (if (> (+ max-opt-len 3) cols) 0
+                          (lisp (-> UFix) (cols max-opt-len)
+                            (cl:floor (cl:- cols (cl:+ max-opt-len 3)) 2))))
+       (screen:screen-hide-cursor scr)
+       (term:terminal-flush terminal)
+       (select-loop terminal scr title description options new-row new-col selected n))
+      ((input:IEvKey (input:KeyUp) _)
+       (let new-sel = (if (> selected 0) (- selected 1) selected))
+       (draw-options scr row center-col options new-sel)
+       (screen:screen-hide-cursor scr)
+       (term:terminal-flush terminal)
+       (select-loop terminal scr title description options row center-col new-sel n))
+      ((input:IEvKey (input:KeyDown) _)
+       (let new-sel = (if (< selected (- n 1)) (+ selected 1) selected))
+       (draw-options scr row center-col options new-sel)
+       (screen:screen-hide-cursor scr)
+       (term:terminal-flush terminal)
+       (select-loop terminal scr title description options row center-col new-sel n))
+      ((input:IEvKey (input:KeyEnter) _)
+       selected)
+      ((input:IEvKey (input:KeyChar #\k) _)
+       (let new-sel = (if (> selected 0) (- selected 1) selected))
+       (draw-options scr row center-col options new-sel)
+       (screen:screen-hide-cursor scr)
+       (term:terminal-flush terminal)
+       (select-loop terminal scr title description options row center-col new-sel n))
+      ((input:IEvKey (input:KeyChar #\j) _)
+       (let new-sel = (if (< selected (- n 1)) (+ selected 1) selected))
+       (draw-options scr row center-col options new-sel)
+       (screen:screen-hide-cursor scr)
+       (term:terminal-flush terminal)
+       (select-loop terminal scr title description options row center-col new-sel n))
+      (_ (select-loop terminal scr title description options row center-col selected n))))
 
   ;;; Screen builders
 
@@ -306,208 +299,25 @@
        (let len = (cellw:string-cell-width s))
        (max len (%max-string-length rest)))))
 
-  ;;; Completion display
+  ;;; Folder question
 
-  (declare %max-cand-len ((List String) * UFix -> UFix))
-  (define (%max-cand-len items acc)
-    (match items
-      ((Nil) acc)
-      ((Cons s rest)
-       (let len = (cellw:string-cell-width s))
-       (%max-cand-len rest (max acc len)))))
-
-  (declare %render-cand-items
-    ((List String) * screen:Screen * UFix * UFix * UFix * UFix * UFix * UFix -> Void))
-  (define (%render-cand-items items scr base-row base-col col-w cols-per-row idx max-rows)
-    (match items
-      ((Nil) (values))
-      ((Cons item rest)
-       (let row-idx = (lisp (-> UFix) (idx cols-per-row) (cl:floor idx cols-per-row)))
-       (let col-idx = (lisp (-> UFix) (idx cols-per-row) (cl:mod idx cols-per-row)))
-       (when (< row-idx max-rows)
-         (render:draw-text-clipped
-           scr
-           (wt:Rect (+ base-col (* col-idx col-w))
-                    (+ base-row row-idx)
-                    col-w
-                    1)
-           item
-           (+ base-row row-idx)
-           (+ base-col (* col-idx col-w))
-           style-dim)
-         (values))
-       (%render-cand-items rest scr base-row base-col col-w cols-per-row
-                            (+ idx 1) max-rows))))
-
-  (declare %draw-completions (screen:Screen * UFix * UFix * UFix * (List String) -> UFix))
-  (define (%draw-completions scr start-row start-col avail-w candidates)
-    "Draw completion candidates in columns. Returns rows used."
-    (match candidates
-      ((Nil) 0)
-      (_
-       (let max-len = (%max-cand-len candidates 0))
-       (let col-w = (max 1 (min (+ max-len 2) avail-w)))
-       (let cols-per-row = (max 1 (lisp (-> UFix) (avail-w col-w)
-                                     (cl:floor avail-w col-w))))
-       (let n = (length candidates))
-       (let total-rows = (lisp (-> UFix) (n cols-per-row)
-                            (cl:ceiling n cols-per-row)))
-       (let max-rows = (min total-rows 5))
-       (%render-cand-items candidates scr start-row start-col
-                            col-w cols-per-row 0 max-rows)
-       max-rows)))
-
-  ;;; Text input
-
-  (declare %str-delete-char (String * UFix -> String))
-  (define (%str-delete-char text pos)
-    "Delete the character before POS in TEXT."
-    (lisp (-> String) (text pos)
-      (cl:if (cl:or (cl:zerop pos) (cl:> pos (cl:length text)))
-          text
-          (cl:concatenate 'cl:string
-                          (cl:subseq text 0 (cl:1- pos))
-                          (cl:subseq text pos)))))
-
-  (declare %draw-text-input
-    (screen:Screen * String * (List String) * String * UFix * Boolean * UFix * (List String) -> Void))
-  (define (%draw-text-input scr title description text cursor-pos in-buttons button candidates)
-    "Draw a text input screen with completions and Accept/Skip buttons."
-    (screen:screen-clear scr)
-    (let cols = (cell:read (.screen-width scr)))
-    (let rows = (cell:read (.screen-height scr)))
-    (let desc-lines = (length description))
-    (let total-height = (+ desc-lines 9))
-    (let start-row = (if (> total-height rows) 1
-                         (lisp (-> UFix) (rows total-height)
-                           (cl:floor (cl:- rows total-height) 2))))
-    ;; Title
-    (draw-centered scr start-row title style-bold)
-    ;; Description
-    (let desc-start = (+ start-row 2))
-    (%draw-lines scr desc-start description style-dim)
-    ;; Input field
-    (let input-row = (+ desc-start (+ desc-lines 1)))
-    (let label-col = (if (> cols 50)
-                         (lisp (-> UFix) (cols)
-                           (cl:max 3 (cl:floor (cl:- cols 50) 2)))
-                         3))
-    (screen:screen-set-string scr input-row label-col "Path: " style-bold)
-    (screen:screen-set-string scr input-row (+ label-col 6) text style-normal)
-    ;; Cursor in input field, or hide if buttons focused
-    (cond
-      (in-buttons
-       (screen:screen-hide-cursor scr))
-      (True
-       (screen:screen-set-cursor
-        scr input-row
-        (+ label-col
-           (+ 6
-              (lisp (-> UFix) (text cursor-pos)
-                (mine/text/width:string-cell-width-cl
-                 (cl:subseq text 0 (cl:min cursor-pos (cl:length text))))))))))
-    ;; Tab hint (right under input box)
-    (screen:screen-set-string scr (+ input-row 1) label-col "Tab to autocomplete path." style-italic)
-    ;; Completion candidates
-    (let avail-w = (if (> cols (+ label-col 2)) (- cols (+ label-col 2)) cols))
-    (let cand-rows = (%draw-completions scr (+ input-row 2) label-col avail-w candidates))
-    ;; Accept / Skip buttons
-    (let btn-row = (+ input-row (+ cand-rows 3)))
-    (let btn-total = 22)
-    (let btn-col = (if (> btn-total cols) 0
-                       (lisp (-> UFix) (cols btn-total)
-                         (cl:floor (cl:- cols btn-total) 2))))
-    (let accept-style = (cond
-      ((not in-buttons) style-dim)
-      ((== button 0) style-selected)
-      (True style-normal)))
-    (let skip-style = (cond
-      ((not in-buttons) style-dim)
-      ((== button 1) style-selected)
-      (True style-normal)))
-    (screen:screen-set-string scr btn-row btn-col "[ Accept ]" accept-style)
-    (screen:screen-set-string scr btn-row (+ btn-col 14) "[ Skip ]" skip-style)
-    (values))
-
-  (declare %text-input-loop
-    (term:Terminal * String * (List String) * String * UFix * Boolean * UFix * (List String) -> String))
-  (define (%text-input-loop terminal title description text cursor-pos in-buttons button cands)
-    "Handle text input with tab completion and Accept/Skip buttons."
-    (%draw-text-input (.terminal-screen terminal)
-                       title description text cursor-pos in-buttons button cands)
-    (term:terminal-flush terminal)
-    (let len = (lisp (-> UFix) (text) (cl:length text)))
-    (let ev = (term:terminal-wait-for-key terminal))
-    (cond
-      ((%exit-key? ev)
-       (term:terminal-shutdown terminal)
-       ;; Return type is a fiction — miser-sys:exit never returns
-       (lisp (-> String) () (miser-sys:exit :code 0)))
-      (in-buttons
-       ;; Button navigation
-       (match ev
-         ((input:IEvKey (input:KeyEnter) _)
-          (if (== button 0) text ""))
-         ((input:IEvKey (input:KeyEscape) _) "")
-         ((input:IEvKey (input:KeyLeft) _)
-          (%text-input-loop terminal title description text cursor-pos True 0 Nil))
-         ((input:IEvKey (input:KeyRight) _)
-          (%text-input-loop terminal title description text cursor-pos True 1 Nil))
-         ((input:IEvKey (input:KeyUp) _)
-          (%text-input-loop terminal title description text cursor-pos False button Nil))
-         ((input:IEvResize _ _)
-          (%handle-resize! terminal)
-          (%text-input-loop terminal title description text cursor-pos True button Nil))
-         (_ (%text-input-loop terminal title description text cursor-pos True button Nil))))
-      (True
-       ;; Text input
-       (let insert = (fn (s)
-                       (match (str:split-at cursor-pos text)
-                         (#[before after]
-                          (%text-input-loop terminal title description
-                                            (<> before (<> s after))
-                                            (+ cursor-pos (str:length s)) False 0 Nil)))))
-       (match ev
-         ((input:IEvKey (input:KeyEnter) _) text)
-         ((input:IEvKey (input:KeyEscape) _) "")
-         ((input:IEvKey (input:KeyTab) _)
-          (match (comp:complete-path comp:directory-entry? text)
-            (#[completed new-cands]
-             (let new-len = (lisp (-> UFix) (completed) (cl:length completed)))
-             (%text-input-loop terminal title description
-                               completed new-len False 0 new-cands))))
-         ((input:IEvKey (input:KeyDown) _)
-          (%text-input-loop terminal title description text cursor-pos True 0 Nil))
-         ((input:IEvKey (input:KeyBackspace) _)
-          (cond
-            ((> cursor-pos 0)
-             (%text-input-loop terminal title description
-                               (%str-delete-char text cursor-pos)
-                               (- cursor-pos 1) False 0 Nil))
-            (True
-             (%text-input-loop terminal title description text cursor-pos False 0 Nil))))
-         ((input:IEvKey (input:KeyLeft) _)
-          (%text-input-loop terminal title description text
-                            (if (> cursor-pos 0) (- cursor-pos 1) 0) False 0 Nil))
-         ((input:IEvKey (input:KeyRight) _)
-          (%text-input-loop terminal title description text
-                            (if (< cursor-pos len) (+ cursor-pos 1) cursor-pos) False 0 Nil))
-         ((input:IEvKey (input:KeyHome) _)
-          (%text-input-loop terminal title description text 0 False 0 Nil))
-         ((input:IEvKey (input:KeyEnd) _)
-          (%text-input-loop terminal title description text len False 0 Nil))
-         ((input:IEvKey (input:KeyChar c) _) (insert (into c)))
-         ((input:IEvPaste s) (insert s))
-         ((input:IEvResize _ _)
-          (%handle-resize! terminal)
-          (%text-input-loop terminal title description text cursor-pos False 0 Nil))
-         (_ (%text-input-loop terminal title description text cursor-pos False 0 Nil))))))
-
-  (declare ask-text (term:Terminal * String * (List String) * String -> String))
-  (define (ask-text terminal title description default-text)
-    "Show a text input question. Returns entered text, or empty on Skip."
-    (let len = (lisp (-> UFix) (default-text) (cl:length default-text)))
-    (%text-input-loop terminal title description default-text len False 0 Nil))
+  (declare ask-folder (term:Terminal * String * (List String) * String -> String))
+  (define (ask-folder terminal title description root)
+    "Ask for a folder in the form that the editor uses, listing what's in ROOT first. Return an
+empty string on Skip."
+    ;; ROOT may lack its final slash.
+    (let start = (match (comp:split-path root)
+                   (#[above ""] above)
+                   (#[above name] (<> above (<> name "/")))))
+    ;; The rest of the wizard only uses the keyboard.
+    (term:terminal-track-mouse! terminal True)
+    (let folder = (dialogs:path-dialog terminal title "Folder:" start comp:directory-entry?
+                                       ƒt.(screen:screen-clear (.terminal-screen t))
+                                       :about description :submit "Accept" :cancel "Skip"
+                                       ;; Here Ctrl+c copies and Ctrl+g skips.
+                                       :read-event ƒt.(%wait-for-key t :quit-keys [#\d #\q ])))
+    (term:terminal-track-mouse! terminal False)
+    (with-default "" folder))
 
   ;;; Present a question and return the selected index
 
@@ -693,24 +503,17 @@
   (declare %wait-key-only (term:Terminal * (screen:Screen -> Void) -> Void))
   (define (%wait-key-only terminal draw-fn)
     "Wait for a keyboard key, ignoring mouse events. Redraws on resize."
-    (let ev = (term:terminal-wait-for-key terminal))
-    (cond
-      ((%exit-key? ev)
-       (term:terminal-shutdown terminal)
-       ;; Return type is a fiction — miser-sys:exit never returns
-       (lisp (-> Void) () (miser-sys:exit :code 0)))
-      (True
-       (match ev
-         ((input:IEvResize _ _)
-          (%handle-resize! terminal)
-          (draw-fn (.terminal-screen terminal))
-          (screen:screen-hide-cursor (.terminal-screen terminal))
-          (term:terminal-flush terminal)
-          (%wait-key-only terminal draw-fn))
-         ((input:IEvMouse _ _ _ _)
-          (%wait-key-only terminal draw-fn))
-         ((input:IEvPaste _) (%wait-key-only terminal draw-fn))
-         (_ (values))))))
+    (match (%wait-for-key terminal)
+      ((input:IEvResize _ _)
+       (%handle-resize! terminal)
+       (draw-fn (.terminal-screen terminal))
+       (screen:screen-hide-cursor (.terminal-screen terminal))
+       (term:terminal-flush terminal)
+       (%wait-key-only terminal draw-fn))
+      ((input:IEvMouse _ _ _ _)
+       (%wait-key-only terminal draw-fn))
+      ((input:IEvPaste _) (%wait-key-only terminal draw-fn))
+      (_ (values))))
 
   ;;; Main entry point
 
@@ -724,12 +527,7 @@
 
   (declare %run-setup (term:Terminal * String * cfg:MineConfig -> cfg:MineConfig))
   (define (%run-setup terminal path previous)
-    ;; Disable mouse tracking -- setup is keyboard-only
-    (lisp (-> Void) ()
-      (mine/bindings/terminal:terminal-write-string
-       (mine/term/escape:disable-mouse-tracking))
-      (mine/bindings/terminal:terminal-flush)
-      (cl:values))
+    (term:terminal-track-mouse! terminal False)
 
     ;; Welcome
     (show-welcome terminal)
@@ -768,14 +566,14 @@
     (let check-updates = (== updates-idx 0))
 
     ;; 4. Project directory (ASDF path)
-    (let proj-input = (ask-text terminal
-                                "Where do you want to keep your projects?"
-                                ["ASDF will search this directory for systems."
-                                 "The directory will be created if it doesn't exist."
-                                 "Add extra library trees to :project-roots in ~/.mine."]
-                                (match (.config-project-roots previous)
-                                  ((Cons root _) root)
-                                  ((Nil) "~/common-lisp/"))))
+    (let proj-input = (ask-folder terminal
+                                  "Where do you want to keep your projects?"
+                                  ["ASDF will search this directory for systems."
+                                   "The directory will be created if it doesn't exist."
+                                   "Add extra library trees to :project-roots in ~/.mine."]
+                                  (match (.config-project-roots previous)
+                                    ((Cons root _) root)
+                                    ((Nil) "~/common-lisp/"))))
 
     (match (write-config! path se lang check-updates proj-input)
       ((Err message)

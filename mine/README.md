@@ -84,7 +84,7 @@ Beam Project and Build Executable offer to save modified files in the project di
 
 ### Choosing files and folders
 
-New/Open File, Open Project, New Project, and Build Executable all ask for paths the same way. Type a path, or choose a name from the list below it with ↑/↓ and Enter or a double-click. Choosing a folder lists what's inside it, and `../` goes up. Typing narrows the list, and Tab completes a name as far as the matches agree. Names that start with a dot stay hidden until you type the dot, and `~/` is your home directory.
+New/Open File, Open Project, New Project, Build Executable, and the Setup Wizard all ask for paths the same way. Type a path, or choose a name from the list below it with ↑/↓ and Enter or a double-click. Choosing a folder lists what's inside it, and `../` goes up. Typing narrows the list, and Tab completes a name as far as the matches agree. Names that start with a dot stay hidden until you type the dot, and `~/` is your home directory.
 
 Unless a name is highlighted, Enter uses exactly what you typed, so New/Open File can also start a new file. In New Project and Build Executable, open the list with Tab or the `▾` beside a path. Enter and Esc then close the list before the form.
 
