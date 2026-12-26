@@ -173,6 +173,10 @@ jobs:
               miser mine/tests/run.lisp 2>&1 | sed "s/^/[$mode] /"
           }
 
+          # Miser can race when both modes create the shared ASDF cache parent.
+          miser -e '(require "asdf")' \
+                -e '(ensure-directories-exist (merge-pathnames "mine/" asdf:*user-cache*))'
+
           test_mode development &
           development=$!
           test_mode release &
