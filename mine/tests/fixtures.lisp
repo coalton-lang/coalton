@@ -26,6 +26,7 @@
   (get-active-request-cell .ms-active-request)
   (get-debugger-active-cell .ms-debugger-active)
   (get-tree-pane .ms-tree)
+  (get-project-asd-path-cell .ms-project-asd-path)
   (get-update-check-state .ms-update-check-state))
 
 (defun %test-state ()

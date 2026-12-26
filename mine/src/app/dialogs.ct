@@ -14,7 +14,7 @@
    (#:lifecycle #:mine/protocol/lifecycle)
    (#:clipboard #:mine/app/clipboard)
    (#:comp #:mine/app/completion)
-   (#:layout #:mine/app/layout))
+   (#:path #:mine/app/path-field))
   (:export
    #:handle-dialog-resize!
    #:wait-for-dismiss
@@ -24,6 +24,7 @@
    #:confirm-dialog
    #:new-project-default-location
    #:new-project-dialog
+   #:path-dialog
    #:BuildForm
    #:build-form-dialog))
 
@@ -510,7 +511,7 @@ which may be cut off on the screen."
                                message btn-yes btn-no yes-x no-x btn-y yes-len no-len
                                bg border-s btn-sel btn-s help-lines bg-fn selected))))
 
-;;; Project forms
+;;; Forms
 
   (define form-bg (color:Style color:text-fg color:panel-bg color:AttrNone))
   (define form-border-style (color:Style color:border-fg color:panel-bg color:AttrNone))
@@ -518,15 +519,16 @@ which may be cut off on the screen."
   (define form-label-style (color:Style color:text-dim-fg color:panel-bg color:AttrNone))
   (define form-field-style (color:Style color:text-fg color:field-bg color:AttrNone))
   (define form-button-style (color:Style color:text-fg color:accent-fg color:AttrBold))
-
-  (define-type-alias PathCompletion (String -> #[String (List String)]))
+  (define form-marker-style (color:Style color:text-dim-fg color:field-bg color:AttrNone))
+  (define form-hint-style (color:Style color:text-dimmer-fg color:panel-bg color:AttrItalic))
 
   (define-type (FormField :choice)
-    (TextField String widget-input:InputWidget (Optional PathCompletion))
+    ;; The text of a path has a list of names below it.
+    (TextField String widget-input:InputWidget (Optional path:PathField))
     ;; A selector displays the current choices and steps one of them, backwards on True.
     (Selector String color:Attr (:choice -> String) (:choice * Boolean -> :choice)))
 
-  (define-struct (ProjectForm :choice)
+  (define-struct (DialogForm :choice)
     "Text fields and selectors followed by a pair of buttons."
     (form-title String)
     (form-width UFix)
@@ -540,9 +542,9 @@ which may be cut off on the screen."
     (widget-input:input-widget-set-text! widget initial)
     widget)
 
-  (declare %form-path (widget-input:InputWidget -> String))
-  (define (%form-path widget)
-    (comp:expand-home (widget-input:input-widget-text widget)))
+  (declare %path-field (String * path:PathField -> FormField :choice))
+  (define (%path-field label pf)
+    (TextField label (.path-input pf) (Some pf)))
 
   (declare %form-width (UFix * UFix -> UFix))
   (define (%form-width cols preferred)
@@ -557,38 +559,77 @@ which may be cut off on the screen."
   (define (%selector-text value)
     (<> "← " (<> value " →")))
 
-  (declare %draw-project-form
-    (term:Terminal * ProjectForm :choice * UFix * :choice -> wt:Rect * wt:Rect * wt:Rect))
-  (define (%draw-project-form term form focus choice)
-    "Draw the form and return the field, submit and cancel areas for mouse presses."
+  (declare %text-rect (FormField :choice * wt:Rect * UFix -> wt:Rect))
+  (define (%text-rect field field-area index)
+    "Return where the text of FIELD, the one at INDEX, goes. A path leaves room for the ▾ that
+opens its list, unless that's pinned."
+    (let width = (.rect-width field-area))
+    (let marker-w = (match field
+                      ((TextField _ _ (Some pf)) (if (.path-pinned? pf) 0 3))
+                      (_ 0)))
+    (wt:Rect (.rect-x field-area) (+ (.rect-y field-area) index) (- width (min marker-w width))
+             (if (< index (.rect-height field-area)) 1 0)))
+
+  (declare %draw-form
+    (term:Terminal * DialogForm :choice * UFix * :choice -> wt:Rect * wt:Rect * wt:Rect * wt:Rect))
+  (define (%draw-form term form focus choice)
+    "Draw the form and return the field, submit and cancel areas for mouse events, and the
+box around the open list."
     (let scr = (.terminal-screen term))
     (let cols = (term:terminal-cols term))
     (let rows = (term:terminal-rows term))
     (let fields = (.form-fields form))
     (let count = (vec:length fields))
+    (let #[hint open-list pinned?] =
+      (match (vec:index focus fields)
+        ((Some (TextField _ _ (= list (Some pf))))
+         (let pinned? = (.path-pinned? pf))
+         (if (path:path-field-open? pf)
+             #[(<> "Tab: complete  ↑↓: choose  Enter: open  Esc: " (if pinned? "cancel" "close list"))
+               list pinned?]
+             #["Tab: browse" None False]))
+        (_ #["" None False])))
     (let w = (%form-width cols (.form-width form)))
-    (let h = (+ count 6))
+    (let h = (+ count 7))
     (let x = (%center-offset cols w))
-    (let y = (%center-offset rows h))
+    ;; Center a form together with its pinned list, whose box replaces a blank row.
+    (let y = (%center-offset rows (+ h (if pinned? (+ path:most-rows 1) 0))))
     (let inner-w = (- w 2))
-    (render:draw-box scr (wt:Rect x y w h) form-border-style)
-    (render:fill-rect scr (wt:Rect (+ x 1) (+ y 1) inner-w (- h 2)) #\Space form-bg)
-    (screen:screen-set-string scr (+ y 1) (+ x 3) (.form-title form) form-title-style)
-
     (let label-x = (+ x 2))
     (let fx = (min cols (+ x (+ 1 (.form-label-width form)))))
     (let fy = (+ y 3))
     (let fw = (min (- inner-w (.form-label-width form)) (- cols fx)))
-    (let field-area = (wt:Rect fx fy fw count))
+    (let field-area = (wt:Rect fx fy fw (min count (if (> rows fy) (- rows fy) 0))))
+
+    ;; An open list goes in a box below its field, covering later fields. The form grows
+    ;; downward if there isn't room below that for the buttons, the hint and the border.
+    (let list-y = (+ fy (+ focus 1)))
+    (let available = (if (> rows (+ list-y 5)) (- rows (+ list-y 5)) 1))
+    (let list-h = (match open-list
+                    ((Some pf) (path:path-field-height pf available))
+                    ((None) 0)))
+    (let list-box = (wt:Rect fx list-y fw list-h))
+    (let bottom = (max (+ y h) (if (> list-h 0) (+ list-y (+ list-h 3)) 0)))
+
+    (render:draw-box scr (wt:Rect x y w (- bottom y)) form-border-style)
+    (render:fill-rect scr (wt:Rect (+ x 1) (+ y 1) inner-w (- (- bottom y) 2)) #\Space form-bg)
+    (screen:screen-set-string scr (+ y 1) (+ x 3) (.form-title form) form-title-style)
+    (render:draw-text-clipped scr (wt:Rect (+ x 1) (- bottom 2) inner-w 1)
+                              hint (- bottom 2) label-x form-hint-style)
     (let draw-field =
       (fn (i)
         (let row = (+ fy i))
-        (match (vec:index-unsafe i fields)
+        (let field = (vec:index-unsafe i fields))
+        (match field
           ((TextField label widget _)
            ;; Only the field being edited keeps its selection.
            (unless (== focus i) (widget-input:input-widget-clear-selection! widget))
            (screen:screen-set-string scr row label-x label form-label-style)
-           (widget-input:input-widget-render widget scr (wt:Rect fx row fw (if (< row rows) 1 0))))
+           (let text-rect = (%text-rect field field-area i))
+           (when (< (.rect-width text-rect) fw)
+             (render:draw-text-clipped scr field-area " ▾ " row (+ fx (.rect-width text-rect))
+                                       form-marker-style))
+           (widget-input:input-widget-render widget scr text-rect))
           ((Selector label attr display _)
            (screen:screen-set-string scr row label-x label form-label-style)
            (let style = (if (== focus i)
@@ -601,7 +642,7 @@ which may be cut off on the screen."
     (screen:screen-hide-cursor scr)
     (when (< focus count) (draw-field focus))
 
-    (let button-y = (+ fy (+ count 1)))
+    (let button-y = (- bottom 3))
     (let button-x = (+ x (max 1 (%center-offset inner-w 20))))
     (let draw-button =
       (fn (col index text)
@@ -611,91 +652,130 @@ which may be cut off on the screen."
     (let submit = (draw-button button-x count (.form-submit form)))
     (let cancel-x = (+ button-x (+ (.rect-width submit) 3)))
     (let cancel = (draw-button cancel-x (+ count 1) " Cancel "))
-    (values field-area submit cancel))
 
-  (declare %project-form
-    (term:Terminal * ProjectForm :choice * :choice * (term:Terminal -> Void) -> Optional :choice))
-  (define (%project-form term form initial bg-fn)
+    (match open-list
+      ((Some pf) (path:path-field-draw-list pf scr list-box))
+      ((None) (values)))
+    (values field-area submit cancel list-box))
+
+  (declare %browse!
+    (Optional (FormField :choice) * wt:Rect * wt:Rect * input:InputEvent -> path:PathOutcome))
+  (define (%browse! field submit-area list-box event)
+    "Let the focused FIELD complete its path or choose from its list in LIST-BOX. A click on
+the submit button takes the chosen name first, so that it isn't left out."
+    (match #[field event]
+      (#[(Some (TextField _ _ (Some pf))) (input:IEvKey key modifier)]
+       (path:path-field-key! pf key modifier))
+      (#[(Some (TextField _ _ (Some pf))) (input:IEvMouse action button col row)]
+       (match #[(path:path-field-mouse! pf list-box action button col row) action button]
+         (#[(path:PathIgnored) (input:MousePress) (input:MouseLeft)]
+          (if (wt:rect-contains? submit-area col row) (path:path-field-submit! pf) path:PathIgnored))
+         (#[outcome _ _] outcome)))
+      (_ path:PathIgnored)))
+
+  (declare %end-editing! (Optional (FormField :choice) -> Boolean))
+  (define (%end-editing! field)
+    "Drop the selection in FIELD and close its list. Return whether the list was open."
+    (match field
+      ((Some (TextField _ widget path-field))
+       (widget-input:input-widget-clear-selection! widget)
+       (match path-field
+         ((Some pf)
+          (let was-open? = (path:path-field-open? pf))
+          (path:path-field-close! pf)
+          was-open?)
+         ((None) False)))
+      (_ False)))
+
+  (declare %run-form
+    (term:Terminal * DialogForm :choice * :choice * (term:Terminal -> Void) -> Optional :choice))
+  (define (%run-form term form initial bg-fn)
     "Return the selections on submission, leaving the edited text in the fields.
 BG-FN draws what is behind the form."
     (let fields = (.form-fields form))
     (let submit = (vec:length fields))
     (let cancel = (+ submit 1))
     (rec edit ((focus 0) (choice initial))
-      (let (values field-area submit-area cancel-area) =
-        (%draw-project-form term form focus choice))
-      (let text-index =
-        (fn (widget index col row)
-          (widget-input:input-widget-index-at
-           widget
-           (wt:Rect (.rect-x field-area) (+ (.rect-y field-area) index) (.rect-width field-area) 1)
-           col row)))
+      (bg-fn term)
+      (let (values field-area submit-area cancel-area list-box) =
+        (%draw-form term form focus choice))
       (term:terminal-flush term)
+      (let event = (term:terminal-wait-for-key term))
       (let field = (vec:index focus fields))
-      (match #[(term:terminal-wait-for-key term) field]
-        (#[(input:IEvKey (input:KeyEscape) _) _] None)
-        (#[(input:IEvKey (input:KeyEnter) _) _]
-         (if (== focus cancel) None (Some choice)))
-        (#[(input:IEvKey (input:KeyTab) _) (Some (TextField _ widget (Some complete)))]
-         (let text = (widget-input:input-widget-text widget))
-         (widget-input:input-widget-set-text! widget (fst (complete text)))
-         (edit focus choice))
-        (#[(input:IEvKey (input:KeyTab) _) _]
-         (edit (if (== focus cancel) 0 (+ focus 1)) choice))
-        (#[(input:IEvKey (input:KeyDown) _) _]
-         (edit (if (< focus submit) (+ focus 1) focus) choice))
-        (#[(input:IEvKey (input:KeyUp) _) _]
-         (edit (if (and (> focus 0) (<= focus submit)) (- focus 1) focus) choice))
-        (#[(input:IEvPaste text) (Some (TextField _ widget _))]
-         (widget-input:input-widget-insert-string! widget text)
-         (edit focus choice))
-        (#[(input:IEvKey key modifier) (Some (TextField _ widget _))]
-         (match (clipboard:clipboard-key! widget key)
-           ((None)
-            (widget-input:input-widget-edit-key! widget key modifier)
-            (values))
-           ((Some (Ok _)) (values))
-           ((Some (Err message))
-            (alert-dialog term "Error" message Nil bg-fn)
-            (bg-fn term)))
-         (edit focus choice))
-        (#[(input:IEvKey key _) (Some (Selector _ _ _ change))]
-         (match key
-           ((input:KeyLeft) (edit focus (change choice True)))
-           ((input:KeyRight) (edit focus (change choice False)))
-           ((input:KeyChar #\Space) (edit focus (change choice False)))
-           (_ (edit focus choice))))
-        (#[(input:IEvKey key _) (None)]
-         (match key
-           ((input:KeyLeft) (edit submit choice))
-           ((input:KeyRight) (edit cancel choice))
-           (_ (edit focus choice))))
-        (#[(input:IEvMouse (input:MousePress) (input:MouseLeft) col row) _]
-         ;; Any press ends the last selection, so dragging can't extend it from elsewhere.
-         (match field
-           ((Some (TextField _ widget _)) (widget-input:input-widget-clear-selection! widget))
-           (_ (values)))
-         (cond
-           ((layout:rect-contains? field-area col row)
-            (let index = (- row (.rect-y field-area)))
-            (match (vec:index-unsafe index fields)
-              ((Selector _ _ _ change)
-               (edit index (change choice (== col (.rect-x field-area)))))
-              ((TextField _ widget _)
-               (widget-input:input-widget-place-cursor! widget (text-index widget index col row))
-               (edit index choice))))
-           ((layout:rect-contains? submit-area col row) (Some choice))
-           ((layout:rect-contains? cancel-area col row) None)
-           (True (edit focus choice))))
-        (#[(input:IEvMouse (input:MouseDrag) (input:MouseLeft) col row) (Some (TextField _ widget _))]
-         (when (widget-input:input-widget-selecting? widget)
-           (widget-input:input-widget-drag-cursor! widget (text-index widget focus col row)))
-         (edit focus choice))
-        (#[(input:IEvResize cols rows) _]
-         (handle-dialog-resize! term cols rows)
-         (bg-fn term)
-         (edit focus choice))
-        (_ (edit focus choice)))))
+      (match (%browse! field submit-area list-box event)
+        ((path:PathListed) (edit focus choice))
+        ((path:PathFinished) (Some choice))
+        ((path:PathIgnored)
+         (match #[event field]
+           (#[(input:IEvKey (input:KeyEscape) _) _] None)
+           (#[(input:IEvKey (input:KeyCtrl #\g) _) _] None)
+           (#[(input:IEvKey (input:KeyEnter) _) _]
+            (if (== focus cancel) None (Some choice)))
+           (#[(input:IEvKey (input:KeyTab) (input:ModShift)) _]
+            (edit (if (== focus 0) cancel (- focus 1)) choice))
+           (#[(input:IEvKey (input:KeyTab) _) _]
+            (edit (if (== focus cancel) 0 (+ focus 1)) choice))
+           (#[(input:IEvKey (input:KeyDown) _) _]
+            (edit (if (< focus submit) (+ focus 1) focus) choice))
+           (#[(input:IEvKey (input:KeyUp) _) _]
+            (edit (if (and (> focus 0) (<= focus submit)) (- focus 1) focus) choice))
+           (#[(input:IEvPaste text) (Some (TextField _ widget _))]
+            (widget-input:input-widget-insert-string! widget text)
+            (edit focus choice))
+           (#[(input:IEvKey key modifier) (Some (TextField _ widget _))]
+            (match (clipboard:clipboard-key! widget key)
+              ((None)
+               (widget-input:input-widget-edit-key! widget key modifier)
+               (values))
+              ((Some (Ok _)) (values))
+              ((Some (Err message)) (alert-dialog term "Error" message Nil bg-fn)))
+            (edit focus choice))
+           (#[(input:IEvKey key _) (Some (Selector _ _ _ change))]
+            (match key
+              ((input:KeyLeft) (edit focus (change choice True)))
+              ((input:KeyRight) (edit focus (change choice False)))
+              ((input:KeyChar #\Space) (edit focus (change choice False)))
+              (_ (edit focus choice))))
+           (#[(input:IEvKey key _) (None)]
+            (match key
+              ((input:KeyLeft) (edit submit choice))
+              ((input:KeyRight) (edit cancel choice))
+              (_ (edit focus choice))))
+           (#[(input:IEvMouse (input:MousePress) (input:MouseLeft) col row) _]
+            ;; Any press ends the last selection, so dragging can't extend it from
+            ;; elsewhere, and closes an open list.
+            (let was-open? = (%end-editing! field))
+            (cond
+              ((wt:rect-contains? field-area col row)
+               (let index = (- row (.rect-y field-area)))
+               (let pressed = (vec:index-unsafe index fields))
+               (match pressed
+                 ((Selector _ _ _ change)
+                  (edit index (change choice (== col (.rect-x field-area)))))
+                 ((TextField _ widget path-field)
+                  (let text-rect = (%text-rect pressed field-area index))
+                  (match path-field
+                    ((Some pf)
+                     (when (>= col (+ (.rect-x text-rect) (.rect-width text-rect)))
+                       (unless (and was-open? (== index focus)) (path:path-field-open! pf))))
+                    ((None) (values)))
+                  (widget-input:input-widget-place-cursor!
+                   widget (widget-input:input-widget-index-at widget text-rect col row))
+                  (edit index choice))))
+              ((wt:rect-contains? submit-area col row) (Some choice))
+              ((wt:rect-contains? cancel-area col row) None)
+              (True (edit focus choice))))
+           (#[(input:IEvMouse (input:MouseDrag) (input:MouseLeft) col row)
+              (Some (= text-field (TextField _ widget _)))]
+            (when (widget-input:input-widget-selecting? widget)
+              (widget-input:input-widget-drag-cursor!
+               widget (widget-input:input-widget-index-at
+                       widget (%text-rect text-field field-area focus) col row)))
+            (edit focus choice))
+           (#[(input:IEvResize cols rows) _]
+            (handle-dialog-resize! term cols rows)
+            (edit focus choice))
+           (_ (edit focus choice)))))))
 
 ;;; New Project dialog
 
@@ -716,21 +796,36 @@ BG-FN draws what is behind the form."
   (define (new-project-dialog term config bg-fn)
     "Choose a name, location, language, and whether to start with graphics."
     (let name = (%form-input ""))
-    (let location = (%form-input (new-project-default-location config)))
+    (let location = (path:path-field-new (%form-input (new-project-default-location config))
+                                         comp:directory-entry?))
     (let form =
-      (ProjectForm "New Project" 60 14
-                   [(TextField "Project name:" name None)
-                    (TextField "Location:" location None)
-                    (Selector "Language:" color:AttrBold
-                              ƒs.(if (fst s) "Coalton" "Common Lisp")
-                              (fn (#[c g] _) #[(not c) g]))
-                    (Selector "Graphics:" color:AttrNone
-                              ƒs.(if (snd s) "Yes" "No")
-                              (fn (#[c g] _) #[c (not g)]))]
-                   " Create "))
+      (DialogForm "New Project" 60 14
+                  [(TextField "Project name:" name None)
+                   (%path-field "Location:" location)
+                   (Selector "Language:" color:AttrBold
+                             ƒs.(if (fst s) "Coalton" "Common Lisp")
+                             (fn (#[c g] _) #[(not c) g]))
+                   (Selector "Graphics:" color:AttrNone
+                             ƒs.(if (snd s) "Yes" "No")
+                             (fn (#[c g] _) #[c (not g)]))]
+                  " Create "))
     (map (fn (options)
-           #[#[(widget-input:input-widget-text name) (%form-path location)] options])
-         (%project-form term form #[(/= (.config-repl-language config) "lisp") False] bg-fn)))
+           #[#[(widget-input:input-widget-text name) (path:path-field-path location)] options])
+         (%run-form term form #[(/= (.config-repl-language config) "lisp") False] bg-fn)))
+
+;;; Dialogs that ask for one path
+
+  (declare path-dialog
+           (term:Terminal * String * String * String * (String -> Boolean) * (term:Terminal -> Void)
+            -> Optional String))
+  (define (path-dialog term title label start entry? bg-fn)
+    "Ask for a path, starting from START and listing the names that satisfy ENTRY?."
+    (let path = (path:path-field-new (%form-input start) entry? :pinned? True))
+    (map (fn (_) (path:path-field-path path))
+         (%run-form term
+                    (DialogForm title 70 (+ (cellw:string-cell-width label) 2)
+                                [(%path-field label path)] " Open ")
+                    Unit bg-fn)))
 
 ;;; Build Executable dialog
 
@@ -743,9 +838,9 @@ BG-FN draws what is behind the form."
            (term:Terminal * String * String * String * String * (term:Terminal -> Void) -> Optional BuildForm))
   (define (build-form-dialog term init-asd init-output init-log init-entry bg-fn)
     "Choose the compiler mode and stripping level for this build only."
-    (let asd = (%form-input init-asd))
-    (let output = (%form-input init-output))
-    (let log-path = (%form-input init-log))
+    (let asd = (path:path-field-new (%form-input init-asd) comp:project-entry?))
+    (let output = (path:path-field-new (%form-input init-output) (const True)))
+    (let log-path = (path:path-field-new (%form-input init-log) (const True)))
     (let entry = (%form-input init-entry))
     (let levels = (the (Vector String)
                    ["0 - No stripping"
@@ -754,23 +849,24 @@ BG-FN draws what is behind the form."
                     "3 - Remove unused code (tree shaking)"
                     "4 - Experimental (same as 3)"]))
     (let form =
-      (ProjectForm "Build Executable" 70 15
-                   [(TextField "Project .asd:" asd (Some comp:complete-project-path))
-                    (TextField "Output file:" output (Some comp:complete-file-path))
-                    (TextField "Build log:" log-path (Some comp:complete-file-path))
-                    (TextField "Entry point:" entry None)
-                    (Selector "Coalton mode:" color:AttrNone
-                              ƒs.(lifecycle:compiler-mode-name (fst s))
-                              (fn (#[mode level] _) #[(lifecycle:other-compiler-mode mode) level]))
-                    (Selector "Strip level:" color:AttrNone
-                              ƒs.(vec:index-unsafe (snd s) levels)
-                              (fn (#[mode level] backward?)
-                                (let n = (vec:length levels))
-                                #[mode (mod (+ level (if backward? (- n 1) 1)) n)]))]
-                   " Build "))
+      (DialogForm "Build Executable" 70 15
+                  [(%path-field "Project .asd:" asd)
+                   (%path-field "Output file:" output)
+                   (%path-field "Build log:" log-path)
+                   (TextField "Entry point:" entry None)
+                   (Selector "Coalton mode:" color:AttrNone
+                             ƒs.(lifecycle:compiler-mode-name (fst s))
+                             (fn (#[mode level] _) #[(lifecycle:other-compiler-mode mode) level]))
+                   (Selector "Strip level:" color:AttrNone
+                             ƒs.(vec:index-unsafe (snd s) levels)
+                             (fn (#[mode level] backward?)
+                               (let n = (vec:length levels))
+                               #[mode (mod (+ level (if backward? (- n 1) 1)) n)]))]
+                  " Build "))
     (map (fn (#[mode level])
-           (BuildForm (%form-path asd) (%form-path output) (%form-path log-path)
-                      (widget-input:input-widget-text entry) mode level))
-         (%project-form term form #[lifecycle:Release 3] bg-fn)))
+           (BuildForm (path:path-field-path asd) (path:path-field-path output)
+                      (path:path-field-path log-path) (widget-input:input-widget-text entry)
+                      mode level))
+         (%run-form term form #[lifecycle:Release 3] bg-fn)))
 
 ) ;; end coalton-toplevel

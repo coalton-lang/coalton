@@ -76,9 +76,9 @@
   (declare prompt-with-completions! (state:MineState -> mini:Minibuffer))
   (define (prompt-with-completions! st)
     (let mb = (.ms-minibuffer st))
-    (mini:minibuffer-prompt-with-completion! mb "> " ""
-                                             ƒ_.(values)
-                                             ƒs.#[s ["界a" "b" "c" "d" "e"]])
+    (mini:minibuffer-prompt-symbol-picker! mb "> "
+                                           ƒ_.(values)
+                                           ƒs.#[s ["界a" "b" "c" "d" "e"]])
     (mini:minibuffer-set-footer-hint! mb "Hint")
     mb)
 

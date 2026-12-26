@@ -173,6 +173,7 @@
                  (:ct-file "quick-result-popup")
                  (:ct-file "debugger-view")
                  (:static-file "CREDITS.txt" :pathname "../../CREDITS.txt")
+                 (:ct-file "path-field")
                  (:ct-file "dialogs")
                  (:ct-file "build")
                  (:ct-file "symbols")
