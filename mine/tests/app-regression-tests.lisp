@@ -588,9 +588,11 @@
         (ops:insert-string! buffer (buf:buffer-undo buffer)
                             (get-cursor-state state) text)
         (flet ((save (answer)
-                 (miser-concurrency:send-message
-                  (mine/term/terminal::%terminal-input-runtime-mailbox input)
-                  (input:IEvKey (input:KeyChar answer) input:ModNone))
+                 ;; A click outside the dialog must not answer it.
+                 (dolist (event (list (input:IEvMouse input:MousePress input:MouseLeft 0 0)
+                                      (input:IEvKey (input:KeyChar answer) input:ModNone)))
+                   (miser-concurrency:send-message
+                    (mine/term/terminal::%terminal-input-runtime-mailbox input) event))
                  (let ((*standard-output* (make-broadcast-stream)))
                    (app::save-current-file! state terminal))))
           (save #\n)
@@ -701,8 +703,9 @@
             (key input:KeyTab)
             (key (input:KeyChar #\Space))
             (key input:KeyUp)
-            ;; Scroll events outside or over buttons must not cancel or submit, and
+            ;; Clicks and scrolling outside the form must not cancel or submit it, and
             ;; batched resizes must use each event's own dimensions.
+            (send (input:IEvMouse input:MousePress input:MouseLeft 0 0))
             (send (input:IEvMouse input:MousePress input:MouseScrollDown 0 0))
             (send (input:IEvResize 80 24))
             (send (input:IEvPaste "work/"))
