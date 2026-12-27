@@ -216,9 +216,116 @@ error: Kind mismatch
    |
  6 |  (declare f (Fix -> Integer))
    |              ^^^ Expected kind '*' but got kind '(* -> *) -> *'
-help: `Fix` takes 1 type argument. Try something like `(Fix :a)`.
+help: `Fix` takes 1 type argument. Try something like `(Fix List)`.
  6 | (declare f (Fix -> Integer))
    |             ---
+
+================================================================================
+Kind mismatch help for a type constructor with ordinary and higher-kinded parameters
+================================================================================
+
+(package test-package)
+
+(define-type (Wrap :f :a)
+  (Wrap (:f :a)))
+
+(declare f (Wrap -> Integer))
+(define (f _) 1)
+
+--------------------------------------------------------------------------------
+
+error: Kind mismatch
+  --> test:6:12
+   |
+ 6 |  (declare f (Wrap -> Integer))
+   |              ^^^^ Expected kind '*' but got kind '(* -> *) -> (* -> *)'
+help: `Wrap` takes 2 type arguments. Try something like `(Wrap List String)`.
+ 6 | (declare f (Wrap -> Integer))
+   |             ----
+
+================================================================================
+Kind mismatch help without an example for a parameter of an unusual kind
+================================================================================
+
+(package test-package)
+
+(define-type (Both :p)
+  (Both (:p Integer String)))
+
+(declare f (Both -> Integer))
+(define (f _) 1)
+
+--------------------------------------------------------------------------------
+
+error: Kind mismatch
+  --> test:6:12
+   |
+ 6 |  (declare f (Both -> Integer))
+   |              ^^^^ Expected kind '*' but got kind '(* -> (* -> *)) -> *'
+help: `Both` takes 1 type argument.
+ 6 | (declare f (Both -> Integer))
+   |             ----
+
+================================================================================
+Kind mismatch help for a type constructor with more parameters than letters
+================================================================================
+
+(package test-package)
+
+(define-type (Wide :a :b :c :d :e :f :g :h :i :j :k :l :m :n :o :p :q :r :s :t
+                   :u :v :w :x :y :z :a1)
+  Wide)
+
+(declare f (Wide -> Integer))
+(define (f _) 1)
+
+--------------------------------------------------------------------------------
+
+error: Kind mismatch
+  --> test:7:12
+   |
+ 7 |  (declare f (Wide -> Integer))
+   |              ^^^^ Expected kind '*' but got kind '* -> (* -> (* -> (* -> (* -> (* -> (* -> (* -> (* -> (* -> (* -> (* -> (* -> (* -> (* -> (* -> (* -> (* -> (* -> (* -> (* -> (* -> (* -> (* -> (* -> (* -> (* -> *))))))))))))))))))))))))))'
+help: `Wide` takes 27 type arguments. Try something like `(Wide String String String String String String String String String String String String String String String String String String String String String String String String String String String)` or `(Wide :a :b :c :d :e :f :g :h :i :j :k :l :m :n :o :p :q :r :s :t :u :v :w :x :y :z :a1)`.
+ 7 | (declare f (Wide -> Integer))
+   |             ----
+
+================================================================================
+Kind mismatch help preserves package-qualified names
+================================================================================
+
+(package test-package)
+
+(declare f (coalton/types:Proxy -> Integer))
+(define (f _) 1)
+
+--------------------------------------------------------------------------------
+
+error: Kind mismatch
+  --> test:3:12
+   |
+ 3 |  (declare f (coalton/types:Proxy -> Integer))
+   |              ^^^^^^^^^^^^^^^^^^^ Expected kind '*' but got kind '* -> *'
+help: `coalton/types:Proxy` takes 1 type argument. Try something like `(coalton/types:Proxy String)` or `(coalton/types:Proxy :a)`.
+ 3 | (declare f (coalton/types:Proxy -> Integer))
+   |             -------------------
+
+================================================================================
+Kind mismatch without help for tuple syntax
+================================================================================
+
+(package test-package)
+
+(declare x (#[Integer String] Boolean))
+(define x Unit)
+
+--------------------------------------------------------------------------------
+
+error: Kind mismatch
+  --> test:3:12
+   |
+ 3 |  (declare x (#[Integer String] Boolean))
+   |              ^^^^^^^^^^^^^^^^^ Expected kind '* -> *' but got kind '*'
 
 ================================================================================
 Kind mismatch without help when the number of type arguments is right
