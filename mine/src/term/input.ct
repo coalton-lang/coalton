@@ -293,7 +293,7 @@ Returns (event next-pos)."
   (declare dispatch-csi-final ((List UFix) * UFix -> InputEvent))
   (define (dispatch-csi-final params final-byte)
     "Map CSI final byte and parameters to an InputEvent."
-    ;; Modifier is encoded as 1 + bitmask (Shift=1, Alt=2, Ctrl=4).
+    ;; Modifier is encoded as 1 + bitmask (Shift=1, Alt=2, Ctrl=4, Super=8).
     (let bits = (match params
                   ((Cons _ (Cons m _)) (if (> m 1) (- m 1) 0))
                   (_ 0)))
@@ -397,6 +397,10 @@ Returns (event next-pos)."
             ((and (>= codepoint 57399) (<= codepoint 57416))
              (let final-mod = (if shifted (%strip-shift modifier) modifier))
              (IEvKey (KeyChar (%keypad-codepoint-to-char codepoint)) final-mod))
+            ;; Super (macOS Command) aliases Ctrl for clipboard shortcuts.
+            ((and (== (mod bits 64) 8) ; ignore Caps Lock and Num Lock
+                  (or (== codepoint 99) (or (== codepoint 118) (== codepoint 120))))
+             (IEvKey (KeyCtrl (ufix-to-char codepoint)) ModCtrl))
             ;; Ctrl+letter: emit KeyCtrl to match legacy key bindings.
             ;; When shift is also held the codepoint is uppercased so
             ;; callers can distinguish e.g. Ctrl+z (undo) from Ctrl+Shift+z
