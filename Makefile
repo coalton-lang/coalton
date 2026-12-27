@@ -49,6 +49,7 @@ docs:
 web-docs:
 	$(ASDF) \
 		--eval '(asdf:load-system "coalton/doc")' \
+		--eval '(asdf:load-system "coalton/graphics")' \
 		--eval "(coalton/doc:write-stdlib-documentation-to-file \"../coalton-website/content/reference.md\" :backend :hugo :revision \"main\")"
 
 .PHONY: dependency-audit
