@@ -36,13 +36,19 @@ jobs:
           repository: "coalton-lang/coalton-website"
           path: coalton-website
 
+      - name: Install graphics build dependencies
+        run: |
+          apt-get update
+          apt-get install --no-install-recommends -y build-essential libffi-dev
+
       # Run docs generator targeting website directory
       - name: Run Docs Generator
         run: |
           cat <<EOF > run-docs.lisp
           (load "coalton/scripts/fetch-dependencies.lisp")
-          (cl-user::fetch-dependencies "coalton/doc")
+          (cl-user::fetch-dependencies "coalton/doc" "coalton/graphics")
           (asdf:load-system "coalton/doc")
+          (asdf:load-system "coalton/graphics")
           (coalton/doc:write-stdlib-documentation-to-file
             "/__w/coalton/coalton/coalton-website/content/reference.md"
             :backend :hugo :revision "main")

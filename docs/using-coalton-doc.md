@@ -36,3 +36,7 @@ For example:
   #P"/tmp/coalton-reference.html"
   :backend :html)
 ```
+
+The website build and `make web-docs` load `coalton/graphics` before
+generating the reference so its public API is included. This requires the
+libffi development headers and a C toolchain, but not raylib or a display.
