@@ -49,6 +49,22 @@
       (assert (equal "buffer://doc" (cdr (assoc ':file source))))
       (assert (eql 42 (cdr (assoc ':offset source)))))))
 
+(defun check-jit (connection)
+  ;; A signed macOS executable needs com.apple.security.cs.allow-jit for
+  ;; Miser's SLJIT allocator; without it, compilation fails under Hardened Runtime.
+  (assert (equal '(:values ("523776" "T"))
+                 (request connection
+                          (msg:ReqEval (msg:RequestId 15)
+                           "(defun mine-image-jit-sum (n)
+                              (let ((sum 0))
+                                (dotimes (i n sum) (incf sum i))))
+                            (values (mine-image-jit-sum 1024)
+                                    (or (not (and (member ':miser-jit *features*)
+                                                  (miser-jit:jit-enabled-p)))
+                                        (and (miser-jit:compiled-p #'mine-image-jit-sum)
+                                             (plusp (getf (miser-jit:debug-info) ':native-entries)))))"
+                           "CL-USER" coalton:False)))))
+
 (defun check-interruption (manager connection)
   (assert (equal '(:values ("42"))
                  (request connection (msg:ReqEval (msg:RequestId 1)
@@ -330,6 +346,7 @@
            (progn
              (check-interruption manager connection)
              (check-compiler manager connection (eq mode runtime:Development))
-             (check-editor-services connection))
+             (check-editor-services connection)
+             (check-jit connection))
         (runtime:runtime-stop! manager))
       (format t "~&Saved mine executable: ~A passed.~%" (runtime:compiler-mode-name mode)))))
