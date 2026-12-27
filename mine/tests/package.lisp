@@ -65,6 +65,7 @@
                   check-terminal-utf8-boundaries
                   check-bracketed-paste-across-reads
                   check-best-effort-escape-deadline
+                  check-kitty-command-clipboard-shortcuts
                   check-kitty-and-ss3-keypad-input
                   check-terminal-input-zero-timeout-is-nonblocking
                   check-terminal-input-eof-signals-terminal-eof

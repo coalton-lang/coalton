@@ -62,6 +62,8 @@ Quit `mine` with **F1:mine > Quit** menu or press **Ctrl+q**.
 
 Everything is clickable with your mouse, or accessible with keyboard shortcuts.
 
+On macOS, **Command+X/C/V** work like **Ctrl+X/C/V** in `mine-app`. In another terminal, Command shortcuts work if the terminal forwards them via the Kitty keyboard protocol; otherwise, use Ctrl.
+
 ## Workflows
 
 > [!TIP]

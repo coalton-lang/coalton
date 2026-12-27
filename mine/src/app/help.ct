@@ -96,6 +96,7 @@ automatically based on each item's height."
      (Binding "Ctrl+c"             "Copy selection")
      (Binding "Ctrl+x"             "Cut selection")
      (Binding "Ctrl+v"             "Paste clipboard")
+     (Tip "On macOS, Command+c/x/v also work in mine-app or a terminal that forwards those shortcuts.")
      (Tip "Type or paste to replace selected text. An arrow without Shift clears a selection started with Shift.")
      Blank
      (Section "Editor - Programming")

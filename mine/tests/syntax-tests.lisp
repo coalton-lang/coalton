@@ -12,6 +12,7 @@
    #:plain-key-code
    #:paste-then-key?
    #:legacy-escape-keys?
+   #:ctrl-key?
    #:kitty-keypad-keys?
    #:ss3-keypad-keys?))
 
@@ -72,6 +73,12 @@
                    (Cons (input:IEvKey (input:KeyChar #\y) (input:ModAlt))
                          (Cons (input:IEvKey (input:KeyUp) (input:ModNone)) (Nil)))))
        True)
+      (_ False)))
+
+  (declare ctrl-key? (input:InputEvent * Char -> Boolean))
+  (define (ctrl-key? event expected)
+    (match event
+      ((input:IEvKey (input:KeyCtrl ch) (input:ModCtrl)) (== ch expected))
       (_ False)))
 
   (declare kitty-keypad-keys? (List input:InputEvent -> Boolean))
@@ -218,6 +225,18 @@
       (miser-concurrency:send-message mailbox key)
       (dispatch)
       (%check (equal (list key) events) "Poll lost a pending key or dispatched a wakeup"))))
+
+(defun check-kitty-command-clipboard-shortcuts ()
+  (loop :for (key modifier aliases-ctrl-p) :in '((#\x 9 t) (#\c 9 t) (#\v 9 t)
+                                                (#\c 201 t) ; Caps Lock and Num Lock
+                                                (#\a 9 nil) (#\v 10 nil))
+        :for sequence = (format nil "~C[~D;~Du" (code-char 27) (char-code key) modifier)
+        :for parsed = (input:parse-input (map 'vector #'char-code sequence))
+        :for events = (coalton-prelude:fst parsed)
+        :do (%check (and (zerop (length (coalton-prelude:snd parsed)))
+                         (= (length events) 1)
+                         (eq aliases-ctrl-p (mine-tests/syntax:ctrl-key? (first events) key)))
+                    "Unexpected key for ~S with Kitty modifier ~D: ~S" key modifier parsed)))
 
 (defun check-kitty-and-ss3-keypad-input ()
   (flet ((bytes-of (s)
