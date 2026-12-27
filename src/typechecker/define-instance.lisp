@@ -7,7 +7,8 @@
   (:import-from
    #:coalton-impl/typechecker/partial-type-env
    #:make-partial-type-env
-   #:partial-type-env-add-var)
+   #:partial-type-env-add-var
+   #:partial-type-env-new-vars-p)
   (:import-from
    #:coalton-impl/typechecker/parse-type
    #:infer-predicate-kinds)
@@ -134,6 +135,8 @@ must not collapse distinct variables or specialize one to a concrete type.
            (pred (multiple-value-bind (pred ksubs_)
                      (infer-predicate-kinds unparsed-pred ksubs partial-env)
                    (setf ksubs ksubs_)
+                   ;; The context can only refer to type variables from the head.
+                   (setf (partial-type-env-new-vars-p partial-env) nil)
                    pred))
 
            (context (loop :for pred :in unparsed-context

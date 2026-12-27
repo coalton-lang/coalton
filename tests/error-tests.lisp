@@ -147,16 +147,26 @@ help: `Tuple` takes 2 type arguments. Try something like `(Tuple String String)`
   (dolist (invocation '("(coalton-tests::declare-as-list x)"
                         "(coalton-tests::declare-as-list
   x)"))
-    (let ((msg (collect-compiler-error
-                (format nil "(package coalton-test-kind-mismatch-macro
+    (let* ((source (source:make-source-string
+                    (format nil "(package coalton-test-kind-mismatch-macro
   (import coalton-prelude))
 
 ~A
 
-(define x Nil)" invocation))))
-      (is (search "error: Kind mismatch" msg))
-      (is (search "Expected kind '*' but got kind" msg))
-      (is (not (search "help:" msg))))))
+(define x Nil)" invocation)
+                    :name "test"))
+           (condition (handler-case
+                          (let ((entry:*global-environment* entry:*global-environment*))
+                            (entry:compile source)
+                            nil)
+                        (tc:tc-error (c) c))))
+      (is (typep condition 'tc:tc-error))
+      (when condition
+        ;; Printing help at a multi-line location is an error.
+        (is (search "error: Kind mismatch" (princ-to-string condition)))
+        (is (notany (lambda (note)
+                      (eq ':help (source:note-type note)))
+                    (source:notes condition)))))))
 
 (deftest explicit-forall-rejects-unbound-type-variables ()
   (let ((msg (collect-compiler-error

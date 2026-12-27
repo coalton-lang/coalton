@@ -749,11 +749,17 @@ signaled with the expectation that they may be ignored."
            (values type-definition-list parser:toplevel-define-instance-list))
 
   (let ((ksubs nil)
-        (alias-table (make-hash-table :test #'eq)))
+        (alias-table (make-hash-table :test #'eq))
+        (type-envs (loop :for type :in types
+                         :collect (partial-type-env-restrict-vars
+                                   env
+                                   (mapcar #'parser:keyword-src-name
+                                           (parser:type-definition-vars type))))))
 
     ;; Infer the kinds of each type alias before checking constructor
     ;; applications that reference those aliases.
     (loop :for type :in types
+          :for type-env :in type-envs
           :for name := (parser:identifier-src-name (parser:type-definition-name type))
           :for parser-aliased-type := (parser:type-definition-aliased-type type)
           :when parser-aliased-type
@@ -765,12 +771,13 @@ signaled with the expectation that they may be ignored."
                              :do (setf kind (tc:kfun-to kind)))
                        kind)
                      ksubs
-                     env)
+                     type-env)
                   (setf ksubs ksubs_)
                   (setf (gethash name alias-table) aliased-type)))
 
     ;; Infer the kinds of each type in constructor declaration order.
     (loop :for type :in types
+          :for type-env :in type-envs
           :do (loop
                 :for ctor :in (reverse (parser:type-definition-ctors type))
                 :for signature := (parser:type-definition-ctor-signature ctor)
@@ -782,7 +789,7 @@ signaled with the expectation that they may be ignored."
                                                    signature ksubs local)))))
                       (t
                        (dolist (field (parser:type-definition-ctor-field-types ctor))
-                         (setf ksubs (nth-value 1 (pt:infer-type-kinds field tc:+kstar+ ksubs env))))))))
+                         (setf ksubs (nth-value 1 (pt:infer-type-kinds field tc:+kstar+ ksubs type-env))))))))
 
     ;; Redefine types with final inferred kinds in the environment
     (loop :for type :in types

@@ -148,6 +148,8 @@
           (tc-error "Duplicate quantified type variable"
                     (tc-note first "first binding here")
                     (tc-note second "second binding here"))))
+       ;; An explicit forall has to list every new type variable.
+       (setf (partial-type-env-new-vars-p partial-env) nil)
        (values
         (loop :for tvar :in explicit-vars
               :for name := (parser:keyword-src-name tvar)
@@ -728,6 +730,32 @@ the substitution :b +-> T can be inferred.
 ;;; Kind Mismatch Diagnostics
 ;;;
 
+(defun symbol-token-name (token)
+  "Return the name of the symbol written as TOKEN, without its package prefix.
+
+Escape characters are interpreted like the Lisp reader does, so `A\\|B`
+and `|A\\|B|` both name `A|B`. The case of the name is left as written."
+  (declare (type string token)
+           (values string &optional))
+  (let ((name (make-string-output-stream))
+        (single-escape-p nil)
+        (multiple-escape-p nil))
+    (loop :for char :across token
+          :do (cond
+                (single-escape-p
+                 (write-char char name)
+                 (setf single-escape-p nil))
+                ((char= #\\ char)
+                 (setf single-escape-p t))
+                ((char= #\| char)
+                 (setf multiple-escape-p (not multiple-escape-p)))
+                ((and (char= #\: char) (not multiple-escape-p))
+                 ;; Everything so far was a package prefix.
+                 (get-output-stream-string name))
+                (t
+                 (write-char char name))))
+    (get-output-stream-string name)))
+
 (defun type-constructor-source-text (type)
   "Return the name of the type constructor TYPE as it is written in the source.
 
@@ -739,17 +767,20 @@ constructor of `#[A B]` is located at `#[`."
            (values (or null string) &optional))
   (let* ((location (source:location type))
          (text (source:extract-source-text (source:location-source location)
-                                           (source:location-span location)))
-         (name (symbol-name (parser:tycon-name type))))
-    (when (and text (not (find #\Newline text)))
-      ;; Compare without escape characters, and allow a package prefix.
-      (let* ((spelling (remove-if (lambda (char) (find char "|\\")) text))
-             (name-start (- (length spelling) (length name))))
-        (when (and (not (minusp name-start))
-                   (string-equal name spelling :start2 name-start)
-                   (or (zerop name-start)
-                       (char= #\: (char spelling (1- name-start)))))
-          text)))))
+                                           (source:location-span location))))
+    (when (and text
+               (not (find #\Newline text))
+               (string-equal (symbol-token-name text)
+                             (symbol-name (parser:tycon-name type))))
+      text)))
+
+(defun example-type-name (name)
+  "Return a string that refers to the Coalton type NAME in the current package."
+  (declare (type symbol name)
+           (values string &optional))
+  (format nil "~:[coalton:~;~]~:(~A~)"
+          (eq name (find-symbol (symbol-name name)))
+          (symbol-name name)))
 
 (defun example-type-argument (kind)
   "Return the name of a type of kind KIND, or NIL if there is no simple example."
@@ -757,40 +788,79 @@ constructor of `#[A B]` is located at `#[`."
            (values (or null string) &optional))
   (cond
     ((tc:kstar-p kind)
-     "String")
+     (example-type-name 'coalton:String))
     ((and (tc:kfun-p kind)
           (tc:kstar-p (tc:kfun-from kind))
           (tc:kstar-p (tc:kfun-to kind)))
-     "List")))
+     (example-type-name 'coalton:List))))
 
-(defun example-type-applications (name kind)
+(defun type-variables-in-scope (ksubs env)
+  "Return the type variables that can be used as type arguments in ENV, oldest first."
+  (declare (type tc:ksubstitution-list ksubs)
+           (type partial-type-env env)
+           (values tc:tyvar-list &optional))
+  (let ((tyvars (loop :for type :being :the :hash-values :of (partial-type-env-ty-table env)
+                      :when (and (tc:tyvar-p type) (tc:tyvar-source-name type))
+                        :collect (tc:apply-ksubstitution ksubs type))))
+    (remove-if #'tc:tyvar-allow-result-p
+               ;; An inner binder shadows an outer one with the same name.
+               (remove-duplicates (sort tyvars #'< :key #'tc:tyvar-id)
+                                  :key #'tc:tyvar-source-name
+                                  :test #'eq))))
+
+(defun example-type-variables (kinds ksubs env)
+  "Return the names of distinct type variables of the given KINDS that can be used in ENV.
+
+Return NIL if there is no simple example for one of the KINDS."
+  (declare (type tc:kind-list kinds)
+           (type tc:ksubstitution-list ksubs)
+           (type partial-type-env env)
+           (values util:symbol-list &optional))
+  (let ((tyvars (type-variables-in-scope ksubs env)))
+    (cond
+      ((not (partial-type-env-new-vars-p env))
+       (loop :for kind :in kinds
+             :for tyvar := (find kind tyvars :key #'tc:kind-of :test #'equalp)
+             :unless tyvar
+               :return nil
+             :do (setf tyvars (remove tyvar tyvars))
+             :collect (tc:tyvar-source-name tyvar)))
+      ;; A new type variable can have any kind, but its name does not
+      ;; explain what to use for a parameter that is not of kind *.
+      ((notany #'tc:kfun-p kinds)
+       (with-pprint-variable-scope ()
+         (loop :for kind :in kinds
+               :collect (loop :for name := (tc:next-pprint-variable)
+                              :for tyvar := (find name tyvars :key #'tc:tyvar-source-name)
+                              :when (or (null tyvar)
+                                        (equalp kind (tc:kind-of tyvar)))
+                                :return name)))))))
+
+(defun example-type-applications (name kind ksubs env)
   "Return a string with examples of the type constructor NAME applied to all its arguments.
 
 Return NIL if there is no simple example for one of the arguments."
   (declare (type string name)
            (type tc:kind kind)
+           (type tc:ksubstitution-list ksubs)
+           (type partial-type-env env)
            (values (or null string) &optional))
   (let* ((parameters (loop :for rest := kind :then (tc:kfun-to rest)
                            :while (tc:kfun-p rest)
                            :collect (tc:kfun-from rest)))
-         (types (mapcar #'example-type-argument parameters)))
-    (flet ((example-with-variables ()
-             (with-pprint-variable-scope ()
-               (format nil "`(~A~{ ~(~S~)~})`"
-                       name
-                       (loop :repeat (length parameters)
-                             :collect (tc:next-pprint-variable))))))
-      (cond
-        ((every #'tc:kstar-p parameters)
-         (format nil "`(~A~{ ~A~})` or ~A" name types (example-with-variables)))
-        ;; Inside a type definition, the kinds of its own parameters
-        ;; may not be known yet, so only type variables are safe.
-        ((every (lambda (parameter)
-                  (or (tc:kstar-p parameter) (typep parameter 'tc:kyvar)))
-                parameters)
-         (example-with-variables))
-        ((notany #'null types)
-         (format nil "`(~A~{ ~A~})`" name types))))))
+         ;; Inside a type definition, the kinds of its own parameters may
+         ;; not be known yet. There is no example type for those.
+         (types (mapcar #'example-type-argument parameters))
+         (variables (let ((*print-case* ':downcase))
+                      (mapcar #'prin1-to-string
+                              (example-type-variables parameters ksubs env)))))
+    (when (member nil types)
+      (setf types nil))
+    (when (or types variables)
+      (format nil "~{`(~{~A~^ ~})`~^ or ~}"
+              (loop :for arguments :in (list types variables)
+                    :when arguments
+                      :collect (cons name arguments))))))
 
 (defun type-argument-help (type expected-kind ksubs env)
   "Return a list of help notes for a kind mismatch in TYPE.
@@ -828,7 +898,7 @@ too few or too many arguments, and is spelled out in the source."
                               "`~A` takes ~D type argument~:P.~@[ Try something like ~A.~]"
                               name
                               arity
-                              (example-type-applications name head-kind)))))))))
+                              (example-type-applications name head-kind ksubs env)))))))))
 
 ;;;
 ;;; Kind Inference
@@ -1030,7 +1100,8 @@ too few or too many arguments, and is spelled out in the source."
     (let ((child-env (make-partial-type-env
                       :env (partial-type-env-env env)
                       :ty-table (alexandria:copy-hash-table (partial-type-env-ty-table env))
-                      :class-table (partial-type-env-class-table env))))
+                      :class-table (partial-type-env-class-table env)
+                      :new-vars-p (partial-type-env-new-vars-p env))))
       (multiple-value-bind (explicit-tvars explicit-p)
           (seed-qualified-type-variables type child-env)
         (check-result-variable-positions type child-env)

@@ -311,6 +311,183 @@ help: `coalton/types:Proxy` takes 1 type argument. Try something like `(coalton/
    |             -------------------
 
 ================================================================================
+Kind mismatch help inside a type definition uses its own type variables
+================================================================================
+
+(package test-package)
+
+(define-type (Tree :elem)
+  (Node Tree)
+  (Leaf :elem))
+
+--------------------------------------------------------------------------------
+
+error: Kind mismatch
+  --> test:4:8
+   |
+ 4 |    (Node Tree)
+   |          ^^^^ Expected kind '*' but got kind '* -> *'
+help: `Tree` takes 1 type argument. Try something like `(Tree :elem)`.
+ 4 |   (Node Tree)
+   |         ----
+
+================================================================================
+Kind mismatch help inside mutually recursive type definitions
+================================================================================
+
+(package test-package)
+
+(define-type (Ping :x)
+  (Ping :x (Pong :x)))
+
+(define-type (Pong :y)
+  (Pong :y List (Ping :y)))
+
+--------------------------------------------------------------------------------
+
+error: Kind mismatch
+  --> test:7:11
+   |
+ 7 |    (Pong :y List (Ping :y)))
+   |             ^^^^ Expected kind '*' but got kind '* -> *'
+help: `List` takes 1 type argument. Try something like `(List String)` or `(List :y)`.
+ 7 |   (Pong :y List (Ping :y)))
+   |            ----
+
+================================================================================
+Kind mismatch help under an explicit forall
+================================================================================
+
+(package test-package)
+
+(declare f (forall (:x) (:x -> List)))
+(define (f x) (Cons x Nil))
+
+--------------------------------------------------------------------------------
+
+error: Kind mismatch
+  --> test:3:31
+   |
+ 3 |  (declare f (forall (:x) (:x -> List)))
+   |                                 ^^^^ Expected kind '*' but got kind '* -> *'
+help: `List` takes 1 type argument. Try something like `(List String)` or `(List :x)`.
+ 3 | (declare f (forall (:x) (:x -> List)))
+   |                                ----
+
+================================================================================
+Kind mismatch help uses a type variable of the right kind
+================================================================================
+
+(package test-package)
+
+(define-type (Fix :f)
+  (Fix (:f Integer)))
+
+(declare f (forall (:a :g) (:a * (:g Integer) -> Fix)))
+(define (f _ x) (Fix x))
+
+--------------------------------------------------------------------------------
+
+error: Kind mismatch
+  --> test:6:49
+   |
+ 6 |  (declare f (forall (:a :g) (:a * (:g Integer) -> Fix)))
+   |                                                   ^^^ Expected kind '*' but got kind '(* -> *) -> *'
+help: `Fix` takes 1 type argument. Try something like `(Fix List)` or `(Fix :g)`.
+ 6 | (declare f (forall (:a :g) (:a * (:g Integer) -> Fix)))
+   |                                                  ---
+
+================================================================================
+Kind mismatch help without a type variable of the right kind
+================================================================================
+
+(package test-package)
+
+(declare f (forall (:f) ((:f Integer) -> List)))
+(define (f _) Nil)
+
+--------------------------------------------------------------------------------
+
+error: Kind mismatch
+  --> test:3:41
+   |
+ 3 |  (declare f (forall (:f) ((:f Integer) -> List)))
+   |                                           ^^^^ Expected kind '*' but got kind '* -> *'
+help: `List` takes 1 type argument. Try something like `(List String)`.
+ 3 | (declare f (forall (:f) ((:f Integer) -> List)))
+   |                                          ----
+
+================================================================================
+Kind mismatch help avoids type variables of another kind
+================================================================================
+
+(package test-package)
+
+(declare f ((:a Integer) -> List))
+(define (f _) Nil)
+
+--------------------------------------------------------------------------------
+
+error: Kind mismatch
+  --> test:3:28
+   |
+ 3 |  (declare f ((:a Integer) -> List))
+   |                              ^^^^ Expected kind '*' but got kind '* -> *'
+help: `List` takes 1 type argument. Try something like `(List String)` or `(List :b)`.
+ 3 | (declare f ((:a Integer) -> List))
+   |                             ----
+
+================================================================================
+Kind mismatch help qualifies shadowed example types
+================================================================================
+
+(package test-package/shadowed-types
+  (shadow List String))
+
+(define-type List LocalList)
+(define-type String LocalString)
+
+(define-type (Wrap :f :a)
+  (Wrap (:f :a)))
+
+(declare f (Wrap -> Integer))
+(define (f _) 1)
+
+--------------------------------------------------------------------------------
+
+error: Kind mismatch
+  --> test:10:12
+    |
+ 10 |  (declare f (Wrap -> Integer))
+    |              ^^^^ Expected kind '*' but got kind '(* -> *) -> (* -> *)'
+help: `Wrap` takes 2 type arguments. Try something like `(Wrap coalton:List coalton:String)`.
+ 10 | (declare f (Wrap -> Integer))
+    |             ----
+
+================================================================================
+Kind mismatch help for a name with escaped characters
+================================================================================
+
+(package test-package)
+
+(define-type (A\|B :a)
+  (A\|B :a))
+
+(declare f (A\|B -> Integer))
+(define (f _) 1)
+
+--------------------------------------------------------------------------------
+
+error: Kind mismatch
+  --> test:6:12
+   |
+ 6 |  (declare f (A\|B -> Integer))
+   |              ^^^^ Expected kind '*' but got kind '* -> *'
+help: `A\|B` takes 1 type argument. Try something like `(A\|B String)` or `(A\|B :a)`.
+ 6 | (declare f (A\|B -> Integer))
+   |             ----
+
+================================================================================
 Kind mismatch without help for tuple syntax
 ================================================================================
 
