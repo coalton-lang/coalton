@@ -2461,9 +2461,8 @@ predicate containing inference variables through such an instance."
   env)
 
 (define-env-updater register-instance-selections (env selections)
-  ;; The update hook captures SELECTIONS for load-time replay before we
-  ;; filter out duplicates below. A single form (e.g., the ziggurat tables)
-  ;; can record thousands of selections. When writing a FASL, ECL's native
+  ;; The update hook captures the batch for load-time replay before we
+  ;; compare it with earlier selections below. When writing a FASL, ECL's native
   ;; compiler can overflow its binding stack recursing down the CDR chain
   ;; of such a quoted list. A vector keeps the nesting depth independent
   ;; of the number of selections.
