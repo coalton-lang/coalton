@@ -675,7 +675,7 @@ Examples:
 (defvar *type-constants* nil)
 
 (defun make-type-constant-table ()
-  (let ((table (make-hash-table :test #'equalp)))
+  (let ((table (make-metadata-table)))
     (dolist (type (list *boolean-type* *unit-type* *char-type* *integer-type*
                         *ifix-type* *ufix-type* *single-float-type* *double-float-type*
                         *string-type* *fraction-type* *arrow-type* *list-type*
