@@ -6,12 +6,12 @@
 ;;;; Invariants at every node:
 ;;;;   1. BST: all keys in left < key < all keys in right
 ;;;;   2. AVL: |height(left) - height(right)| <= 1
-;;;;   3. Size: count = length(entries) + count(left) + count(right)
+;;;;   3. Size: count = entry-count(entries) + count(left) + count(right)
 ;;;;
 ;;;; Each node holds the entries tied under KEY<, in insertion order.
 ;;;; EQUAL distinguishes their keys, including EQ identity for symbols.
-;;;; Only a matching node needs a linear search. Path copies share the
-;;;; other nodes' entry vectors and can count them in constant time.
+;;;; Most nodes hold just one (key . value) pair. Only ties need a
+;;;; vector of pairs. Path copies share the entries in either case.
 
 (defpackage #:coalton-impl/algorithm/avl-tree
   (:use #:cl)
@@ -86,12 +86,12 @@ immutable. Distinct symbols with the same name tie, even inside conses."
 (defstruct (avl-node
             (:constructor %make-node (entries left right height count))
             (:copier nil))
-  "A persistent AVL node with a nonempty vector of (KEY . VALUE) pairs."
-  (entries #()             :type simple-vector :read-only t)
-  (left    'empty-avl-tree :type avl-tree      :read-only t)
-  (right   'empty-avl-tree :type avl-tree      :read-only t)
-  (height  1               :type fixnum        :read-only t)
-  (count   1               :type fixnum        :read-only t))
+  "A persistent AVL node with a single entry or a vector of tied entries."
+  (entries #()             :type (or cons simple-vector) :read-only t)
+  (left    'empty-avl-tree :type avl-tree                :read-only t)
+  (right   'empty-avl-tree :type avl-tree                :read-only t)
+  (height  1               :type fixnum                  :read-only t)
+  (count   1               :type fixnum                  :read-only t))
 
 #+sbcl (declaim (sb-ext:freeze-type avl-node))
 
@@ -99,13 +99,31 @@ immutable. Distinct symbols with the same name tie, even inside conses."
   ;; KEY< uses neither package state nor image-specific hashes or IDs.
   (make-load-form-saving-slots self :environment env))
 
-(declaim (inline avl-node-key find-entry))
+(declaim (inline entry-count avl-node-key find-entry))
+
+(defun entry-count (entries)
+  (if (consp entries) 1 (length entries)))
 
 (defun avl-node-key (node)
-  (car (svref (avl-node-entries node) 0)))
+  (let ((entries (avl-node-entries node)))
+    (car (if (consp entries) entries (svref entries 0)))))
 
 (defun find-entry (node key)
-  (find key (avl-node-entries node) :key #'car :test #'equal))
+  (let ((entries (avl-node-entries node)))
+    (if (consp entries)
+        (and (equal key (car entries)) entries)
+        (find key entries :key #'car :test #'equal))))
+
+(defun put-entry (entries old new)
+  (cond
+    ((consp entries) (if old new (vector entries new)))
+    (old (substitute new old entries))
+    (t (concatenate 'simple-vector entries (vector new)))))
+
+(defun remove-tied-entry (entries old)
+  (if (= (length entries) 2)
+      (svref entries (if (eq old (svref entries 0)) 1 0))
+      (remove old entries)))
 
 
 ;;;; Height and count accessors for nullable nodes
@@ -123,10 +141,10 @@ immutable. Distinct symbols with the same name tie, even inside conses."
 
 (declaim (inline make-node))
 (defun make-node (entries left right)
-  (declare (type simple-vector entries))
+  (declare (type (or cons simple-vector) entries))
   (%make-node entries left right
               (1+ (max (node-height left) (node-height right)))
-              (+ (length entries) (node-count left) (node-count right))))
+              (+ (entry-count entries) (node-count left) (node-count right))))
 
 
 ;;;; Rotations
@@ -206,7 +224,7 @@ differ by at most 2 (the situation after a single insert or remove)."
 If KEY is already present, its value is replaced."
   (declare (type avl-tree tree))
   (if (not (avl-node-p tree))
-      (make-node (vector (cons key value)) (empty-avl-tree) (empty-avl-tree))
+      (make-node (cons key value) (empty-avl-tree) (empty-avl-tree))
       (cond ((key< key (avl-node-key tree))
              (balance (avl-node-entries tree)
                       (avl-set (avl-node-left tree) key value)
@@ -220,9 +238,7 @@ If KEY is already present, its value is replaced."
                    (entries (avl-node-entries tree)))
                (when (and old (eq value (cdr old)))
                  (return-from avl-set tree))
-               (make-node (if old
-                              (substitute (cons key value) old entries)
-                              (concatenate 'simple-vector entries (vector (cons key value))))
+               (make-node (put-entry entries old (cons key value))
                           (avl-node-left tree)
                           (avl-node-right tree)))))))
 
@@ -262,8 +278,8 @@ If KEY is already present, its value is replaced."
                    (left (avl-node-left tree))
                    (right (avl-node-right tree)))
                (cond ((not old) tree)
-                     ((> (length entries) 1)
-                      (make-node (remove old entries) left right))
+                     ((> (entry-count entries) 1)
+                      (make-node (remove-tied-entry entries old) left right))
                      ((not (avl-node-p left))  right)
                      ((not (avl-node-p right)) left)
                      (t (balance (node-min-entries right)
@@ -288,8 +304,11 @@ If KEY is already present, its value is replaced."
            (type avl-tree tree))
   (when (avl-node-p tree)
     (avl-foreach fn (avl-node-left tree))
-    (loop :for (key . value) :across (avl-node-entries tree)
-          :do (funcall fn key value))
+    (let ((entries (avl-node-entries tree)))
+      (if (consp entries)
+          (funcall fn (car entries) (cdr entries))
+          (loop :for (key . value) :across entries
+                :do (funcall fn key value))))
     (avl-foreach fn (avl-node-right tree)))
   (values))
 
@@ -334,13 +353,15 @@ Preserves tree structure (keys and balance unchanged)."
            (type avl-tree tree))
   (if (not (avl-node-p tree))
       (empty-avl-tree)
-      (%make-node (map 'simple-vector
-                       (lambda (entry) (cons (car entry) (funcall fn (cdr entry))))
-                       (avl-node-entries tree))
-                  (avl-image fn (avl-node-left tree))
-                  (avl-image fn (avl-node-right tree))
-                  (avl-node-height tree)
-                  (avl-node-count tree))))
+      (flet ((image (entry) (cons (car entry) (funcall fn (cdr entry)))))
+        (let ((entries (avl-node-entries tree)))
+          (%make-node (if (consp entries)
+                          (image entries)
+                          (map 'simple-vector #'image entries))
+                      (avl-image fn (avl-node-left tree))
+                      (avl-image fn (avl-node-right tree))
+                      (avl-node-height tree)
+                      (avl-node-count tree))))))
 
 
 ;;;; Difference
