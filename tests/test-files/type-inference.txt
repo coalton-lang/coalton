@@ -438,6 +438,73 @@ help: `List` takes 1 type argument. Try something like `(List String)` or `(List
    |                             ----
 
 ================================================================================
+Kind mismatch help does not use hidden existential type variables
+================================================================================
+
+(package test-package)
+
+(define-type Parcel
+  (declare Pack (:elem -> Parcel)))
+
+(define (f (Pack _))
+  (the (forall (:x) (List * :x -> :x)) (fn (_ x) x)))
+
+--------------------------------------------------------------------------------
+
+error: Kind mismatch
+  --> test:7:21
+   |
+ 7 |    (the (forall (:x) (List * :x -> :x)) (fn (_ x) x)))
+   |                       ^^^^ Expected kind '*' but got kind '* -> *'
+help: `List` takes 1 type argument. Try something like `(List String)`.
+ 7 |   (the (forall (:x) (List * :x -> :x)) (fn (_ x) x)))
+   |                      ----
+
+================================================================================
+Kind mismatch help avoids the names of Values variables
+================================================================================
+
+(package test-package)
+
+(declare f (forall ((:a Values)) ((Void -> :a) -> :a)))
+(define (f k)
+  (let ((_xs (the List Nil)))
+    (k)))
+
+--------------------------------------------------------------------------------
+
+error: Kind mismatch
+  --> test:5:18
+   |
+ 5 |    (let ((_xs (the List Nil)))
+   |                    ^^^^ Expected kind '*' but got kind '* -> *'
+help: `List` takes 1 type argument. Try something like `(List String)` or `(List :b)`.
+ 5 |   (let ((_xs (the List Nil)))
+   |                   ----
+
+================================================================================
+Kind mismatch help in the context of an instance
+================================================================================
+
+(package test-package)
+
+(define-class (Key :a :b (:a -> :b)))
+(define-class (C :a))
+
+(define-instance (Key :a List => C :a))
+
+--------------------------------------------------------------------------------
+
+error: Kind mismatch
+  --> test:6:25
+   |
+ 6 |  (define-instance (Key :a List => C :a))
+   |                           ^^^^ Expected kind '*' but got kind '* -> *'
+help: `List` takes 1 type argument. Try something like `(List String)`.
+ 6 | (define-instance (Key :a List => C :a))
+   |                          ----
+
+================================================================================
 Kind mismatch help qualifies shadowed example types
 ================================================================================
 

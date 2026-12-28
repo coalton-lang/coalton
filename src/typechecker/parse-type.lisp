@@ -149,7 +149,7 @@
                     (tc-note first "first binding here")
                     (tc-note second "second binding here"))))
        ;; An explicit forall has to list every new type variable.
-       (setf (partial-type-env-new-vars-p partial-env) nil)
+       (setf (partial-type-env-example-vars partial-env) explicit-vars)
        (values
         (loop :for tvar :in explicit-vars
               :for name := (parser:keyword-src-name tvar)
@@ -794,20 +794,6 @@ constructor of `#[A B]` is located at `#[`."
           (tc:kstar-p (tc:kfun-to kind)))
      (example-type-name 'coalton:List))))
 
-(defun type-variables-in-scope (ksubs env)
-  "Return the type variables that can be used as type arguments in ENV, oldest first."
-  (declare (type tc:ksubstitution-list ksubs)
-           (type partial-type-env env)
-           (values tc:tyvar-list &optional))
-  (let ((tyvars (loop :for type :being :the :hash-values :of (partial-type-env-ty-table env)
-                      :when (and (tc:tyvar-p type) (tc:tyvar-source-name type))
-                        :collect (tc:apply-ksubstitution ksubs type))))
-    (remove-if #'tc:tyvar-allow-result-p
-               ;; An inner binder shadows an outer one with the same name.
-               (remove-duplicates (sort tyvars #'< :key #'tc:tyvar-id)
-                                  :key #'tc:tyvar-source-name
-                                  :test #'eq))))
-
 (defun example-type-variables (kinds ksubs env)
   "Return the names of distinct type variables of the given KINDS that can be used in ENV.
 
@@ -816,25 +802,36 @@ Return NIL if there is no simple example for one of the KINDS."
            (type tc:ksubstitution-list ksubs)
            (type partial-type-env env)
            (values util:symbol-list &optional))
-  (let ((tyvars (type-variables-in-scope ksubs env)))
-    (cond
-      ((not (partial-type-env-new-vars-p env))
-       (loop :for kind :in kinds
-             :for tyvar := (find kind tyvars :key #'tc:kind-of :test #'equalp)
-             :unless tyvar
-               :return nil
-             :do (setf tyvars (remove tyvar tyvars))
-             :collect (tc:tyvar-source-name tyvar)))
-      ;; A new type variable can have any kind, but its name does not
-      ;; explain what to use for a parameter that is not of kind *.
-      ((notany #'tc:kfun-p kinds)
-       (with-pprint-variable-scope ()
-         (loop :for kind :in kinds
-               :collect (loop :for name := (tc:next-pprint-variable)
-                              :for tyvar := (find name tyvars :key #'tc:tyvar-source-name)
-                              :when (or (null tyvar)
-                                        (equalp kind (tc:kind-of tyvar)))
-                                :return name)))))))
+  (let ((vars (partial-type-env-example-vars env)))
+    (flet ((usable-p (tyvar kind)
+             (and (not (tc:tyvar-allow-result-p tyvar))
+                  (equalp kind (tc:apply-ksubstitution ksubs (tc:kind-of tyvar))))))
+      (cond
+        ((listp vars)
+         (let ((tyvars (loop :for var :in vars
+                             :collect (partial-type-env-lookup-var
+                                       env (parser:keyword-src-name var) var))))
+           (loop :for kind :in kinds
+                 :for tyvar := (find-if (lambda (tyvar) (usable-p tyvar kind)) tyvars)
+                 :unless tyvar
+                   :return nil
+                 :do (setf tyvars (remove tyvar tyvars))
+                 :collect (tc:tyvar-source-name tyvar))))
+        ;; A new type variable can have any kind, but its name does not
+        ;; explain what to use for a parameter that is not of kind *.
+        ((notany #'tc:kfun-p kinds)
+         (let ((tyvars (remove-if-not #'tc:tyvar-p
+                                      (alexandria:hash-table-values
+                                       (partial-type-env-ty-table env)))))
+           (with-pprint-variable-scope ()
+             (loop :for kind :in kinds
+                   :collect (loop :for name := (tc:next-pprint-variable)
+                                  ;; Do not reuse a name that has another meaning.
+                                  :unless (some (lambda (tyvar)
+                                                  (and (eq name (tc:tyvar-source-name tyvar))
+                                                       (not (usable-p tyvar kind))))
+                                                tyvars)
+                                    :return name)))))))))
 
 (defun example-type-applications (name kind ksubs env)
   "Return a string with examples of the type constructor NAME applied to all its arguments.
@@ -1101,7 +1098,7 @@ too few or too many arguments, and is spelled out in the source."
                       :env (partial-type-env-env env)
                       :ty-table (alexandria:copy-hash-table (partial-type-env-ty-table env))
                       :class-table (partial-type-env-class-table env)
-                      :new-vars-p (partial-type-env-new-vars-p env))))
+                      :example-vars (partial-type-env-example-vars env))))
       (multiple-value-bind (explicit-tvars explicit-p)
           (seed-qualified-type-variables type child-env)
         (check-result-variable-positions type child-env)

@@ -1322,7 +1322,7 @@ the operator of the expression, used in error messages."
     (tc-error (format nil "Invalid ~A type" name)
               (tc-note type "the caught type cannot contain type variables")))
   (let ((ty (parse-type type (make-partial-type-env :env (tc-env-env env)
-                                                     :new-vars-p nil))))
+                                                     :example-vars nil))))
     (unless (exception-type-p ty env)
       (tc-error (format nil "Invalid ~A type" name)
                 (tc-note type "type '~A' is not an exception type"

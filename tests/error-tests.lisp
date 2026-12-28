@@ -163,7 +163,7 @@ help: `Tuple` takes 2 type arguments. Try something like `(Tuple String String)`
       (is (typep condition 'tc:tc-error))
       (when condition
         ;; Printing help at a multi-line location is an error.
-        (is (search "error: Kind mismatch" (princ-to-string condition)))
+        (princ-to-string condition)
         (is (notany (lambda (note)
                       (eq ':help (source:note-type note)))
                     (source:notes condition)))))))

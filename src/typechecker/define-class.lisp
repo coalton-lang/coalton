@@ -464,12 +464,12 @@
                                         (or (parser:tyvar-source-name tvar)
                                             (parser:tyvar-name tvar))))
 
-    (let* ((class-env (partial-type-env-restrict-vars env outer-var-names))
+    (setf (partial-type-env-example-vars env) (parser:toplevel-define-class-vars class))
 
-           (preds
+    (let* ((preds
              (loop :for pred :in (parser:toplevel-define-class-preds class)
                    :collect (multiple-value-bind (pred ksubs_)
-                                (infer-predicate-kinds pred ksubs class-env)
+                                (infer-predicate-kinds pred ksubs env)
                               (setf ksubs ksubs_)
                               (tc:apply-ksubstitution ksubs pred))))
 
@@ -530,10 +530,6 @@
                               :finally (return (mapcar (alexandria:curry #'tc:apply-ksubstitution ksubs)
                                                        outer-method-tyvars)))
 
-                   ;; Each method has its own type variables
-                   :for method-env := (partial-type-env-restrict-vars
-                                       env outer-var-names :new-vars-p t)
-
                    ;; Ensure that methods are not ambiguous
                    :unless (subsetp head-vars
                                     (tc:generic-closure known-method-tyvars fundeps :test #'tc:ty=)
@@ -547,13 +543,16 @@
                          (loop :for new-method-tyvar-name
                                  :in (set-difference method-tyvar-names outer-var-names :test #'eq)
                                :do (partial-type-env-add-var
-                                    method-env
+                                    env
                                     new-method-tyvar-name
                                     (or (gethash new-method-tyvar-name method-tyvar-source-table)
                                         new-method-tyvar-name))))
 
+                   ;; An explicit forall in the previous method may have changed this
+                   :do (setf (partial-type-env-example-vars env) t)
+
                    :collect (multiple-value-bind (method-ty_ explicit-tvars explicit-p ksubs_)
-                                (parse-qualified-type-info method-ty method-env ksubs nil)
+                                (parse-qualified-type-info method-ty env ksubs nil)
                               (setf ksubs ksubs_)
                               (make-partial-class-method
                                :type method-ty_

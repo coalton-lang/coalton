@@ -13,8 +13,7 @@
    #:partial-type-env-env               ; ACCESSOR
    #:partial-type-env-ty-table          ; ACCESSOR
    #:partial-type-env-refinements       ; ACCESSOR
-   #:partial-type-env-new-vars-p        ; ACCESSOR
-   #:partial-type-env-restrict-vars     ; FUNCTION
+   #:partial-type-env-example-vars      ; ACCESSOR
    #:partial-type-env-class-table       ; ACCESSOR
    #:partial-type-env-vars-table        ; ACCESSOR
    #:partial-type-env-add-var           ; FUNCTION
@@ -39,30 +38,9 @@
   (ty-table    (make-hash-table :test #'eq) :type hash-table     :read-only t)
   (refinements nil                         :type tc:substitution-list :read-only t)
   (class-table (make-hash-table :test #'eq) :type hash-table     :read-only t)
-  ;; Can a type introduce type variables that are not in TY-TABLE yet?
-  ;; This is only used to choose the examples in error messages.
-  (new-vars-p  t                           :type boolean))
-
-(defun partial-type-env-restrict-vars (env vars &key new-vars-p)
-  "Return a copy of ENV where VARS are the only type variables in scope.
-
-The definitions in a recursive group share one environment, but each of
-them can only refer to its own type variables."
-  (declare (type partial-type-env env)
-           (type util:symbol-list vars)
-           (type boolean new-vars-p)
-           (values partial-type-env &optional))
-  (let ((ty-table (make-hash-table :test #'eq)))
-    (maphash (lambda (name ty)
-               (when (or (not (tc:tyvar-p ty)) (member name vars :test #'eq))
-                 (setf (gethash name ty-table) ty)))
-             (partial-type-env-ty-table env))
-    (make-partial-type-env
-     :env (partial-type-env-env env)
-     :ty-table ty-table
-     :refinements (partial-type-env-refinements env)
-     :class-table (partial-type-env-class-table env)
-     :new-vars-p new-vars-p)))
+  ;; The binders that error messages can use in example types, or T if
+  ;; they can also use new type variables. Nothing else depends on this.
+  (example-vars t                          :type (or (eql t) parser:keyword-src-list)))
 
 (defun partial-type-env-add-var (env var &optional (source-name var) (allow-result-p nil)
                                                 (kind (tc:make-kvariable)))
