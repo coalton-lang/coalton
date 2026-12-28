@@ -29,6 +29,7 @@
    #:with-pprint-variable-context       ; MACRO
    #:*shared-type-names*                ; VARIABLE
    #:with-shared-type-names             ; MACRO
+   #:make-metadata-table                ; FUNCTION
    #:with-shared-metadata               ; MACRO
    #:share-metadata                     ; FUNCTION
    ))
@@ -37,10 +38,36 @@
 
 (defvar *shared-metadata* nil)
 
+#+ccl
+(defun metadata-hash (object)
+  ;; CCL's EQUALP hash visits class wrappers and depends on their addresses.
+  ;; Rehashing a large table can itself trigger GC and invalidate it again.
+  ;; Hash a bounded prefix of the data slots; EQUALP still checks every field.
+  (labels ((mix (a b)
+             (logand most-positive-fixnum (+ (* 33 a) b)))
+           (walk (value depth)
+             (cond
+               ((or (symbolp value) (typep value 'fixnum)) (sxhash value))
+               ((zerop depth) 0)
+               ((consp value)
+                (mix (walk (car value) (1- depth)) (walk (cdr value) (1- depth))))
+               ((typep value 'structure-object)
+                (let ((hash (sxhash (type-of value))))
+                  (dolist (slot (ccl:class-slots (class-of value)) hash)
+                    (let ((part (slot-value value (ccl:slot-definition-name slot))))
+                      (setf hash (mix hash (walk part (1- depth))))))))
+               (t 0))))
+    (walk object 4)))
+
+(defun make-metadata-table ()
+  "Make a structural table for compiler records and lists of types."
+  (make-hash-table :test #'equalp
+                   #+ccl :hash-function #+ccl 'metadata-hash))
+
 (defmacro with-shared-metadata (() &body body)
   "Share finished metadata within a translation unit. Only the shared
 objects, not the table or any intermediate inference state, survive it."
-  `(let ((*shared-metadata* (make-hash-table :test #'equalp)))
+  `(let ((*shared-metadata* (make-metadata-table)))
      ,@body))
 
 (defun share-metadata (object &optional (rebuild #'identity))

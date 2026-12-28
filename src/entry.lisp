@@ -85,7 +85,7 @@ in the compiling environment must still be recorded in the client's FASL."
      (loop :for selection :in selections
            :for (pred instance) := selection
            :for types := (unless (eq pred ':closed-class) (tc:ty-predicate-types pred))
-           :for heads := (alexandria:ensure-gethash instance seen (make-hash-table :test #'equalp))
+           :for heads := (alexandria:ensure-gethash instance seen (tc:make-metadata-table))
            :unless (gethash types heads)
              :do (setf (gethash types heads) t)
              :and :collect selection)
