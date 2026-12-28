@@ -241,8 +241,13 @@
      "(define-class (Pick :a) (pick (:a -> Integer)))
       (overlap) (define-instance (Pick :a) (define (pick _) 1))")
     (let ((base entry:*global-environment*))
+      ;; The compiling image already knows this choice. The new FASL still
+      ;; needs both distinct uses of the same provider, even after deduplication.
+      (overlap-eval "(pick (the Integer 42))")
       (uiop:with-temporary-file (:stream out :pathname source-file :type "lisp")
-        (format out "(in-package ~S)~%(coalton-toplevel (define (saved-client) (pick (the Integer 42))))~%"
+        (format out "(in-package ~S)~%(coalton-toplevel
+                      (define (saved-client) (pick (the Integer 42)))
+                      (define (other-client) (pick True)))~%"
                 (package-name *package*))
         :close-stream
         (uiop:with-temporary-file (:pathname fasl-file
@@ -262,6 +267,8 @@
           (load fasl-file :verbose nil)
           (signals tc:stale-instance-selection-error
             (overlap-compile "(overlap) (define-instance (Pick Integer) (define (pick _) 2))"))
+          (signals tc:stale-instance-selection-error
+            (overlap-compile "(overlap) (define-instance (Pick Boolean) (define (pick _) 3))"))
           (is (= 1 (overlap-eval "(saved-client)"))))))))
 
 (deftest overlap-instance-context-abi-is-validated ()

@@ -77,6 +77,20 @@
                            (source:note attribute
                                         "inline has no effect on the value ~A" name))))))
 
+(defun instance-selection-vector (selections)
+  "Keep the first occurrence of each choice in this batch. Choices already
+in the compiling environment must still be recorded in the client's FASL."
+  (let ((seen (make-hash-table :test #'eq)))
+    (coerce
+     (loop :for selection :in selections
+           :for (pred instance) := selection
+           :for types := (unless (eq pred ':closed-class) (tc:ty-predicate-types pred))
+           :for heads := (alexandria:ensure-gethash instance seen (make-hash-table :test #'equalp))
+           :unless (gethash types heads)
+             :do (setf (gethash types heads) t)
+             :and :collect selection)
+     'simple-vector)))
+
 (defun entry-point (program)
   (check-compiler-metadata-available 'entry-point)
   (let* ((selections nil)
@@ -87,7 +101,7 @@
              (push (list pred instance (or *compile-file-truename* *load-truename*
                                           (package-name *package*))) selections))))
     (multiple-value-bind (code env) (tc:with-shared-metadata () (%entry-point program))
-      (setf env (tc:register-instance-selections env (coerce selections 'simple-vector)))
+      (setf env (tc:register-instance-selections env (instance-selection-vector selections)))
       (dolist (class tc:*changed-instance-classes*) (tc:validate-instance-selections env class))
       (values code env))))
 
@@ -339,7 +353,7 @@
                                           (package-name *package*))) selections)))
          (code (tc:with-fundep-errors ((source:location node) *global-environment*)
                  (%expression-entry-point node)))
-         (selections (coerce selections 'simple-vector)))
+         (selections (instance-selection-vector selections)))
     (setf *global-environment* (tc:register-instance-selections *global-environment* selections))
     (let ((register `(progn
                        (check-compiler-metadata-available ':load)
@@ -421,9 +435,26 @@ contexts mention variables determined only by functional dependencies."
                               (vector-push-extend (cons name arg-list) ,updates))))
      ,@body))
 
+(defun final-environment-updates (log)
+  "Discard intermediate optimizer bodies and function entrypoints. No other
+environment updater reads either table, so only their last writes matter."
+  (let ((code (make-hash-table :test #'eq))
+        (functions (make-hash-table :test #'eq))
+        (updates nil))
+    (loop :for i :downfrom (1- (length log)) :to 0
+          :for update := (aref log i)
+          :for (fn name) := update
+          :for seen := (case fn
+                         (tc:set-code code)
+                         ((tc:set-function tc:unset-function) functions))
+          :unless (and seen (gethash name seen))
+            :do (when seen (setf (gethash name seen) t))
+                (push update updates))
+    updates))
+
 (defun make-environment-updater (update-log)
   "Produce source form of the contents of an environment UPDATE-LOG (i.e., calls to functions in typechecker/environment)."
-  (let* ((updates (remove-duplicates (coerce update-log 'list) :test #'code-update-eql))
+  (let* ((updates (final-environment-updates update-log))
          (type-names (unless (settings:coalton-release-p)
                        (loop :for (fn name) :in updates
                              :when (eq fn 'tc:set-type) :collect name))))
@@ -453,13 +484,6 @@ contexts mention variables determined only by functional dependencies."
          ,(make-prologue)
          ,(make-environment-updater updates)
          ,program))))
-
-(defun code-update-eql (a b)
-  "Compare environment updates, returning t for set-code updates of the same symbol."
-  (and (eql (first a) 'coalton-impl/typechecker/environment:set-code)
-       (eql (first b) 'coalton-impl/typechecker/environment:set-code)
-       (eql (second a)
-            (second b))))
 
 (defun make-prologue ()
   "Return source form of an assertion that prevents mixing development and release modes
