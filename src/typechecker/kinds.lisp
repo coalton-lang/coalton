@@ -61,6 +61,10 @@
 
 (alexandria:define-constant +kstar+ (make-kstar) :test #'equalp)
 
+(defmethod make-load-form ((self kstar) &optional env)
+  (declare (ignore env))
+  '(symbol-value '+kstar+))
+
 (defstruct (kfun (:include kind))
   (from (util:required 'from) :type kind :read-only t)
   (to   (util:required 'to)   :type kind :read-only t))

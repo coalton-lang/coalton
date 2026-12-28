@@ -37,6 +37,7 @@
    #:traverse-with-binding-list)
   (:import-from
    #:coalton-impl/codegen/transformations
+   #:compact-code
    #:node-free-p
    #:rename-type-variables)
   (:import-from
@@ -303,7 +304,7 @@ calling-convention entrypoint selection, and scalar replacement."
         ;; Update code db and synthesize worker entrypoints
         (loop :for (name . node) :in bindings
               :do (typecheck-node node env)
-              :do (setf env (tc:set-code env name node))
+              :do (setf env (tc:set-code env name (compact-code node)))
               :when (node-abstraction-p node)
                 :do (let* ((entry (tc:lookup-function env name :no-error t))
                            (primary-spec (and entry (best-function-entrypoint entry))))
@@ -324,7 +325,7 @@ calling-convention entrypoint selection, and scalar replacement."
                           (setf env
                                 (tc:set-code env
                                              (tc:entrypoint-spec-symbol primary-spec)
-                                             worker-node))))))
+                                             (compact-code worker-node)))))))
 
         (values bindings env)))))
 

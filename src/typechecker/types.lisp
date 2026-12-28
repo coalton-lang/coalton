@@ -8,8 +8,9 @@
    (#:settings #:coalton-impl/settings))
   (:export
    #:ty                                 ; STRUCT
-   #:ty-alias                           ; ACCESSOR
+   #:ty-alias                           ; READER
    #:ty-list                            ; TYPE
+   #:define-ty                          ; MACRO
    #:tyvar                              ; STRUCT
    #:make-tyvar                         ; CONSTRUCTOR
    #:tyvar-id                           ; ACCESSOR
@@ -68,6 +69,7 @@
    #:union-tys                          ; FUNCTION
    #:type-variable-components           ; FUNCTION
    #:map-monotype-components            ; FUNCTION
+   #:share-type                         ; FUNCTION
    #:*boolean-type*                     ; VARIABLE
    #:*unit-type*                        ; VARIABLE
    #:*char-type*                        ; VARIABLE
@@ -163,16 +165,29 @@
   ;;   (define x ...)
   ;; the type of x will be T, with the alias field
   ;; populated with (Cons T2 (Cons T1 Nil)).
-  ;;
-  ;; Could be replaced by a weak hash table.
-  (alias nil :type (or null ty-list) :read-only nil))
+  (alias nil :type (or null ty-list) :read-only t))
 
 (defmethod make-load-form ((self ty) &optional env)
   (make-load-form-saving-slots self :environment env))
 
 (util:define-list-type ty-list ty-p)
 
-(defstruct (tyvar (:include ty))
+(defgeneric push-type-alias (type alias)
+  (:documentation "Return a copy of TYPE with ALIAS as its outermost alias."))
+
+(defmacro define-ty (name &body slots)
+  "Define a TY variant and its non-destructive alias update from the same slots."
+  (let ((package (symbol-package name)))
+    `(progn
+       (defstruct (,name (:include ty)) ,@slots)
+       (defmethod push-type-alias ((type ,name) alias)
+         (,(util:mksym package "MAKE-" name)
+          :alias (cons alias (ty-alias type))
+          ,@(loop :for (slot) :in slots
+                  :append (list (alexandria:make-keyword slot)
+                                `(,(util:mksym package name "-" slot) type))))))))
+
+(define-ty tyvar
   (id             (util:required 'id)   :type fixnum             :read-only t)
   (kind           (util:required 'kind) :type kind               :read-only t)
   ;; True when this variable may unify with a result pack (Void or
@@ -189,11 +204,11 @@
 
 (util:define-list-type tyvar-list tyvar-p)
 
-(defstruct (tycon (:include ty))
+(define-ty tycon
   (name (util:required 'name) :type symbol :read-only t)
   (kind (util:required 'kind) :type kind   :read-only t))
 
-(defstruct (tapp (:include ty))
+(define-ty tapp
   (from (util:required 'from) :type ty :read-only t)
   (to   (util:required 'to)   :type ty :read-only t))
 
@@ -206,17 +221,17 @@
 
 (util:define-list-type keyword-ty-entry-list keyword-ty-entry-p)
 
-(defstruct (function-ty (:include ty))
+(define-ty function-ty
   (positional-input-types nil :type ty-list                  :read-only t)
   (keyword-input-types    nil :type keyword-ty-entry-list    :read-only t)
   (keyword-open-p         nil :type boolean                  :read-only t)
   (origin                 nil :type (or null tyvar tgen)     :read-only t)
   (output-types           nil :type (or null ty-list)        :read-only t))
 
-(defstruct (result-ty (:include ty))
+(define-ty result-ty
   (output-types nil :type ty-list :read-only t))
 
-(defstruct (tgen (:include ty))
+(define-ty tgen
   (id          (util:required 'id)      :type fixnum             :read-only t)
   ;; Preserve whether this quantified variable may unify with result
   ;; packs when re-instantiated later.
@@ -224,9 +239,6 @@
   ;; Preserve source binder names across quantification so fresh
   ;; instantiation and printing can recover them later.
   (source-name nil                      :type (or null symbol)   :read-only t))
-
-(defmethod make-load-form ((self tgen) &optional env)
-  (make-load-form-saving-slots self :environment env))
 
 (defun map-monotype-components (function ty)
   "Map the immediate components of a monotype, leaving leaves and quantified scopes intact."
@@ -246,6 +258,11 @@
     (result-ty
      (make-result-ty :alias (ty-alias ty) :output-types (mapcar function (result-ty-output-types ty))))
     (t ty)))
+
+(defun share-type (type)
+  "Share subtrees of a finished type. Unlike TY=, EQUALP includes aliases,
+binder names, origins and all type variable flags."
+  (share-metadata type (lambda (ty) (map-monotype-components #'share-type ty))))
 
 ;;;
 ;;; Type Variables
@@ -645,23 +662,58 @@ Examples:
 (defvar *double-float-type* (make-tycon :name 'coalton:F64          :kind +kstar+))
 (defvar *string-type*       (make-tycon :name 'coalton:String       :kind +kstar+))
 (defvar *fraction-type*     (make-tycon :name 'coalton:Fraction     :kind +kstar+))
-(defvar *arrow-type*        (make-tycon :name 'coalton:Arrow        :kind (make-kfun :from +kstar+ :to (make-kfun :from +kstar+ :to +kstar+))))
-(defvar *list-type*         (make-tycon :name 'coalton:List         :kind (make-kfun :from +kstar+ :to +kstar+)))
-(defvar *optional-type*     (make-tycon :name 'coalton:Optional     :kind (make-kfun :from +kstar+ :to +kstar+)))
+(defvar *unary-kind*        (make-kfun :from +kstar+ :to +kstar+))
+(defvar *arrow-type*        (make-tycon :name 'coalton:Arrow        :kind (make-kfun :from +kstar+ :to *unary-kind*)))
+(defvar *list-type*         (make-tycon :name 'coalton:List         :kind *unary-kind*))
+(defvar *optional-type*     (make-tycon :name 'coalton:Optional     :kind *unary-kind*))
 (defvar *keyword-frame-type* (make-tycon :name 'coalton::%KeywordFrame :kind +kstar+))
+
+;;;
+;;; Constants shared between compiled files
+;;;
+
+(defvar *type-constants* nil)
+
+(defun make-type-constant-table ()
+  (let ((table (make-hash-table :test #'equalp)))
+    (dolist (type (list *boolean-type* *unit-type* *char-type* *integer-type*
+                        *ifix-type* *ufix-type* *single-float-type* *double-float-type*
+                        *string-type* *fraction-type* *arrow-type* *list-type*
+                        *optional-type* *keyword-frame-type*)
+                  table)
+      (setf (gethash type table) type
+            (gethash (tycon-kind type) table) (tycon-kind type)))))
+
+(defun intern-type-constant (node)
+  ;; Only small, closed constants go here. Bound the cache so loading and
+  ;; discarding packages cannot grow it indefinitely.
+  (when (or (null *type-constants*) (>= (hash-table-count *type-constants*) 1024))
+    (setf *type-constants* (make-type-constant-table)))
+  (values (alexandria:ensure-gethash node *type-constants* node)))
+
+(defmethod make-load-form ((self kfun) &optional env)
+  (declare (ignore env))
+  (if (kind-variables self)
+      (call-next-method)
+      `(intern-type-constant (make-kfun :from ',(kfun-from self) :to ',(kfun-to self)))))
+
+(defmethod make-load-form ((self tycon) &optional env)
+  (declare (ignore env))
+  (if (or (ty-alias self) (kind-variables (tycon-kind self)))
+      (call-next-method)
+      `(intern-type-constant (make-tycon :name ',(tycon-name self) :kind ',(tycon-kind self)))))
+
+(defmethod make-load-form ((self tgen) &optional env)
+  (declare (ignore env))
+  (if (ty-alias self)
+      (call-next-method)
+      `(intern-type-constant (make-tgen :id ,(tgen-id self)
+                                       :allow-result-p ,(tgen-allow-result-p self)
+                                       :source-name ',(tgen-source-name self)))))
 
 ;;;
 ;;; Operations on Types
 ;;;
-
-(defun push-type-alias (type alias)
-  "Update the alias field of TYPE with ALIAS as the most high-level alias."
-  (declare (type ty type)
-           (type ty alias)
-           (values ty &optional))
-  (let ((new-type (copy-structure type)))
-    (push alias (ty-alias new-type))
-    new-type))
 
 (defun flatten-type (type)
   "If TYPE is a TAPP of the form ((((T1 T2) T3) T4) ...), then return

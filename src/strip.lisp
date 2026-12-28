@@ -256,6 +256,9 @@
 
 (defun clear-compiler-registries ()
   (setf entry:*global-environment* nil)
+  (let ((constants (resolve-symbol "COALTON-IMPL/TYPECHECKER/TYPES" "*TYPE-CONSTANTS*")))
+    (when (and constants (boundp constants))
+      (setf (symbol-value constants) nil)))
   (let ((dep-var (resolve-symbol "COALTON-IMPL/REDEF-DETECTION/DEPENDENCIES" "*DEPENDENCY-REGISTRY*"))
         (dep-ctor (resolve-function "COALTON-IMPL/REDEF-DETECTION/DEPENDENCIES" "MAKE-DEPENDENCY-REGISTRY")))
     (when (and dep-var (boundp dep-var))
