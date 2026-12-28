@@ -118,8 +118,17 @@ FLAT-OUTPUT-TYPES benefits from SBCL's `SB-INT:SPECIALIZED-XEP` calling conventi
         (ret-type (node-output-values-type node env)))
     (list arg-types ret-type)))
 
+(defun sbcl-specialized-xep-defaults-globaldb-p ()
+  "Return true when the running SBCL derives globaldb `:KIND` and `:WHERE-FROM`
+for `(SPECIALIZED-XEP ...)` names via defaulting (SBCL 2.6.11+)."
+  (let ((sym (sbcl-specialized-xep-symbol)))
+    (and sym
+         (let ((probe (list sym (make-symbol "XEP-PROBE") nil '(values))))
+           (and (eq (sb-int:info ':function ':kind probe) ':function)
+                (eq (sb-int:info ':function ':where-from probe) ':declared))))))
+
 (defun emit-sbcl-unboxed-pre-declarations (worker-sym worker-node env)
-  "Return compile-time and load-time registration forms for an `:UNBOXED` worker in an SCC."
+  "Return compile-time and execute-time registration forms for an `:UNBOXED` worker in an SCC."
   (declare (type symbol worker-sym)
            (type node-abstraction worker-node)
            (type tc:environment env)
@@ -132,12 +141,19 @@ FLAT-OUTPUT-TYPES benefits from SBCL's `SB-INT:SPECIALIZED-XEP` calling conventi
              (specialized-xep-sym (sbcl-specialized-xep-symbol))
              (xep-name `(,specialized-xep-sym ,worker-sym ,@xep-spec))
              (compiler-defun-sym (find-symbol "%COMPILER-DEFUN" "SB-C")))
-        (list `(declaim (ftype (function ,(first xep-spec) ,(second xep-spec))
-                               ,xep-name))
-              `(eval-when (:compile-toplevel)
-                 (,compiler-defun-sym ',worker-sym t nil nil ',xep-spec))
-              `(eval-when (:execute)
-                 (,compiler-defun-sym ',worker-sym nil nil nil ',xep-spec))))))
+        ;; SBCL 2.6.8–2.6.10 need an FTYPE proclamation on the specialized XEP
+        ;; name so `:KIND` is `:FUNCTION` during `COMPILE-FILE` (avoiding
+        ;; undefined-function warnings). SBCL 2.6.11+ computes `:KIND`, `:TYPE`,
+        ;; and `:WHERE-FROM` for `(SPECIALIZED-XEP ...)` names via globaldb
+        ;; defaulting.
+        (append
+         (unless (sbcl-specialized-xep-defaults-globaldb-p)
+           (list `(declaim (ftype (function ,(first xep-spec) ,(second xep-spec))
+                                  ,xep-name))))
+         (list `(eval-when (:compile-toplevel)
+                  (,compiler-defun-sym ',worker-sym t nil nil ',xep-spec))
+               `(eval-when (:execute)
+                  (,compiler-defun-sym ',worker-sym nil nil nil ',xep-spec)))))))
 
 (defun emit-sbcl-unboxed-defun (name node env &key local-notinline-names)
   "Emit an SBCL `SB-INT:SPECIALIZED-XEP` unboxed register worker definition."
