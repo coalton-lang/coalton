@@ -44,7 +44,7 @@ LO and HI are exclusive bounds (nil means unbounded)."
       (let ((l (avl::avl-node-left tree))
             (r (avl::avl-node-right tree)))
         (and (= (avl:avl-count tree)
-                (+ (length (avl::avl-node-entries tree))
+                (+ (avl::entry-count (avl::avl-node-entries tree))
                    (avl:avl-count l)
                    (avl:avl-count r)))
              (avl-count-correct-p l)
