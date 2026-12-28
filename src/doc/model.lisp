@@ -20,6 +20,7 @@
    #:cl
    #:coalton/doc/base)
   (:local-nicknames
+   (#:parser #:coalton-impl/parser)
    (#:tc #:coalton-impl/typechecker)
    (#:type-string #:coalton-impl/typechecker/type-string)
    (#:source #:coalton-impl/source)
@@ -343,6 +344,40 @@ each rendered type."
 (defun %function-p (coalton-value)
   (tc:function-type-p (value-type coalton-value)))
 
+(defun %parameter-explicit-name (param)
+  (typecase param
+    (parser:pattern-var
+     (symbol-name (parser:pattern-var-orig-name param)))
+    (parser:pattern-binding
+     (symbol-name (parser:pattern-var-orig-name (parser:pattern-binding-var param))))
+    (t
+     nil)))
+
+(defun format-function-parameter-names (params)
+  "Format function parameter patterns for documentation without destructuring."
+  (let ((used-names (loop :for param :in params
+                          :for explicit-name := (%parameter-explicit-name param)
+                          :when explicit-name
+                            :collect explicit-name))
+        (counter 0))
+    (flet ((next-placeholder ()
+             (loop
+               (incf counter)
+               (let ((candidate (format nil "ARG~D" counter)))
+                 (unless (member candidate used-names :test #'string=)
+                   (push candidate used-names)
+                   (return candidate))))))
+      (loop :for param :in params
+            :collect (typecase param
+                       (parser:pattern-var
+                        (symbol-name (parser:pattern-var-orig-name param)))
+                       (parser:pattern-binding
+                        (symbol-name (parser:pattern-var-orig-name (parser:pattern-binding-var param))))
+                       (parser:pattern-wildcard
+                        "_")
+                       (t
+                        (next-placeholder)))))))
+
 (defmethod object-name ((object coalton-value))
   (let ((name (tc:name-entry-name (name-entry object))))
     (if (%function-p object)
@@ -350,8 +385,9 @@ each rendered type."
           (let ((*print-readably* nil))
             (format nil "(~A~{ ~A~})"
                     (symbol-name name)
-                    (tc:lookup-function-source-parameter-names ; todo -> env
-                     entry:*global-environment* name))))
+                    (format-function-parameter-names
+                     (tc:lookup-function-source-parameter-names ; todo -> env
+                      entry:*global-environment* name)))))
         (lookup-constructor-source-name name))))
 
 (defmethod object-type ((object coalton-value))

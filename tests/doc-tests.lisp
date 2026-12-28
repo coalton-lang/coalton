@@ -316,3 +316,76 @@
                          (is (search "<code>(Failure :BAD)</code>" output))
                          (is (search "<code>(Success :GOOD)</code>" output))))))))))
       (delete-package *package*))))
+
+(deftest test-doc-function-parameter-destructuring ()
+  (let ((*package* (make-package "COALTON-DOC-PARAM-TEST-PACKAGE"
+                                 :use '("COALTON" "COALTON-PRELUDE")))
+        (coalton/doc/base:*local* (namestring (asdf:system-source-directory "coalton"))))
+    (unwind-protect
+         (let ((source
+                 (source:make-source-string
+                  "(define-type Box (%PrivateBox Integer))
+                   (define (unwrap-box (%PrivateBox x)) x)
+                   (define (add-pairs #[a b] #[c d]) (+ (+ a b) (+ c d)))
+                   (define (mixed idx (%PrivateBox x) _) (+ idx x))
+                   (define (bound (= box (%PrivateBox _)) x) (Tuple box x))
+                   (define (with-unit (Unit) x) x)
+                   (define (collide-before arg1 (%PrivateBox x)) (+ arg1 x))
+                   (define (collide-after (%PrivateBox x) arg1) (+ x arg1))
+                   (define (keep-wildcard x _) x)")))
+           (with-open-stream (stream (source:source-stream source))
+             (let ((program (parser:with-reader-context stream
+                              (parser:read-program stream source))))
+               (multiple-value-bind (program env) (entry:entry-point program)
+                 (declare (ignore program))
+                 (export (mapcar (lambda (name) (find-symbol name *package*))
+                                 '("BOX" "UNWRAP-BOX" "ADD-PAIRS" "MIXED"
+                                   "BOUND" "WITH-UNIT" "COLLIDE-BEFORE"
+                                   "COLLIDE-AFTER" "KEEP-WILDCARD")))
+                 (let* ((entry:*global-environment* env)
+                        (pkg (coalton/doc/model::make-coalton-package *package*))
+                        (objects (coalton/doc/model:find-objects :package *package*)))
+                   (flet ((value-name (sym-name)
+                            (let* ((sym (find-symbol sym-name *package*))
+                                   (obj (find sym objects
+                                              :key (lambda (o)
+                                                     (when (typep o 'coalton/doc/model:coalton-value)
+                                                       (tc:name-entry-name
+                                                        (coalton/doc/model::name-entry o)))))))
+                              (coalton/doc/model:object-name obj)))
+                          (render (backend)
+                            (with-output-to-string (out)
+                              (coalton/doc/base:write-packages
+                               (coalton/doc/base:make-backend backend out)
+                               (list pkg)))))
+                     (is (string= "(UNWRAP-BOX ARG1)" (value-name "UNWRAP-BOX")))
+                     (is (string= "(ADD-PAIRS ARG1 ARG2)" (value-name "ADD-PAIRS")))
+                     (is (string= "(MIXED IDX ARG1 _)" (value-name "MIXED")))
+                     (is (string= "(BOUND BOX X)" (value-name "BOUND")))
+                     (is (string= "(WITH-UNIT ARG1 X)" (value-name "WITH-UNIT")))
+                     (is (string= "(COLLIDE-BEFORE ARG1 ARG2)" (value-name "COLLIDE-BEFORE")))
+                     (is (string= "(COLLIDE-AFTER ARG2 ARG1)" (value-name "COLLIDE-AFTER")))
+                     (is (string= "(KEEP-WILDCARD X _)" (value-name "KEEP-WILDCARD")))
+                     (dolist (backend '(:markdown :html :hugo))
+                       (let ((output (render backend)))
+                         (is (not (search "%PRIVATEBOX" output)))
+                         (is (not (search "#[A B]" output)))
+                         (is (not (search "(UNIT)" output)))
+                         (is (search "(UNWRAP-BOX ARG1)" output))
+                         (is (search "(ADD-PAIRS ARG1 ARG2)" output))
+                         (is (search "(MIXED IDX ARG1 _)" output))
+                         (is (search "(BOUND BOX X)" output))
+                         (is (search "(WITH-UNIT ARG1 X)" output))
+                         (is (search "(COLLIDE-BEFORE ARG1 ARG2)" output))
+                         (is (search "(COLLIDE-AFTER ARG2 ARG1)" output))
+                         (is (search "(KEEP-WILDCARD X _)" output))))))))))
+      (delete-package *package*)))
+  ;; Verify real stdlib functions with destructured and wildcard arguments.
+  (flet ((stdlib-value-name (symbol)
+           (coalton/doc/model:object-name
+            (coalton/doc/model::make-coalton-value
+             (tc:lookup-name entry:*global-environment* symbol)))))
+    (is (string= "(COUNT ARG1)" (stdlib-value-name 'coalton/ordmap:count)))
+    (is (string= "(INDEX-UNSAFE IDX ARG1)" (stdlib-value-name 'coalton/slice:index-unsafe)))
+    (is (string= "(FST ARG1)" (stdlib-value-name 'coalton/tuple:fst)))
+    (is (string= "(AS-PROXY-OF X _)" (stdlib-value-name 'coalton/types:as-proxy-of)))))
