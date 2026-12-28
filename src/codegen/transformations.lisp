@@ -10,6 +10,7 @@
    (#:tc #:coalton-impl/typechecker))
   (:export
    #:rename-type-variables
+   #:compact-code
    #:pred-type
    #:prune-impossible-match-branches
    #:specialize-node
@@ -211,17 +212,29 @@ specified in `subs`."
 
 (defun substitute-node-types (node subs binder-function)
   ;; Only an alpha-renaming rewrites a constructor's existential binders.
+  (map-node-types node (lambda (type) (tc:apply-substitution subs type)) #'copy-node binder-function))
+
+(defun compact-code (node)
+  "Share type annotations and typed variable references in the published IR."
+  (flet ((compact (node type)
+           (let ((typed (if (eq type (node-type node)) node (copy-node node type))))
+             (if (typep typed 'node-variable)
+                 (tc:share-metadata typed)
+                 typed))))
+    (map-node-types node #'tc:share-type #'compact #'identity)))
+
+(defun map-node-types (node type-function copy-function binder-function)
+  "Transform type annotations, passing each node and its new type to COPY-FUNCTION."
   (traverse
    node
    (list
     (action (:after node node)
-      (copy-node node
-                 (tc:apply-substitution subs (node-type node))))
+      (funcall copy-function node (funcall type-function (node-type node))))
     (action (:after node-direct-application node)
       (make-node-direct-application
        :type (node-type node)
        :properties (node-properties node)
-       :rator-type (tc:apply-substitution subs (node-direct-application-rator-type node))
+       :rator-type (funcall type-function (node-direct-application-rator-type node))
        :rator (node-direct-application-rator node)
        :rands (node-direct-application-rands node)
        :keyword-rands (node-direct-application-keyword-rands node)))
@@ -232,11 +245,11 @@ specified in `subs`."
        :branches (mapcar
                   (lambda (branch)
                     (make-match-branch
-                     :index-equalities (tc:apply-substitution subs (match-branch-index-equalities branch))
+                     :index-equalities (mapcar type-function (match-branch-index-equalities branch))
                      ;; Embedded tests have already been visited by TRAVERSE.
                      :pattern (map-pattern (match-branch-pattern branch)
                                            :binder-function binder-function
-                                           :type-function (lambda (type) (tc:apply-substitution subs type)))
+                                           :type-function type-function)
                      :body (match-branch-body branch)))
                   (node-match-branches node)))))))
 

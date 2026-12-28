@@ -86,7 +86,7 @@
            (lambda (pred instance)
              (push (list pred instance (or *compile-file-truename* *load-truename*
                                           (package-name *package*))) selections))))
-    (multiple-value-bind (code env) (%entry-point program)
+    (multiple-value-bind (code env) (tc:with-shared-metadata () (%entry-point program))
       (setf env (tc:register-instance-selections env (coerce selections 'simple-vector)))
       (dolist (class tc:*changed-instance-classes*) (tc:validate-instance-selections env class))
       (values code env))))

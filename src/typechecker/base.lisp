@@ -29,9 +29,27 @@
    #:with-pprint-variable-context       ; MACRO
    #:*shared-type-names*                ; VARIABLE
    #:with-shared-type-names             ; MACRO
+   #:with-shared-metadata               ; MACRO
+   #:share-metadata                     ; FUNCTION
    ))
 
 (in-package #:coalton-impl/typechecker/base)
+
+(defvar *shared-metadata* nil)
+
+(defmacro with-shared-metadata (() &body body)
+  "Share finished metadata within a translation unit. Only the shared
+objects, not the table or any intermediate inference state, survive it."
+  `(let ((*shared-metadata* (make-hash-table :test #'equalp)))
+     ,@body))
+
+(defun share-metadata (object &optional (rebuild #'identity))
+  "Reuse an EQUALP copy of OBJECT, calling REBUILD to share its children on
+a miss. Only use for immutable records whose fields compare exactly under
+EQUALP, not arbitrary literals or Lisp forms."
+  (if *shared-metadata*
+      (values (alexandria:ensure-gethash object *shared-metadata* (funcall rebuild object)))
+      object))
 
 ;;;
 ;;; Shared definitions for type checking environment

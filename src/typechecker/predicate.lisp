@@ -4,6 +4,9 @@
    #:coalton-impl/typechecker/kinds
    #:coalton-impl/typechecker/types
    #:coalton-impl/typechecker/substitutions)
+  (:import-from
+   #:coalton-impl/typechecker/base
+   #:share-metadata)
   (:local-nicknames
    (#:source #:coalton-impl/source)
    (#:util #:coalton-impl/util)
@@ -143,7 +146,7 @@ PRED is already substituted.")
 ;;; Universally quantified types (Rank-N)
 ;;;
 
-(defstruct (forall-ty (:include ty))
+(define-ty forall-ty
   (explicit-p t                        :type boolean      :read-only t)
   (binders    (util:required 'binders) :type tyvar-list   :read-only t)
   (type       (util:required 'type)    :type qualified-ty :read-only t))
@@ -204,6 +207,10 @@ PRED is already substituted.")
     nil))
 
 (defgeneric remove-source-info (ty)
+  (:method :around (ty)
+    (declare (ignore ty))
+    (share-metadata (call-next-method)))
+
   (:method ((pred ty-predicate))
     (make-ty-predicate
      :class (ty-predicate-class pred)

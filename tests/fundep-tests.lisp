@@ -46,11 +46,12 @@
     (signals tc:overlapping-specialization-error (tc:add-specialization env second-entry))))
 
 (deftest synchronize-type-variable-counter-visits-shared-structures-once ()
-  (let* ((var (tc:make-variable))
+  (let* ((var (tc:push-type-alias (tc:make-variable) tc:*integer-type*))
          (env (tc:add-specialization
                (tc:make-default-environment)
                (tc:make-specialization-entry :from 'original :to 'specialized :to-ty var))))
-    (setf (tc:ty-alias var) (list var var))
+    ;; Deliberately make the fresh alias list cyclic through VAR.
+    (setf (first (tc:ty-alias var)) var)
     (let ((coalton-impl/typechecker/types::*next-variable-id* 0))
       (tc:synchronize-type-variable-counter env)
       (is (> (tc:tyvar-id (tc:make-variable)) (tc:tyvar-id var))))))
