@@ -11,7 +11,8 @@
     (error "Expected Coalton in ~:[development~;release~] mode." release))
   (mine/runtime/asdf-setup:prepare
    '("asdf" "miser-socket" "miser-thread" "miser-concurrency"
-     "miser-gray" "miser-term" "miser-ffi" "miser-prof" "miser-deflate")))
+     "miser-gray" "miser-term" "miser-ffi" "miser-prof" "miser-deflate"
+     "miser-fiber")))
 
 (defun runtime-main ()
   (mine/runtime/asdf-setup:restore
