@@ -151,6 +151,22 @@
       (error "Command failed (exit ~S): ~{~A~^ ~}" code cmd))
     (eql code 0)))
 
+(defun %fetch-commit (dir url commit)
+  "Fetch COMMIT from URL into DIR, retrying transient network/server errors."
+  (loop :for attempt :from 1 :to 5
+        :for delay := 3 :then (* delay 2)
+        :do (when (or (%run-git dir (list "fetch" "--depth" "1" "--no-tags" url commit)
+                                :errorp nil)
+                      (%run-git dir (list "fetch" "--no-tags" url)
+                                :errorp nil))
+              (return t))
+            (when (= attempt 5)
+              (error "Failed to fetch ~A from ~A after ~D attempts" commit url attempt))
+            (format *error-output* "~&;; [retrying]   ~A (attempt ~D/5 in ~Ds)~%"
+                    url (1+ attempt) delay)
+            (force-output *error-output*)
+            (sleep delay)))
+
 (defun %fetch-one (root patches-dir name url commit)
   (let* ((dir (merge-pathnames (concatenate 'string name "/") root))
          (patch-path (probe-file (merge-pathnames (concatenate 'string name ".patch") patches-dir)))
@@ -173,9 +189,7 @@
       (%run-git dir '("init" "-q")))
     (unless (%run-git dir (list "cat-file" "-e" (concatenate 'string commit "^{commit}"))
                       :errorp nil :quiet t)
-      (unless (%run-git dir (list "fetch" "--depth" "1" "--no-tags" url commit)
-                        :errorp nil)
-        (%run-git dir (list "fetch" "--no-tags" url))))
+      (%fetch-commit dir url commit))
     (%run-git dir (list "checkout" "-q" "--force" commit))
     (%run-git dir '("clean" "-fdx" "-q" "-e" ".miser-dep-state"))
     (when patch-path
