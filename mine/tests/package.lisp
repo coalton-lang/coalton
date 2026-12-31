@@ -89,6 +89,7 @@
                   check-indent-newline-before-project-package-exists
                   check-indent-newline-before-close-paren-uses-blank-context
                   check-editor-nonprinting-character-widths
+                  check-gap-substring-on-both-sides-of-the-gap
                   check-crlf-line-text-and-editor-unit-boundaries
                   check-crlf-editor-unit-cursor-motion
                   check-crlf-editor-unit-delete
