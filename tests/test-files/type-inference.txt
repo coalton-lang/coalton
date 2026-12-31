@@ -102,6 +102,9 @@ error: Kind mismatch
    |
  3 |  (declare x (Integer Integer))
    |              ^^^^^^^ Expected kind '* -> *' but got kind '*'
+help: `Integer` does not take type arguments.
+ 3 | (declare x (Integer Integer))
+   |             -------
 
 ================================================================================
 106 Check that variables can not be declared to have kind (* -> *)
@@ -124,6 +127,469 @@ error: Kind mismatch
    |
  7 |  (declare x Maybe)
    |             ^^^^^ Expected kind '*' but got kind '* -> *'
+help: `Maybe` takes 1 type argument. Try something like `(Maybe String)` or `(Maybe :a)`.
+ 7 | (declare x Maybe)
+   |            -----
+
+================================================================================
+Kind mismatch help shows how to apply a type constructor
+================================================================================
+
+(package test-package)
+
+(define-type (MyType :a :b)
+  (MyType :a :b))
+
+(declare f (MyType -> Integer))
+(define (f _) 1)
+
+--------------------------------------------------------------------------------
+
+error: Kind mismatch
+  --> test:6:12
+   |
+ 6 |  (declare f (MyType -> Integer))
+   |              ^^^^^^ Expected kind '*' but got kind '* -> (* -> *)'
+help: `MyType` takes 2 type arguments. Try something like `(MyType String String)` or `(MyType :a :b)`.
+ 6 | (declare f (MyType -> Integer))
+   |             ------
+
+================================================================================
+Kind mismatch help for a partially applied type constructor
+================================================================================
+
+(package test-package)
+
+(define-type (MyType :a :b)
+  (MyType :a :b))
+
+(declare f ((MyType Integer) -> Integer))
+(define (f _) 1)
+
+--------------------------------------------------------------------------------
+
+error: Kind mismatch
+  --> test:6:13
+   |
+ 6 |  (declare f ((MyType Integer) -> Integer))
+   |               ^^^^^^ Expected kind '* -> *' but got kind '* -> (* -> *)'
+help: `MyType` takes 2 type arguments. Try something like `(MyType String String)` or `(MyType :a :b)`.
+ 6 | (declare f ((MyType Integer) -> Integer))
+   |              ------
+
+================================================================================
+Kind mismatch help for too many type arguments
+================================================================================
+
+(package test-package)
+
+(declare f ((List Integer String) -> Integer))
+(define (f _) 1)
+
+--------------------------------------------------------------------------------
+
+error: Kind mismatch
+  --> test:3:12
+   |
+ 3 |  (declare f ((List Integer String) -> Integer))
+   |              ^^^^^^^^^^^^^^^^^^^^^ Expected kind '* -> *' but got kind '*'
+help: `List` takes only 1 type argument.
+ 3 | (declare f ((List Integer String) -> Integer))
+   |              ----
+
+================================================================================
+Kind mismatch help for a type constructor with a higher-kinded parameter
+================================================================================
+
+(package test-package)
+
+(define-type (Fix :f)
+  (Fix (:f Integer)))
+
+(declare f (Fix -> Integer))
+(define (f _) 1)
+
+--------------------------------------------------------------------------------
+
+error: Kind mismatch
+  --> test:6:12
+   |
+ 6 |  (declare f (Fix -> Integer))
+   |              ^^^ Expected kind '*' but got kind '(* -> *) -> *'
+help: `Fix` takes 1 type argument. Try something like `(Fix List)`.
+ 6 | (declare f (Fix -> Integer))
+   |             ---
+
+================================================================================
+Kind mismatch help for a type constructor with ordinary and higher-kinded parameters
+================================================================================
+
+(package test-package)
+
+(define-type (Wrap :f :a)
+  (Wrap (:f :a)))
+
+(declare f (Wrap -> Integer))
+(define (f _) 1)
+
+--------------------------------------------------------------------------------
+
+error: Kind mismatch
+  --> test:6:12
+   |
+ 6 |  (declare f (Wrap -> Integer))
+   |              ^^^^ Expected kind '*' but got kind '(* -> *) -> (* -> *)'
+help: `Wrap` takes 2 type arguments. Try something like `(Wrap List String)`.
+ 6 | (declare f (Wrap -> Integer))
+   |             ----
+
+================================================================================
+Kind mismatch help without an example for a parameter of an unusual kind
+================================================================================
+
+(package test-package)
+
+(define-type (Both :p)
+  (Both (:p Integer String)))
+
+(declare f (Both -> Integer))
+(define (f _) 1)
+
+--------------------------------------------------------------------------------
+
+error: Kind mismatch
+  --> test:6:12
+   |
+ 6 |  (declare f (Both -> Integer))
+   |              ^^^^ Expected kind '*' but got kind '(* -> (* -> *)) -> *'
+help: `Both` takes 1 type argument.
+ 6 | (declare f (Both -> Integer))
+   |             ----
+
+================================================================================
+Kind mismatch help for a type constructor with more parameters than letters
+================================================================================
+
+(package test-package)
+
+(define-type (Wide :a :b :c :d :e :f :g :h :i :j :k :l :m :n :o :p :q :r :s :t
+                   :u :v :w :x :y :z :a1)
+  Wide)
+
+(declare f (Wide -> Integer))
+(define (f _) 1)
+
+--------------------------------------------------------------------------------
+
+error: Kind mismatch
+  --> test:7:12
+   |
+ 7 |  (declare f (Wide -> Integer))
+   |              ^^^^ Expected kind '*' but got kind '* -> (* -> (* -> (* -> (* -> (* -> (* -> (* -> (* -> (* -> (* -> (* -> (* -> (* -> (* -> (* -> (* -> (* -> (* -> (* -> (* -> (* -> (* -> (* -> (* -> (* -> (* -> *))))))))))))))))))))))))))'
+help: `Wide` takes 27 type arguments. Try something like `(Wide String String String String String String String String String String String String String String String String String String String String String String String String String String String)` or `(Wide :a :b :c :d :e :f :g :h :i :j :k :l :m :n :o :p :q :r :s :t :u :v :w :x :y :z :a1)`.
+ 7 | (declare f (Wide -> Integer))
+   |             ----
+
+================================================================================
+Kind mismatch help preserves package-qualified names
+================================================================================
+
+(package test-package)
+
+(declare f (coalton/types:Proxy -> Integer))
+(define (f _) 1)
+
+--------------------------------------------------------------------------------
+
+error: Kind mismatch
+  --> test:3:12
+   |
+ 3 |  (declare f (coalton/types:Proxy -> Integer))
+   |              ^^^^^^^^^^^^^^^^^^^ Expected kind '*' but got kind '* -> *'
+help: `coalton/types:Proxy` takes 1 type argument. Try something like `(coalton/types:Proxy String)` or `(coalton/types:Proxy :a)`.
+ 3 | (declare f (coalton/types:Proxy -> Integer))
+   |             -------------------
+
+================================================================================
+Kind mismatch help inside a type definition uses its own type variables
+================================================================================
+
+(package test-package)
+
+(define-type (Tree :elem)
+  (Node Tree)
+  (Leaf :elem))
+
+--------------------------------------------------------------------------------
+
+error: Kind mismatch
+  --> test:4:8
+   |
+ 4 |    (Node Tree)
+   |          ^^^^ Expected kind '*' but got kind '* -> *'
+help: `Tree` takes 1 type argument. Try something like `(Tree :elem)`.
+ 4 |   (Node Tree)
+   |         ----
+
+================================================================================
+Kind mismatch help inside mutually recursive type definitions
+================================================================================
+
+(package test-package)
+
+(define-type (Ping :x)
+  (Ping :x (Pong :x)))
+
+(define-type (Pong :y)
+  (Pong :y List (Ping :y)))
+
+--------------------------------------------------------------------------------
+
+error: Kind mismatch
+  --> test:7:11
+   |
+ 7 |    (Pong :y List (Ping :y)))
+   |             ^^^^ Expected kind '*' but got kind '* -> *'
+help: `List` takes 1 type argument. Try something like `(List String)` or `(List :y)`.
+ 7 |   (Pong :y List (Ping :y)))
+   |            ----
+
+================================================================================
+Kind mismatch help under an explicit forall
+================================================================================
+
+(package test-package)
+
+(declare f (forall (:x) (:x -> List)))
+(define (f x) (Cons x Nil))
+
+--------------------------------------------------------------------------------
+
+error: Kind mismatch
+  --> test:3:31
+   |
+ 3 |  (declare f (forall (:x) (:x -> List)))
+   |                                 ^^^^ Expected kind '*' but got kind '* -> *'
+help: `List` takes 1 type argument. Try something like `(List String)` or `(List :x)`.
+ 3 | (declare f (forall (:x) (:x -> List)))
+   |                                ----
+
+================================================================================
+Kind mismatch help uses a type variable of the right kind
+================================================================================
+
+(package test-package)
+
+(define-type (Fix :f)
+  (Fix (:f Integer)))
+
+(declare f (forall (:a :g) (:a * (:g Integer) -> Fix)))
+(define (f _ x) (Fix x))
+
+--------------------------------------------------------------------------------
+
+error: Kind mismatch
+  --> test:6:49
+   |
+ 6 |  (declare f (forall (:a :g) (:a * (:g Integer) -> Fix)))
+   |                                                   ^^^ Expected kind '*' but got kind '(* -> *) -> *'
+help: `Fix` takes 1 type argument. Try something like `(Fix List)` or `(Fix :g)`.
+ 6 | (declare f (forall (:a :g) (:a * (:g Integer) -> Fix)))
+   |                                                  ---
+
+================================================================================
+Kind mismatch help without a type variable of the right kind
+================================================================================
+
+(package test-package)
+
+(declare f (forall (:f) ((:f Integer) -> List)))
+(define (f _) Nil)
+
+--------------------------------------------------------------------------------
+
+error: Kind mismatch
+  --> test:3:41
+   |
+ 3 |  (declare f (forall (:f) ((:f Integer) -> List)))
+   |                                           ^^^^ Expected kind '*' but got kind '* -> *'
+help: `List` takes 1 type argument. Try something like `(List String)`.
+ 3 | (declare f (forall (:f) ((:f Integer) -> List)))
+   |                                          ----
+
+================================================================================
+Kind mismatch help avoids type variables of another kind
+================================================================================
+
+(package test-package)
+
+(declare f ((:a Integer) -> List))
+(define (f _) Nil)
+
+--------------------------------------------------------------------------------
+
+error: Kind mismatch
+  --> test:3:28
+   |
+ 3 |  (declare f ((:a Integer) -> List))
+   |                              ^^^^ Expected kind '*' but got kind '* -> *'
+help: `List` takes 1 type argument. Try something like `(List String)` or `(List :b)`.
+ 3 | (declare f ((:a Integer) -> List))
+   |                             ----
+
+================================================================================
+Kind mismatch help does not use hidden existential type variables
+================================================================================
+
+(package test-package)
+
+(define-type Parcel
+  (declare Pack (:elem -> Parcel)))
+
+(define (f (Pack _))
+  (the (forall (:x) (List * :x -> :x)) (fn (_ x) x)))
+
+--------------------------------------------------------------------------------
+
+error: Kind mismatch
+  --> test:7:21
+   |
+ 7 |    (the (forall (:x) (List * :x -> :x)) (fn (_ x) x)))
+   |                       ^^^^ Expected kind '*' but got kind '* -> *'
+help: `List` takes 1 type argument. Try something like `(List String)`.
+ 7 |   (the (forall (:x) (List * :x -> :x)) (fn (_ x) x)))
+   |                      ----
+
+================================================================================
+Kind mismatch help avoids the names of Values variables
+================================================================================
+
+(package test-package)
+
+(declare f (forall ((:a Values)) ((Void -> :a) -> :a)))
+(define (f k)
+  (let ((_xs (the List Nil)))
+    (k)))
+
+--------------------------------------------------------------------------------
+
+error: Kind mismatch
+  --> test:5:18
+   |
+ 5 |    (let ((_xs (the List Nil)))
+   |                    ^^^^ Expected kind '*' but got kind '* -> *'
+help: `List` takes 1 type argument. Try something like `(List String)` or `(List :b)`.
+ 5 |   (let ((_xs (the List Nil)))
+   |                   ----
+
+================================================================================
+Kind mismatch help in the context of an instance
+================================================================================
+
+(package test-package)
+
+(define-class (Key :a :b (:a -> :b)))
+(define-class (C :a))
+
+(define-instance (Key :a List => C :a))
+
+--------------------------------------------------------------------------------
+
+error: Kind mismatch
+  --> test:6:25
+   |
+ 6 |  (define-instance (Key :a List => C :a))
+   |                           ^^^^ Expected kind '*' but got kind '* -> *'
+help: `List` takes 1 type argument. Try something like `(List String)`.
+ 6 | (define-instance (Key :a List => C :a))
+   |                          ----
+
+================================================================================
+Kind mismatch help qualifies shadowed example types
+================================================================================
+
+(package test-package/shadowed-types
+  (shadow List String))
+
+(define-type List LocalList)
+(define-type String LocalString)
+
+(define-type (Wrap :f :a)
+  (Wrap (:f :a)))
+
+(declare f (Wrap -> Integer))
+(define (f _) 1)
+
+--------------------------------------------------------------------------------
+
+error: Kind mismatch
+  --> test:10:12
+    |
+ 10 |  (declare f (Wrap -> Integer))
+    |              ^^^^ Expected kind '*' but got kind '(* -> *) -> (* -> *)'
+help: `Wrap` takes 2 type arguments. Try something like `(Wrap coalton:List coalton:String)`.
+ 10 | (declare f (Wrap -> Integer))
+    |             ----
+
+================================================================================
+Kind mismatch help for a name with escaped characters
+================================================================================
+
+(package test-package)
+
+(define-type (A\|B :a)
+  (A\|B :a))
+
+(declare f (A\|B -> Integer))
+(define (f _) 1)
+
+--------------------------------------------------------------------------------
+
+error: Kind mismatch
+  --> test:6:12
+   |
+ 6 |  (declare f (A\|B -> Integer))
+   |              ^^^^ Expected kind '*' but got kind '* -> *'
+help: `A\|B` takes 1 type argument. Try something like `(A\|B String)` or `(A\|B :a)`.
+ 6 | (declare f (A\|B -> Integer))
+   |             ----
+
+================================================================================
+Kind mismatch without help for tuple syntax
+================================================================================
+
+(package test-package)
+
+(declare x (#[Integer String] Boolean))
+(define x Unit)
+
+--------------------------------------------------------------------------------
+
+error: Kind mismatch
+  --> test:3:12
+   |
+ 3 |  (declare x (#[Integer String] Boolean))
+   |              ^^^^^^^^^^^^^^^^^ Expected kind '* -> *' but got kind '*'
+
+================================================================================
+Kind mismatch without help when the number of type arguments is right
+================================================================================
+
+(package test-package)
+
+(define-type (Fix :f)
+  (Fix (:f Integer)))
+
+(declare f ((Fix String) -> Integer))
+(define (f _) 1)
+
+--------------------------------------------------------------------------------
+
+error: Kind mismatch
+  --> test:6:17
+   |
+ 6 |  (declare f ((Fix String) -> Integer))
+   |                   ^^^^^^ Expected kind '* -> *' but got kind '*'
 
 ================================================================================
 107 Match branches must return the same type

@@ -24,6 +24,9 @@
    #:coalton-impl/typechecker/toplevel
    #:coalton-impl/typechecker/accessor
    #:coalton-impl/typechecker/tc-env)
+  (:import-from
+   #:coalton-impl/typechecker/partial-type-env
+   #:make-partial-type-env)
   (:local-nicknames
    (#:source #:coalton-impl/source)
    (#:util #:coalton-impl/util)
@@ -1318,7 +1321,8 @@ the operator of the expression, used in error messages."
   (when (parser:collect-type-variables type)
     (tc-error (format nil "Invalid ~A type" name)
               (tc-note type "the caught type cannot contain type variables")))
-  (let ((ty (parse-type type (tc-env-parser-env env))))
+  (let ((ty (parse-type type (make-partial-type-env :env (tc-env-env env)
+                                                     :example-vars nil))))
     (unless (exception-type-p ty env)
       (tc-error (format nil "Invalid ~A type" name)
                 (tc-note type "type '~A' is not an exception type"

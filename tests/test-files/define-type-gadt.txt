@@ -209,6 +209,9 @@ error: Kind mismatch
    |
  4 |    (declare T11-Bad T-dtg11))
    |                     ^^^^^^^ Expected kind '*' but got kind '* -> *'
+help: `T-dtg11` takes 1 type argument. Try something like `(T-dtg11 :a)`.
+ 4 |   (declare T11-Bad T-dtg11))
+   |                    -------
 
 ================================================================================
 12 GADT Constructor Result With Too Many Type Arguments
@@ -226,6 +229,9 @@ error: Kind mismatch
    |
  4 |    (declare T12-Bad (T-dtg12 Integer String)))
    |                     ^^^^^^^^^^^^^^^^^^^^^^^^ Expected kind '* -> *' but got kind '*'
+help: `T-dtg12` takes only 1 type argument.
+ 4 |   (declare T12-Bad (T-dtg12 Integer String)))
+   |                     -------
 
 ================================================================================
 13 GADT Constructor Returning Multiple Values
@@ -1457,6 +1463,9 @@ error: Kind mismatch
    |
  6 |    (declare T74-Bad (Integer -> T74-Alias)))
    |                                 ^^^^^^^^^ Expected kind '*' but got kind '* -> *'
+help: `T74-Alias` takes 1 type argument. Try something like `(T74-Alias :a)`.
+ 6 |   (declare T74-Bad (Integer -> T74-Alias)))
+   |                                ---------
 
 ================================================================================
 75 GADT Constructor Result-Head Alias With Higher-Order Kind Mismatch

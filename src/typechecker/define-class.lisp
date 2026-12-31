@@ -464,6 +464,8 @@
                                         (or (parser:tyvar-source-name tvar)
                                             (parser:tyvar-name tvar))))
 
+    (setf (partial-type-env-example-vars env) (parser:toplevel-define-class-vars class))
+
     (let* ((preds
              (loop :for pred :in (parser:toplevel-define-class-preds class)
                    :collect (multiple-value-bind (pred ksubs_)
@@ -545,6 +547,9 @@
                                     new-method-tyvar-name
                                     (or (gethash new-method-tyvar-name method-tyvar-source-table)
                                         new-method-tyvar-name))))
+
+                   ;; An explicit forall in the previous method may have changed this
+                   :do (setf (partial-type-env-example-vars env) t)
 
                    :collect (multiple-value-bind (method-ty_ explicit-tvars explicit-p ksubs_)
                                 (parse-qualified-type-info method-ty env ksubs nil)

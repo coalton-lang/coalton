@@ -756,6 +756,7 @@ signaled with the expectation that they may be ignored."
     (loop :for type :in types
           :for name := (parser:identifier-src-name (parser:type-definition-name type))
           :for parser-aliased-type := (parser:type-definition-aliased-type type)
+          :do (setf (partial-type-env-example-vars env) (parser:type-definition-vars type))
           :when parser-aliased-type
             :do (multiple-value-bind (aliased-type ksubs_)
                     (pt:infer-type-kinds
@@ -771,6 +772,7 @@ signaled with the expectation that they may be ignored."
 
     ;; Infer the kinds of each type in constructor declaration order.
     (loop :for type :in types
+          :do (setf (partial-type-env-example-vars env) (parser:type-definition-vars type))
           :do (loop
                 :for ctor :in (reverse (parser:type-definition-ctors type))
                 :for signature := (parser:type-definition-ctor-signature ctor)

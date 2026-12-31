@@ -13,6 +13,7 @@
    #:partial-type-env-env               ; ACCESSOR
    #:partial-type-env-ty-table          ; ACCESSOR
    #:partial-type-env-refinements       ; ACCESSOR
+   #:partial-type-env-example-vars      ; ACCESSOR
    #:partial-type-env-class-table       ; ACCESSOR
    #:partial-type-env-vars-table        ; ACCESSOR
    #:partial-type-env-add-var           ; FUNCTION
@@ -36,7 +37,10 @@
   (env         (util:required 'env)         :type tc:environment :read-only t)
   (ty-table    (make-hash-table :test #'eq) :type hash-table     :read-only t)
   (refinements nil                         :type tc:substitution-list :read-only t)
-  (class-table (make-hash-table :test #'eq) :type hash-table     :read-only t))
+  (class-table (make-hash-table :test #'eq) :type hash-table     :read-only t)
+  ;; The binders that error messages can use in example types, or T if
+  ;; they can also use new type variables. Nothing else depends on this.
+  (example-vars t                          :type (or (eql t) parser:keyword-src-list)))
 
 (defun partial-type-env-add-var (env var &optional (source-name var) (allow-result-p nil)
                                                 (kind (tc:make-kvariable)))
