@@ -374,6 +374,23 @@ should-stay-flush-left)"))
     (%check (= 2 (gap:char-for-vcol text 2 4))
             "Expected vcol after Return marker to map to following character")))
 
+(defun check-gap-substring-on-both-sides-of-the-gap ()
+  (let ((text "abcdefgh"))
+    ;; The buffer keeps its gap where the last edit was, so edit at
+    ;; each position in turn and read every range.
+    (dotimes (position (1+ (length text)))
+      (let ((gb (gap:gap-from-string text)))
+        (gap:gap-insert-string! gb position "XY")
+        (%check (string= "XY" (gap:gap-delete-range! gb position (+ position 2)))
+                "Expected deleting the text inserted at ~D to return it" position)
+        (loop :for start :from 0 :to (length text)
+              :do (loop :for end :from start :to (length text)
+                        :do (%check (string= (subseq text start end)
+                                             (gap:gap-substring gb start end))
+                                    "Expected ~S from ~D to ~D after an edit at ~D, got ~S"
+                                    (subseq text start end) start end position
+                                    (gap:gap-substring gb start end))))))))
+
 (defun check-crlf-line-text-and-editor-unit-boundaries ()
   (let* ((text (concatenate 'string
                             "a"

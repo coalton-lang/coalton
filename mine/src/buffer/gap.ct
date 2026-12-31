@@ -389,15 +389,15 @@ The snapshot owns its text and stays valid after later edits."
     (if (== n 0)
         ""
         (lisp (-> String) (v gs ge start end n)
+          ;; Copy two blocks: [START, SPLIT) lies before the gap and
+          ;; [SPLIT, END) after it. Either may be empty.
           (cl:let ((result (cl:make-string n))
-                   (ri 0))
-            (cl:loop :for lpos :from start :below end
-                     :for ppos = (cl:if (cl:< lpos gs)
-                                        lpos
-                                        (cl:+ lpos (cl:- ge gs)))
-                     :do (cl:setf (cl:char result ri)
-                                  (cl:aref v ppos))
-                         (cl:incf ri))
+                   (gap-size (cl:- ge gs))
+                   (split (cl:min (cl:max start gs) end)))
+            (cl:replace result v :start2 start :end2 split)
+            (cl:replace result v :start1 (cl:- split start)
+                                 :start2 (cl:+ split gap-size)
+                                 :end2 (cl:+ end gap-size))
             result))))
 
   ;;; Line information
