@@ -49,6 +49,7 @@ Once installed, open `mine` and proceed to **F6:Site > Setup Wizard** to get set
 > We really recommend running F6:Site > Setup Wizard before proceeding!
 
 Quit `mine` with **F1:mine > Quit** menu or press **Ctrl+q**.
+Open **F1:mine > About** to see the Mine and Miser versions.
 
 ## Layout of `mine`
 
