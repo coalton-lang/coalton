@@ -79,10 +79,18 @@ Handles terminal resize by calling REDRAW-FN."
     (let dim = (color:Style color:text-dimmer-fg
                             color:panel-bg
                             color:AttrItalic))
+    (let version = (lisp (-> String) () mine/version:*mine-version*))
+    (let miser-text = (<> "on Miser " (lisp (-> String) () (cl:lisp-implementation-version))))
     (let box-w = 36)
-    (let box-h = 12)
+    (let box-h = 13)
     (let bx = (lisp (-> UFix) (cols box-w) (cl:max 0 (cl:floor (cl:- cols box-w) 2))))
     (let by = (lisp (-> UFix) (rows box-h) (cl:max 0 (cl:floor (cl:- rows box-h) 2))))
+    (let version-w = (cellw:string-cell-width version))
+    (let miser-w = (cellw:string-cell-width miser-text))
+    (let version-x = (+ bx (lisp (-> UFix) (box-w version-w)
+                             (cl:max 1 (cl:floor (cl:- box-w version-w) 2)))))
+    (let miser-x = (+ bx (lisp (-> UFix) (box-w miser-w)
+                           (cl:max 1 (cl:floor (cl:- box-w miser-w) 2)))))
     (let border-style = (color:Style color:border-fg
                                      color:panel-bg
                                      color:AttrNone))
@@ -90,10 +98,13 @@ Handles terminal resize by calling REDRAW-FN."
     (render:draw-box scr (wt:Rect bx by box-w box-h) border-style)
     (render:fill-rect scr (wt:Rect (+ bx 1) (+ by 1) (- box-w 2) (- box-h 2)) #\Space bg)
     (screen:screen-set-string scr (+ by 2) (+ bx 16) "mine" brand)
-    (screen:screen-set-string scr (+ by 4) (+ bx 7) "An IDE for Coalton and" bg)
-    (screen:screen-set-string scr (+ by 5) (+ bx 13) "Common Lisp" bg)
-    (screen:screen-set-string scr (+ by 7) (+ bx 11) "by Robert Smith" dim)
-    (screen:screen-set-string scr (+ by 9) (+ bx 8) "www.stylewarning.com" dim)
+    (let right = (+ bx (- box-w 1)))
+    (screen:screen-set-string-clipped scr (+ by 3) version-x version bg (+ bx 1) right)
+    (screen:screen-set-string-clipped scr (+ by 4) miser-x miser-text dim (+ bx 1) right)
+    (screen:screen-set-string scr (+ by 6) (+ bx 7) "An IDE for Coalton and" bg)
+    (screen:screen-set-string scr (+ by 7) (+ bx 13) "Common Lisp" bg)
+    (screen:screen-set-string scr (+ by 9) (+ bx 11) "by Robert Smith" dim)
+    (screen:screen-set-string scr (+ by 11) (+ bx 8) "www.stylewarning.com" dim)
     (screen:screen-hide-cursor scr)
     (values))
 
