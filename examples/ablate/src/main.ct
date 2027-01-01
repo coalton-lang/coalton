@@ -185,7 +185,7 @@
        ;; Poll controls once per frame, but run physics at 120 Hz.
        (let elapsed = (+ (cell:read partial-tick) (* 120 (min seconds 0.05f0))))
        (let steps = (floor elapsed))
-       (cell:write! partial-tick (- elapsed (fromInt steps)))
+       (cell:write! partial-tick (- elapsed (from-int steps)))
        (let delta = (* 6 steps))
        (let x = (cell:read paddle-x))
        (let target = (cond
@@ -198,7 +198,7 @@
        (when action
          (cell:write! game-state (Game (.lives g) (.score g) (.bricks g)
                                        [(Flying (launch paddle))] [])))
-       (for () :repeat (fromInt steps)
+       (for () :repeat (from-int steps)
          (cell:update! (fn (state) (tick paddle state)) game-state)))))
 
   (declare silver gfx:Color)
@@ -241,7 +241,7 @@
     (for ((radius 5 (+ radius 3))) :repeat 8
       (let opacity = (int:div (* 50 strength) (* radius radius)))
       (when (positive? opacity)
-        (gfx:circle! x y radius (gfx:rgba 255 29 6 (fromInt opacity))))))
+        (gfx:circle! x y radius (gfx:rgba 255 29 6 (from-int opacity))))))
 
   (declare draw-heat! (Brick * Integer -> Void))
   (define (draw-heat! b remaining)
@@ -250,26 +250,26 @@
     (let heat = (int:div (* 8 (1+ (- heat-ticks remaining))) heat-ticks))
     (for ((px (+ x 4) (+ px 12))) :repeat 7
       (glow! px (+ y 14) (* heat 4)))
-    (draw-solid! b (gfx:rgb 255 (fromInt (* 22 heat)) (fromInt (* heat heat))))
+    (draw-solid! b (gfx:rgb 255 (from-int (* 22 heat)) (from-int (* heat heat))))
     (for ((i 1 (1+ i))) :repeat 8
       (gfx:rectangle! (+ x (* 3 i)) (+ y i) (- brick-width (* 6 i)) (- brick-height (* 2 i))
-                      (gfx:rgba 255 253 230 (fromInt (* heat 7))))))
+                      (gfx:rgba 255 253 230 (from-int (* heat 7))))))
 
   (declare draw-flash! (Flash -> Void))
   (define (draw-flash! (Flash b age))
     (let x = (+ (.left b) (int:div brick-width 2)))
     (let y = (+ (.top b) (int:div brick-height 2)))
-    (let sparks = (gfx:rgba 255 253 247 (fromInt (* 10 (- 24 age)))))
+    (let sparks = (gfx:rgba 255 253 247 (from-int (* 10 (- 24 age)))))
     (when (< age 8)
       (let energy = (- 8 age))
-      (let flare = (gfx:rgba 255 241 204 (fromInt (* 12 energy))))
+      (let flare = (gfx:rgba 255 241 204 (from-int (* 12 energy))))
       (glow! x y (* energy 8))
       (for ((i 1 (1+ i))) :repeat 6
         (gfx:circle! x y (* i 2) flare)
         (gfx:line! (- x (* i 11)) y (+ x (* i 11)) y flare)))
     (for ((i 0 (1+ i))) :repeat 14
-      (let angle = (* 2.4f0 (fromInt i)))
-      (let reach = (fromInt (+ 10 (* age (1+ (mod i 4))))))
+      (let angle = (* 2.4f0 (from-int i)))
+      (let reach = (from-int (+ 10 (* age (1+ (mod i 4))))))
       (let dx = (* reach (cos angle)))
       (let dy = (* reach (sin angle)))
       (gfx:line! (+ x (round (* 0.72f0 dx))) (+ y (round (* 0.72f0 dy)))

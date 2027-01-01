@@ -326,10 +326,10 @@ A standard value is the top BITS bits of a word times 2^-BITS. A value on [0, 1]
     "Split `p` in $(0, 1)$ exactly as $(q + r)/2^{64}$, with an integer $q < 2^{64}$ and $r \\in [0, 1)$. Each multiplication by $2^{32}$ and each subtraction of an integer part is exact."
     (let* ((high-scaled (* p 4294967296d0))
            (high (math:floor high-scaled))
-           (low-scaled (* (- high-scaled (fromInt high)) 4294967296d0))
+           (low-scaled (* (- high-scaled (from-int high)) 4294967296d0))
            (low (math:floor low-scaled)))
       (Tuple (+ (* (the U64 (%cast high)) 4294967296) (%cast low))
-             (- low-scaled (fromInt low)))))
+             (- low-scaled (from-int low)))))
 
   (declare %draw-bernoulli-tie! (RandomSource :src => :src * F64 -> Boolean))
   (define (%draw-bernoulli-tie! src p)

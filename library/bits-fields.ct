@@ -23,7 +23,7 @@
 where the right-hand side is the Common Lisp `ldb` and `wrap` is as in
 `Bits`. A field that is narrower than the type and lies within its
 width is returned as a non-negative value."
-    (and (shift (coalton/math:negate (into position)) x)
+    (and (shift (coalton/math:neg (into position)) x)
          (not (shift (into size) (not (xor x x))))))
 
   (inline)
@@ -58,11 +58,11 @@ width of the type:
     "The number of bits needed to represent `x` in two's complement without its sign bit:
 
 ```
-(bit-length x) = (cl:integer-length (toInteger x))
+(bit-length x) = (cl:integer-length (to-integer x))
 ```
 
 For $x \\ge 0$, this is the smallest non-negative integer $k$ such that $x < 2^k$, so `(bit-length 0) = 0` and `(bit-length x) = 1 + (ilog 2 x)` for $x > 0$. For $x < 0$, `(bit-length x) = (bit-length (not x))`."
-    (let ((n (coalton/math:toInteger x)))
+    (let ((n (coalton/math:to-integer x)))
       (coalton++:unsafe
         (lisp (:clonable t :flushable t) (-> UFix) (n)
           (cl:integer-length n))))))

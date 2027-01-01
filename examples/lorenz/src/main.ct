@@ -69,8 +69,8 @@
   (define (evolve! trail seconds)
     (let progress = (+ (cell:read (.fraction trail)) (* seconds 42)))
     (let steps = (floor progress))
-    (for () :repeat (fromInt steps) (push-sample! trail))
-    (cell:write! (.fraction trail) (- progress (fromInt steps)))
+    (for () :repeat (from-int steps) (push-sample! trail))
+    (cell:write! (.fraction trail) (- progress (from-int steps)))
     (values))
 
   (inline)
@@ -98,8 +98,8 @@
     (let (values x y) = (gfx:mouse-position))
     (let down = (gfx:mouse-down? gfx:MouseLeft))
     (let drag = (and down (.dragging camera)))
-    (let dx = (if drag (fromInt (- x (.mouse-x camera))) 0d0))
-    (let dy = (if drag (fromInt (- y (.mouse-y camera))) 0d0))
+    (let dx = (if drag (from-int (- x (.mouse-x camera))) 0d0))
+    (let dy = (if drag (from-int (- y (.mouse-y camera))) 0d0))
     (let horizontal = (axis gfx:KeyRight gfx:KeyLeft))
     (let vertical = (axis gfx:KeyUp gfx:KeyDown))
     (let zoom = (+ (.zoom camera) (* seconds (axis (gfx:key #\W) (gfx:key #\S)))))
@@ -122,7 +122,7 @@
   (define (lens camera)
     (let yaw = (.azimuth camera))
     (let pitch = (.elevation camera))
-    (let scale = (* 0.019d0 (fromInt window-height)))
+    (let scale = (* 0.019d0 (from-int window-height)))
     (Projection (cos yaw) (sin yaw) (cos pitch) (sin pitch) (* scale (.zoom camera))))
 
   (define center-x (int:div window-width 2))
@@ -144,7 +144,7 @@
   (define (mix a b f) (+ a (* f (- b a))))
 
   (declare channel (F64 -> U8))
-  (define (channel x) (fromInt (min 255 (max 0 (round x)))))
+  (define (channel x) (from-int (min 255 (max 0 (round x)))))
 
   (declare phosphor (F64 * F64 -> gfx:Color))
   (define (phosphor hue light)
@@ -166,22 +166,22 @@
 
   (declare palette (arr:LispArray gfx:Color))
   (define palette
-    [(phosphor (fromInt hue) (fromInt light))
+    [(phosphor (from-int hue) (from-int light))
      :for hue :below 81 :for light :below 40])
 
   (inline)
   (declare shade (Point * Integer -> gfx:Color))
   (define (shade p light)
     (let hue = (min 80 (max 0 (+ 40 (round (+ (.x p) (.y p)))))))
-    (arr:aref palette (fromInt (+ (* 40 hue) (min 39 (max 0 light))))))
+    (arr:aref palette (from-int (+ (* 40 hue) (min 39 (max 0 light))))))
 
   (declare focus! (Integer * Integer * Integer * Boolean -> Void))
   (define (focus! x y radius left)
     (for ((i 0 (1+ i))) :repeat 20
       (let intensity = (int:div (* i i) 20))
       (let tint = (if left
-                      (gfx:rgb 4 (fromInt (+ 7 intensity)) (fromInt (+ 17 (* 2 intensity))))
-                      (gfx:rgb (fromInt (+ 4 (* 2 intensity))) 7 (fromInt (+ 17 intensity)))))
+                      (gfx:rgb 4 (from-int (+ 7 intensity)) (from-int (+ 17 (* 2 intensity))))
+                      (gfx:rgb (from-int (+ 4 (* 2 intensity))) 7 (from-int (+ 17 intensity)))))
       (gfx:circle! x y (int:div (* radius (- 20 i)) 20) tint))
     (let mark = (if left (gfx:rgb 44 126 161) (gfx:rgb 173 72 117)))
     (gfx:line! (- x 5) y (+ x 5) y mark)

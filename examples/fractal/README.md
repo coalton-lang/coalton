@@ -10,7 +10,7 @@ zoom again before it finishes. Press **R** to reset or **Space** to redraw
 the current view.
 
 The viewer keeps the bounds as exact fractions. It samples with `F64`
-for ordinary views and switches to `Big-Float` for deep zooms.
+for ordinary views and switches to `BigFloat` for deep zooms.
 
 ## Try a live edit
 

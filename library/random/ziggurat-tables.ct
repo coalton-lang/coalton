@@ -21,7 +21,7 @@
   (define (%dyadic pair)
     "The float m 2^e for the pair #[m e], where |m| < 2^53. Both steps are exact."
     (match pair
-      ((Tuple m e) (* (the F64 (fromInt m)) (math:^^ 2d0 e)))))
+      ((Tuple m e) (* (the F64 (from-int m)) (math:^^ 2d0 e)))))
 
   (declare %dyadic-table (List #[Integer Integer] -> array:LispArray F64))
   (define (%dyadic-table pairs)

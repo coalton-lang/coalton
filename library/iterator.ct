@@ -159,7 +159,7 @@ iterator is empty."
                (Some (cell:update-swap! succ next)))))
        None)))
 
-  (declare range-increasing ((Num :num) (Ord :num) =>
+  (declare range-increasing ((Num :num) (PartialOrd :num) =>
                              :num *
                              :num *
                              :num ->
@@ -176,12 +176,12 @@ iterator is empty."
                     ƒx.(<= end x)
                     start))
 
-  (declare up-to ((Num :num) (Ord :num) => :num -> Iterator :num))
+  (declare up-to ((Num :num) (PartialOrd :num) => :num -> Iterator :num))
   (define (up-to limit)
     "An iterator which begins at zero and counts up to, but not including, LIMIT."
     (range-increasing 1 0 limit))
 
-  (declare up-through ((Num :num) (Ord :num) => :num -> Iterator :num))
+  (declare up-through ((Num :num) (PartialOrd :num) => :num -> Iterator :num))
   (define (up-through limit)
     "An iterator which begins at zero and counts up through and including LIMIT."
     (up-to (+ 1 limit)))
@@ -197,7 +197,7 @@ iterator is empty."
     RangeLast
     RangeDone)
 
-  (declare range-decreasing ((Num :num) (Ord :num) =>
+  (declare range-decreasing ((Num :num) (PartialOrd :num) =>
                              :num *
                              :num *
                              :num ->
@@ -238,12 +238,12 @@ Equivalent to reversing `range-increasing`"
                     (Some this)))))
              None)))))
 
-  (declare down-from ((Num :num) (Ord :num) => :num -> Iterator :num))
+  (declare down-from ((Num :num) (PartialOrd :num) => :num -> Iterator :num))
   (define (down-from limit)
     "An iterator which begins below the provided limit and counts down through and including zero."
     (range-decreasing 1 limit 0))
 
-  (declare count-forever ((Num :num) (Ord :num) => (Void -> Iterator :num)))
+  (declare count-forever (Num :num => (Void -> Iterator :num)))
   (define (count-forever)
     "An infinite iterator which starts at 0 and counts upwards by 1."
     (recursive-iter ƒx.(+ 1 x)
@@ -523,10 +523,10 @@ interleaving. (interleave empty ITER) is equivalent to (id ITER)."
                 ((None) False)))))
       (inner False)))
 
-  (declare sum! (Num :num => Iterator :num -> :num))
+  (declare sum! (Additive :num => Iterator :num -> :num))
   (define (sum! iter)
     "Add together all the elements of ITER."
-    (fold! + 0 iter))
+    (fold! + zero iter))
 
   (declare count! (Iterator :elt -> UFix))
   (define (count! iter)
@@ -575,24 +575,23 @@ Discard values returned by THUNK."
     "For an order BETTER? which returns `True` if its first argument is better than its second argument, return the best element of ITER.
 
 Return `None` if ITER is empty."
+    (%reduce1! (fn (best item) (if (better? item best) item best)) iter))
+
+  (declare %reduce1! ((:elt * :elt -> :elt) * Iterator :elt -> Optional :elt))
+  (define (%reduce1! f iter)
     (match (next! iter)
       ((None) None)
-      ((Some first)
-       (Some
-        (fold! (fn (best item)
-                 (if (better? item best) item best))
-               first
-               iter)))))
+      ((Some first) (Some (fold! f first iter)))))
 
-  (declare max! (Ord :num => Iterator :num -> Optional :num))
+  (declare max! (PartialOrd :num => Iterator :num -> Optional :num))
   (define (max! iter)
-    "Return the most-positive element of ITER, or `None` if ITER is empty."
-    (optimize! > iter))
+    "Reduce ITER with `max`, keeping the first element on ties, or return `None` if ITER is empty."
+    (%reduce1! (fn (best item) (max item best)) iter))
 
-  (declare min! (Ord :num => Iterator :num -> Optional :num))
+  (declare min! (PartialOrd :num => Iterator :num -> Optional :num))
   (define (min! iter)
-    "Return the most-negative element of ITER, or `None` if ITER is empty."
-    (optimize! < iter))
+    "Reduce ITER with `min`, keeping the first element on ties, or return `None` if ITER is empty."
+    (%reduce1! (fn (best item) (min item best)) iter))
 
   (declare optimize-by! ((:b * :b -> Boolean) *
                          (:a -> :b) *

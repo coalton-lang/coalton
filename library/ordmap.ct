@@ -60,6 +60,10 @@
     (define (== left right)
       (== (key left) (key right))))
 
+  (define-instance (PartialOrd :key => PartialOrd (MapPair :key :value))
+    (define (partial-compare left right)
+      (partial-compare (key left) (key right))))
+
   (define-instance ((Ord :key) => Ord (MapPair :key :value))
     (define (<=> left right)
       (<=> (key left) (key right))))

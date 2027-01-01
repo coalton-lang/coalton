@@ -614,7 +614,7 @@
     ;; They are written exactly, because not every Lisp reads decimal
     ;; floats with correct rounding.
     (is (== [(rand:draw! g (rand:uniform -1d0 1d0)) :for _ :below 4]
-            (map (fn (n) (* (fromInt n) (math:^^ 2d0 -52)))
+            (map (fn (n) (* (from-int n) (math:^^ 2d0 -52)))
                  [3249199533996451 1672842781564977 -1903405356350008 4475086583617294])))))
 
 (cl:in-package #:coalton-tests)

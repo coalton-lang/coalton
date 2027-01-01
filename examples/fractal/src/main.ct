@@ -33,7 +33,7 @@
   (define size (the Integer 400))
   (define max-iter (the UFix 200))
   (define-mandel mandel F64)
-  (define-mandel big-mandel bf:Big-Float)
+  (define-mandel big-mandel bf:BigFloat)
 
   ;; Keep the viewport exact, even when the current picture fits in a double.
   (define-struct Viewport
@@ -47,8 +47,8 @@
 
   (declare at-pixel (Viewport * Integer * Integer -> Fraction * Fraction))
   (define (at-pixel view x y)
-    (values (+ (.left view) (* (fromInt x) (.dx view)))
-            (+ (.top view) (* (fromInt y) (.dy view)))))
+    (values (+ (.left view) (* (from-int x) (.dx view)))
+            (+ (.top view) (* (from-int y) (.dy view)))))
 
   (declare zoom (Viewport * Integer * Integer * Integer * Integer -> Viewport))
   (define (zoom view x0 y0 x1 y1)
@@ -60,8 +60,8 @@
   ;; Walk the six edges of the RGB color wheel once, starting at cyan.
   (declare rainbow (Integer -> gfx:Color))
   (define (rainbow i)
-    (let (values sector offset) = (math:divMod i 255))
-    (let up = (fromInt offset))
+    (let (values sector offset) = (math:divmod i 255))
+    (let up = (from-int offset))
     (let down = (- 255 up))
     (match sector
       (0 (gfx:rgb 0 down 255))
@@ -83,11 +83,11 @@
     (let nu = (/ (ln (/ (ln r2) (* 2 ln-2))) ln-2))
     (let hue = (/ (- (math:integral->num (1+ n)) nu) (math:integral->num max-iter)))
     (let colors = (arr:length palette))
-    (arr:aref palette (fromInt (mod (round (* (math:integral->num colors) hue)) (into colors)))))
+    (arr:aref palette (from-int (mod (round (* (math:integral->num colors) hue)) (into colors)))))
 
   (declare axis (Fraction * Fraction -> arr:LispArray F64))
   (define (axis origin delta)
-    [(math:fromfrac (+ origin (* (fromInt i) delta))) :for i :below size])
+    [(math:fromfrac (+ origin (* (from-int i) delta))) :for i :below size])
 
   (declare sampler (Viewport -> Integer * Integer -> UFix * F64))
   (define (sampler view)
@@ -98,7 +98,7 @@
        (let xs = (axis (.left view) (.dx view)))
        (let ys = (axis (.top view) (.dy view)))
        (fn (px py)
-         (mandel (arr:aref xs (fromInt px)) (arr:aref ys (fromInt py)))))
+         (mandel (arr:aref xs (from-int px)) (arr:aref ys (from-int py)))))
       (True
        (fn (px py)
          (let (values x y) = (at-pixel view px py))
@@ -141,7 +141,7 @@
       (for ((i cursor (1+ i)))
         :returns i
         :while (and (< i total) (or (== i cursor) (< (sys:get-real-time) deadline)))
-        (let (values row col) = (math:divMod i across))
+        (let (values row col) = (math:divmod i across))
         ;; The upper-left quarter of each previous block is already correct.
         (when (or (== block coarse) (odd? row) (odd? col))
           (let px = (* col block))

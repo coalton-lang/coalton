@@ -190,8 +190,8 @@
       ((Cons object (Nil)) (Leaf (sphere-bounds object) object))
       (_
        (let ordered = (list:sortBy
-                        (fn (a b) (<=> (component (.center a) axis)
-                                       (component (.center b) axis)))
+                        (fn (a b) (coalton/math:float-total-compare (component (.center a) axis)
+                                                                   (component (.center b) axis)))
                         spheres))
        (let middle = (int:div (list:length ordered) 2))
        (let next-axis = (mod (+ axis 1) 3))

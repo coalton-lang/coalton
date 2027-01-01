@@ -253,14 +253,14 @@ In Coalton, you write `horner` as an ordinary generic function once:
 
 ```lisp
 (coalton-toplevel
-  (declare horner (Num :a => :a * List :a -> :a))
+  (declare horner (Ring :a => :a * List :a -> :a))
   (define (horner x coeffs)
     (match coeffs
       ((Nil) 0)
       ((Cons c rest) (+ c (* x (horner x rest)))))))
 ```
 
-The operations `+` and `*` are methods of `Num`, and integer literals such as `0` are interpreted through its `fromInt` method. The same `horner` definition therefore works on any type with a `Num` instance, including `Integer`, `Fraction`, `F32`, `F64`, and suitable user-defined matrix or polynomial types.
+`Ring` supplies `+` and `*` through its superclasses and converts the literal `0` through `from-int`. The same `horner` definition works on `Integer`, `Fraction`, `F32`, and `F64`, as well as on rings without an `Eq` instance: it never tests for equality.
 
 When you want a fast `F64` version, you do not rewrite `horner` as a macro. Instead, you ask the compiler to [`monomorphize`](/manual/operators/monomorphize/) a concrete entry point:
 
@@ -390,7 +390,7 @@ Coalton has no subtyping and no class inheritance. A 32-bit integer is not a sub
 
 Common Lisp's numeric tower automatically promotes operands across `integer`, `ratio`, and `float` in expressions like `(+ 1 2.5d0 3/4)`.
 
-In Coalton, distinct numeric types do not implicitly convert into one another. The arithmetic operators are generic, but both inputs and the output of `+` or `*` must have the same type. Combining an `Integer` value and an `F64` value requires an explicit conversion. Integer literals are different: as in the Horner example, `1` can be interpreted directly as an `F64` through `fromInt`. Mixed-precision code takes a little more care to write, but you choose where conversions occur.
+In Coalton, distinct numeric types do not implicitly convert into one another. The arithmetic operators are generic, but both inputs and the output of `+` or `*` must have the same type. Combining an `Integer` value and an `F64` value requires an explicit conversion. Integer literals are different: as in the Horner example, `1` can be interpreted directly as an `F64` through `from-int`. Mixed-precision code takes a little more care to write, but you choose where conversions occur.
 
 ### Compiler-guided refactoring
 
@@ -415,7 +415,7 @@ At the surface syntax level, keep these everyday differences in mind:
 * Fixed-arity heterogeneous tuples (`Tuple` through `Tuple8`) can be written
   with `#[...]` for construction, pattern matching, and types.
 * Numerical operators like `+`, `-`, `*`, and `/` are binary (fixed 2-argument functions).
-* Negation is done with `negate`; `-` is always binary subtraction.
+* Negation is done with `neg`; `-` is always binary subtraction.
 
 For a fuller side-by-side table of Common Lisp and Coalton names, see the [glossary](https://github.com/coalton-lang/coalton/blob/main/docs/glossary.md).
 

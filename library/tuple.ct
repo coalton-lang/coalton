@@ -64,7 +64,7 @@
      (b <- b?)
      (pure #[a b])))
 
-  (derive Eq Ord Hash Default)
+  (derive Eq PartialOrd Ord Hash Default)
   (define-struct (Tuple3 :a :b :c)
     (first :a)
     (second :b)
@@ -82,7 +82,7 @@
      (c <- c?)
      (pure #[a b c])))
 
-  (derive Eq Ord Hash Default)
+  (derive Eq PartialOrd Ord Hash Default)
   (define-struct (Tuple4 :a :b :c :d)
     (first :a)
     (second :b)
@@ -102,7 +102,7 @@
      (d <- d?)
      (pure #[a b c d])))
 
-  (derive Eq Ord Hash Default)
+  (derive Eq PartialOrd Ord Hash Default)
   (define-struct (Tuple5 :a :b :c :d :e)
     (first :a)
     (second :b)
@@ -124,7 +124,7 @@
      (e <- e?)
      (pure #[a b c d e])))
 
-  (derive Eq Ord Hash Default)
+  (derive Eq PartialOrd Ord Hash Default)
   (define-struct (Tuple6 :a :b :c :d :e :f)
     (first :a)
     (second :b)
@@ -147,7 +147,7 @@
      (f <- f?)
      (pure #[a b c d e f])))
 
-  (derive Eq Ord Hash Default)
+  (derive Eq PartialOrd Ord Hash Default)
   (define-struct (Tuple7 :a :b :c :d :e :f :g)
     (first :a)
     (second :b)
@@ -172,7 +172,7 @@
      (g <- g?)
      (pure #[a b c d e f g])))
 
-  (derive Eq Ord Hash Default)
+  (derive Eq PartialOrd Ord Hash Default)
   (define-struct (Tuple8 :a :b :c :d :e :f :g :h)
     (first :a)
     (second :b)
@@ -208,6 +208,12 @@
     (define (== #[a1 b1] #[a2 b2])
       (and (== a1 a2)
            (== b1 b2))))
+
+  (define-instance ((PartialOrd :a) (PartialOrd :b) => PartialOrd #[:a :b])
+    (define (partial-compare #[a1 a2] #[b1 b2])
+      (match (partial-compare a1 b1)
+        ((Some (EQ)) (partial-compare a2 b2))
+        (order order))))
 
   (define-instance ((Ord :a) (Ord :b) => Ord #[:a :b])
     (define (<=> a b)
