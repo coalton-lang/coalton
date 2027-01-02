@@ -198,15 +198,13 @@
       ((Some symbol)
        (unless (requests:request-hint-changed? cache symbol package)
          (return (values)))
+       (requests:request-clear-hint! cache)
        (let req-id = (next-request-id! st))
-       (let sent? = (%send-background! st req-id (msg:ReqCoaltonTypeOf req-id symbol package)
-                                       (requests:PendingHint symbol package)))
-       (requests:request-set-hint-context! cache (if sent? (Some #[symbol package]) None))
-       (requests:request-set-hint-id! cache (if sent? (Some (msg:request-id-value req-id)) None)))
-      ((None)
-       (requests:request-set-hint-context! cache None)
-       (requests:request-set-hint-id! cache None)))
-    (requests:request-set-hint-text! cache ""))
+       (when (%send-background! st req-id (msg:ReqCoaltonTypeOf req-id symbol package)
+                               (requests:PendingHint symbol package))
+         (requests:request-set-hint-context! cache (Some #[symbol package]))
+         (requests:request-set-hint-id! cache (Some (msg:request-id-value req-id)))))
+      ((None) (requests:request-clear-hint! cache))))
 
   (declare %request-heap-info! (MineState -> Void))
   (define (%request-heap-info! st)
@@ -366,7 +364,9 @@
          "")
         (_
          (match (mgr:bufmgr-current (.ms-bufmgr st))
-           ((None) "")
+           ((None)
+            (requests:request-clear-hint! (.ms-requests st))
+            "")
            ((Some buffer)
             (let gb = (buf:buffer-gap buffer))
             (let pos = (cursor:cursor-position (.ms-cursor st)))
@@ -375,15 +375,14 @@
             (let line = (%line-at-position gb pos))
             (diagnostics:status-message (buf:buffer-document-key buffer) pos
                                         (gap:gap-line-to-pos gb line) (gap:gap-line-end-pos gb line)))))))
-    (let sym-info = (if (== diag-msg "") (requests:request-hint-text (.ms-requests st)) diag-msg))
-    (let shortcut-hint =
+    (let fixed-info =
       (if (and (== current-focus focus:FocusTree)
                (tree:tree-pane-in-open-section? (.ms-tree st)))
           "c Close / s Save / r Reload / o Open / Enter Switch"
-          ""))
+          diag-msg))
     (status:statusbar-render (.ms-status st) scr status-rect mode-str
-                             (cell:read (.ms-project-system st)) sym-info
-                             :shortcut-hint shortcut-hint)
+                             (cell:read (.ms-project-system st)) (requests:request-hint (.ms-requests st))
+                             :fixed-info fixed-info)
     ;; Position the hardware cursor (only visible in editor/REPL)
     (match current-focus
       ((focus:FocusEditor)
@@ -824,7 +823,7 @@ Otherwise, send it to the runtime for evaluation (non-blocking)."
       ((requests:PendingHint symbol package)
        (when (requests:request-hint-current? cache req-id symbol package)
          (requests:request-set-hint-id! cache None)
-         (requests:request-set-hint-text! cache (requests:decode-hint symbol result))))
+         (requests:request-set-hint! cache (requests:decode-hint symbol result))))
       ((requests:PendingHeap)
        (match (requests:decode-heap-usage result)
          ((Some text) (requests:request-set-heap-text! cache text))

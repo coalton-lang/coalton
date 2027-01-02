@@ -6,10 +6,10 @@
    (#:wt #:mine/widget/types)
    (#:render #:mine/widget/render)
    (#:cell #:coalton/cell)
-   (#:str #:coalton/string)
    (#:cellw #:mine/text/width))
   (:export
    #:StatusBar
+   #:SignatureHint
    #:statusbar-new
    #:statusbar-render
    #:statusbar-set-message!
@@ -21,80 +21,128 @@
 
   ;;; StatusBar
 
+  (derive Eq)
+  (define-struct SignatureHint
+    "The operator label stays in place while the signature scrolls."
+    (hint-label String)
+    (hint-signature String))
+
+  (define-struct Marquee
+    (hint SignatureHint)
+    (limit UFix)
+    (offset UFix)
+    (returning? Boolean)
+    (next-step-ms UFix))
+
   (define-struct StatusBar
-    "The temporary message of the status bar and when it expires."
-    (message        (Cell (Optional String)))
-    (message-expiry (Cell UFix)))
+    (message (Cell (Optional #[String UFix])))
+    (marquee (Cell (Optional Marquee))))
 
   (declare statusbar-new (Void -> StatusBar))
   (define (statusbar-new)
     "Create a status bar without a message."
-    (StatusBar (cell:new None) (cell:new 0)))
+    (StatusBar (cell:new None) (cell:new None)))
+
+  (declare %now-ms (Void -> UFix))
+  (define (%now-ms)
+    (lisp (-> UFix) ()
+      (cl:floor (cl:* 1000 (cl:get-internal-real-time)) cl:internal-time-units-per-second)))
 
   (declare statusbar-set-message! (StatusBar * String -> Void))
   (define (statusbar-set-message! sb msg)
     "Set a temporary message on the status bar (auto-expires after 3s)."
-    (cell:write! (.message sb) (Some msg))
-    (let expiry = (lisp (-> UFix) ()
-                    (cl:+ (cl:get-internal-real-time)
-                          (cl:* 3 cl:internal-time-units-per-second))))
-    (cell:write! (.message-expiry sb) expiry)
+    (cell:write! (.message sb) (Some #[msg (+ (%now-ms) 3000)]))
     (values))
 
-  (declare %delay-ms-until (UFix -> UFix))
-  (define (%delay-ms-until deadline)
-    "Return milliseconds until DEADLINE, or 0 if it has already passed."
-    (lisp (-> UFix) (deadline)
-      (cl:let ((now (cl:get-internal-real-time)))
-        (cl:if (cl:<= deadline now)
-               0
-               (cl:ceiling (cl:* 1000 (cl:- deadline now))
-                           cl:internal-time-units-per-second)))))
+  (declare statusbar-redraw-delay-ms (StatusBar &key (:now-ms UFix) -> Optional UFix))
+  (define (statusbar-redraw-delay-ms sb &key (now-ms (%now-ms)))
+    "Wake for the next scroll step or message expiry, whichever comes first."
+    (let step = (map .next-step-ms (cell:read (.marquee sb))))
+    (let deadline = (match (cell:read (.message sb))
+                      ((None) step)
+                      ((Some #[_ expiry]) (Some (min expiry (coalton/optional:from-some-or expiry step))))))
+    (map ƒt.(if (> t now-ms) (- t now-ms) 0) deadline))
 
-  (declare statusbar-redraw-delay-ms (StatusBar -> (Optional UFix)))
-  (define (statusbar-redraw-delay-ms sb)
-    "Return the delay until the temporary status message should expire."
-    (match (cell:read (.message sb))
-      ((Some _) (Some (%delay-ms-until (cell:read (.message-expiry sb)))))
-      ((None) None)))
+  (declare %advance-marquee (Optional Marquee * SignatureHint * UFix * UFix -> Marquee))
+  (define (%advance-marquee previous hint limit now-ms)
+    (let #[offset returning?] =
+      (match previous
+        ((Some (= current (Marquee old end pos back? due)))
+         (cond
+           ((or (/= old hint) (/= end limit)) #[0 False])
+           ((< now-ms due) (return current))
+           (back? #[(- pos 1) True])
+           (True #[(+ pos 1) False])))
+        ((None) #[0 False])))
+    (cond
+      ((== offset 0) (Marquee hint limit 0 False (+ now-ms 1500)))
+      ((== offset limit) (Marquee hint limit offset True (+ now-ms 750)))
+      (True (Marquee hint limit offset returning? (+ now-ms 100)))))
 
   ;;; Rendering
 
-  (declare statusbar-render (StatusBar * screen:Screen * wt:Rect * String * Optional String * String
-                             &key (:shortcut-hint String) -> Void))
-  (define (statusbar-render sb scr rect mode project symbol-info &key (shortcut-hint ""))
+  (define bar-style (color:Style color:text-dim-fg color:status-bar-bg color:AttrNone))
+  (define info-style (color:Style color:text-fg color:status-bar-bg color:AttrNone))
+
+  (declare %draw-signature
+    (screen:Screen * wt:Rect * SignatureHint * Optional Marquee * UFix -> Optional Marquee))
+  (define (%draw-signature scr rect hint previous now-ms)
+    (let (wt:Rect x y w _) = rect)
+    (let label = (.hint-label hint))
+    (let text = (.hint-signature hint))
+    (render:draw-text-clipped scr rect label y x info-style)
+    (let left = (+ x (+ (cellw:string-cell-width label) 1)))
+    (let right = (+ x w))
+    (when (>= left right) (return None))
+    (let room = (- right left))
+    (let width = (cellw:string-cell-width text))
+    (when (or (<= width room) (< room 3))
+      (render:draw-text-clipped scr rect text y left info-style)
+      (return None))
+    ;; Use the label's separator for the left marker and reserve the last cell
+    ;; for the right marker so the viewport stays put at both ends.
+    (let limit = (- width (- room 1)))
+    (let frame = (%advance-marquee previous hint limit now-ms))
+    (let offset = (.offset frame))
+    (when (> offset 0)
+      (screen:screen-set-cell scr y (- left 1) #\‹ bar-style))
+    (when (< offset limit)
+      (screen:screen-set-cell scr y (- right 1) #\› bar-style))
+    (screen:screen-set-string-clipped scr y left text info-style left (- right 1) :scroll offset)
+    (Some frame))
+
+  (declare statusbar-render
+    (StatusBar * screen:Screen * wt:Rect * String * Optional String * Optional SignatureHint
+     &key (:fixed-info String) (:now-ms UFix) -> Void))
+  (define (statusbar-render sb scr rect mode project hint &key (fixed-info "") (now-ms (%now-ms)))
     "Render the status bar within a single-row RECT.
 Format: [MODE PROJECT], temporary messages, and symbol info."
-    (let y = (.rect-y rect))
-    (let w = (.rect-width rect))
-    ;; Auto-expire messages
-    (match (cell:read (.message sb))
-      ((Some _)
-       (let now = (lisp (-> UFix) () (cl:get-internal-real-time)))
-       (when (>= now (cell:read (.message-expiry sb)))
-         (cell:write! (.message sb) None)))
-      ((None) (values)))
-    ;; Aluminium 3 on Aluminium 5 — subtle, tango-consistent
-    (let style = (color:Style color:text-dim-fg
-                              color:status-bar-bg
-                              color:AttrNone))
-    ;; Fill the entire row.
-    (render:fill-rect scr rect #\Space style)
+    (let (wt:Rect x y w h) = rect)
+    (let message =
+      (match (cell:read (.message sb))
+        ((None) "")
+        ((Some #[text expiry])
+         (cond
+           ((< now-ms expiry) text)
+           (True (cell:write! (.message sb) None) "")))))
+    (render:fill-rect scr rect #\Space bar-style)
     (let label = (match project
                    ((Some name) (<> mode (<> " " name)))
                    ((None) mode)))
-    (let mode-str = (<> " [" (<> label "] ")))
-    (let display-left = (<> mode-str (coalton/optional:from-some-or "" (cell:read (.message sb)))))
-    ;; Draw left-aligned text.
-    (let left-len = (cellw:string-cell-width display-left))
-    (screen:screen-set-string scr y (.rect-x rect) display-left style)
-    (let info-style = (color:Style color:text-fg color:status-bar-bg color:AttrNone))
-    (cond
-      ((/= shortcut-hint "")
-       (render:draw-text-clipped scr rect (<> " " shortcut-hint)
-                                 y (+ (.rect-x rect) left-len) info-style))
-      (True
-       (let sym-display = (<> " " symbol-info))
-       (when (and (/= symbol-info "") (< (+ left-len (cellw:string-cell-width sym-display)) w))
-         (screen:screen-set-string scr y (+ (.rect-x rect) left-len) sym-display info-style))))
+    (let display-left = (<> " [" (<> label (<> "] " message))))
+    (render:draw-text-clipped scr rect display-left y x bar-style)
+    (let start = (+ 1 (cellw:string-cell-width display-left)))
+    (let active =
+      (cond
+        ((or (== h 0) (>= start w)) None)
+        ((/= fixed-info "")
+         (render:draw-text-clipped scr rect fixed-info y (+ x start) info-style)
+         None)
+        (True
+         (match hint
+           ((None) None)
+           ((Some signature)
+            (%draw-signature scr (wt:Rect (+ x start) y (- w start) 1)
+                             signature (cell:read (.marquee sb)) now-ms))))))
+    (cell:write! (.marquee sb) active)
     (values)))

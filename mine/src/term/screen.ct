@@ -145,16 +145,17 @@ Uses a dirty front buffer to force the next flush to re-emit every cell."
              (screen-set-cell scr y x ch style))))
         (True (values)))))
 
-  (declare screen-set-string-clipped (Screen * UFix * UFix * String * color:Style * UFix * UFix -> Void))
-  (define (screen-set-string-clipped scr row col text style left right)
-    "Write only whole glyphs inside [LEFT, RIGHT) and the physical screen."
+  (declare screen-set-string-clipped
+    (Screen * UFix * UFix * String * color:Style * UFix * UFix &key (:scroll UFix) -> Void))
+  (define (screen-set-string-clipped scr row col text style left right &key (scroll 0))
+    "Shift TEXT left by SCROLL cells, drawing only whole glyphs inside [LEFT, RIGHT)."
     (when (< row (screen-h scr))
       (let w = (screen-w scr))
       (let limit = (min right w))
       (let base = (* row w))
       (let buf = (cell:read (.screen-back scr)))
-      (lisp (-> Void) (buf base col text style left limit)
-        (cl:let ((cursor col))
+      (lisp (-> Void) (buf base col text style left limit scroll)
+        (cl:let ((cursor (cl:- col scroll)))
           (cl:loop :for ch :across text
                    :while (cl:< cursor limit)
                    :do (cl:let* ((span (cellw:char-cell-width-cl ch))
