@@ -11,14 +11,14 @@ Coalton is a language embedded in Lisp, and indeed, Coalton compiles to Lisp cod
 
 ## Interaction mode
 
-Coalton uses release mode when `:coalton-release` is present in `*features*`.
-Otherwise it uses development mode, the default. You can check the current
+Coalton uses Release mode when `:coalton-release` is present in `*features*`.
+Otherwise it uses Dev mode, the default. You can check the current
 mode with `(coalton-impl/settings:coalton-release-p)`.
 
 You can add the feature directly even if `coalton-compiler` is already loaded.
 Do so **before compiling or loading any Coalton code**, including the standard
 library. Since loading `coalton` also loads the library, a Lisp build script
-can select release mode like this:
+can select Release mode like this:
 
 ```lisp
 (pushnew ':coalton-release *features*)
@@ -37,9 +37,9 @@ image must use the same mode. To switch modes, start a fresh Lisp and use a
 separate ASDF cache or recompile the standard library and your Coalton code,
 including `coalton-toplevel` forms in Common Lisp files.
 
-### Development mode
+### Dev mode
 
-Development mode allows most structures to be re-defined. This means:
+Dev mode allows most structures to be re-defined. This means:
 
 * Most types turn into CLOS classes.
 * Most types are not flattened or unwrapped in any way.

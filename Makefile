@@ -28,7 +28,7 @@ test-safe:
 		--eval "(sb-ext:restrict-compiler-policy 'safety 3)" \
 		$(TEST_FORMS)
 
-# Run all tests in release mode
+# Run all tests in Release mode
 
 test-release:
 	env COALTON_ENV=release $(ASDF) $(TEST_FORMS)

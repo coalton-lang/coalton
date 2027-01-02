@@ -34,12 +34,12 @@
   "Generate either a DEFSTRUCT or DEFCLASS for a type depending on the MODE argument.
 
 The intention is that MODE, which is one of ':CLASS or ':STRUCT, is
-itself reflective of the Coalton release mode, where development mode
-strongly correlates to ':CLASS and release mode to
+itself reflective of the Coalton Release mode, where Dev mode
+strongly correlates to ':CLASS and Release mode to
 ':STRUCT.
 
 Ultimately, the caller may decide to force either ':CLASS or ':STRUCT
-regardless of Coalton's release mode."
+regardless of Coalton's Release mode."
   (declare (type symbol classname constructor superclass)
            (type list fields)
            (type (member :class :struct) mode))

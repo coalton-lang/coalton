@@ -870,7 +870,7 @@ BG-FN draws what is behind the form."
                    (%path-field "Output file:" output)
                    (%path-field "Build log:" log-path)
                    (TextField "Entry point:" entry None)
-                   (Selector "Coalton mode:" color:AttrNone
+                   (Selector "Compiler:" color:AttrNone
                              ƒs.(lifecycle:compiler-mode-name (fst s))
                              (fn (#[mode level] _) #[(lifecycle:other-compiler-mode mode) level]))
                    (Selector "Strip level:" color:AttrNone

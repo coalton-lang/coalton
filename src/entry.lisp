@@ -486,15 +486,15 @@ environment updater reads either table, so only their last writes matter."
          ,program))))
 
 (defun make-prologue ()
-  "Return source form of an assertion that prevents mixing development and release modes
+  "Return source form of an assertion that prevents mixing Dev mode and Release mode
 or loading compiled Coalton code after compiler metadata has been stripped."
   `(eval-when (:load-toplevel)
      (check-compiler-metadata-available ':load)
      (unless (eq (settings:coalton-release-p) ,(settings:coalton-release-p))
        ,(if (settings:coalton-release-p)
-            `(error "~A was compiled in release mode but loaded in development."
+            `(error "~A was compiled in Release mode but loaded in Dev mode."
                     ,(or *compile-file-pathname* *load-truename*))
-            `(error "~A was compiled in development mode but loaded in release."
+            `(error "~A was compiled in Dev mode but loaded in Release mode."
                     ,(or *compile-file-pathname* *load-truename*))))))
 
 (defun print-form (stream form &optional (package "CL"))

@@ -95,13 +95,13 @@ Unless a name is highlighted, Enter uses exactly what you typed, so New/Open Fil
 
 ### Coalton compiler modes
 
-The REPL starts in **Development** so you can redefine code as you work. **Release** enables optimizations that assume definitions won't change. Previously compiled callers may not see a new definition. When you open or restart the REPL, its status line shows the selected mode and **Starting** while the runtime connects. Beam, Quick Result, and editor services use that same mode. `,lisp` and `,coalton` change the input language, not the compiler mode.
+The REPL starts in **Dev mode** so you can redefine code as you work. **Release mode** enables optimizations that assume definitions won't change. Previously compiled callers may not see a new definition. When you open or restart the REPL, its status line shows the selected mode and **Starting** while the runtime connects. Beam, Quick Result, and editor services use that same mode. `,lisp` and `,coalton` change the input language, not the compiler mode.
 
-**F4:REPL > Restart**, `,restart`, and `,rs` keep the current mode. Use **Restart in Release...** or **Restart in Development...** on the same menu, or type `,restart release` or `,restart development`, to choose a mode. Switching a live REPL asks for confirmation. Restarting discards the REPL's definitions and running work, keeps open buffers and unsaved edits, then registers `:project-roots` and runs `:repl-init` again.
+**F4:REPL > Restart**, `,restart`, and `,rs` keep the current mode. Use **Restart in Release mode...** or **Restart in Dev mode...** on the same menu, or type `,restart release` or `,restart development`, to choose a mode. Switching a live REPL asks for confirmation. Restarting discards the REPL's definitions and running work, keeps open buffers and unsaved edits, then registers `:project-roots` and runs `:repl-init` again.
 
-**F5:Project > Build Executable** starts at **Release** and **Strip level 3** each time. Click either selector or use ←, →, or Space to change it for this build. Both compiler modes build from saved project files in a fresh process without restarting the REPL or using its definitions.
+**F5:Project > Build Executable** starts in **Release mode** at **Strip level 3** each time. Click either selector or use ←, →, or Space to change it for this build. Both compiler modes build from saved project files in a fresh process without restarting the REPL or using its definitions.
 
-**Strip level** controls what Miser removes from the executable, independently of **Coalton mode**. Level **0** keeps everything. Level **1** removes documentation and source locations. Level **2** also removes the compilers, debugger, and debug information. Level **3** adds tree shaking to remove unused code. Level **4** is experimental and currently behaves like level 3.
+**Strip level** controls what Miser removes from the executable, independently of the **Compiler** setting. Level **0** keeps everything. Level **1** removes documentation and source locations. Level **2** also removes the compilers, debugger, and debug information. Level **3** adds tree shaking to remove unused code. Level **4** is experimental and currently behaves like level 3.
 
 ### Projects
 
@@ -119,7 +119,7 @@ When you make new files, you can always add them to the project by going to F5:P
 
 ### Graphics
 
-In **F5:Project > New Project**, set **Graphics** to **Yes**. For a project named `paint`, run `(paint::main)` in the REPL. A yellow circle follows the mouse. In **Development** mode, change its color in `draw` and press **Alt+c** to update the animation.
+In **F5:Project > New Project**, set **Graphics** to **Yes**. For a project named `paint`, run `(paint::main)` in the REPL. A yellow circle follows the mouse. In **Dev mode**, change its color in `draw` and press **Alt+c** to update the animation.
 
 For an existing project, add `"coalton/graphics"` to its ASDF `:depends-on` list. **Build Executable** copies raylib beside your program. Distribute both files together.
 
@@ -162,7 +162,7 @@ Download the archive for your platform from [Miser releases](https://github.com/
 
 ```sh
 make deps      # fetch and patch pinned Common Lisp dependencies into mine/.deps/
-make test      # run the mine test suite in development mode
+make test      # run the mine test suite in Dev mode
 COALTON_ENV=release make test  # exercise the editor's delivery mode
 make mine      # build mine and stage the raylib shared library beside it
 COALTON_ENV=release miser tests/image-smoke.lisp ./mine  # exercise its embedded worlds
@@ -173,7 +173,7 @@ Use a Miser build with shared library and libffi support (glibc on Linux). `make
 
 For `tests/image-smoke.lisp`, set `MINE_TEST_GRAPHICS=image` to check graphics delivery or `MINE_TEST_GRAPHICS=window` to include live drawing. To test graphics without the editor, run `miser tests/graphics-smoke.lisp` or `sbcl --script tests/graphics-smoke.lisp` on a desktop.
 
-The Release editor embeds three compressed worlds: a `mine/runtime` for each compiler mode and a smaller `mine-worker/project-reader`. Each is built in a fresh Miser process and has its own tape cache.
+The editor built in Release mode embeds three compressed worlds: a `mine/runtime` for each compiler mode and a smaller `mine-worker/project-reader`. Each is built in a fresh Miser process and has its own tape cache.
 
 The editor omits both compilers. The project reader retains only the Lisp compiler and the file classes from `coalton-asdf/classes`. Neither needs Miser's cold section. Both compiler worlds serve interactive REPLs, so they keep documentation, source locations for jump-to-definition, and debug information for argument hints. Build Executable strips this metadata from the delivered program by default.
 

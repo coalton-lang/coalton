@@ -57,7 +57,7 @@ seconds since the previous frame, or zero on the first frame. It draws on a
 copy of the last frame, so use `gfx:clear!` to start fresh. Return promptly:
 the window thread also handles input and drawing requests from other threads.
 
-In Mine's **Development** mode, beam a new definition of a named callback
+In Mine's **Dev mode**, beam a new definition of a named callback
 to change the running animation. To replace a closure, call `gfx:animate!`
 again. Use `gfx:pause!`, `gfx:step!`, and `gfx:resume!` to inspect frames.
 `gfx:stop!` leaves the last picture on screen.

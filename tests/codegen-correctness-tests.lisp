@@ -1998,7 +1998,7 @@
       (is (= 42 (ast:node-literal-value bind-body)))
       (is (ast:node-lisp-p lisp-body))
       (is (equal '(99) (ast:node-lisp-form lisp-body))))
-    ;; In development mode, top-level scalar bindings remain global variable reads
+    ;; In Dev mode, top-level scalar bindings remain global variable reads
     ;; so interactive redefinition is observed by callers.
     (let ((*features* (remove ':coalton-release *features*)))
       (codegen-test-compile
@@ -2011,7 +2011,7 @@
                    (tc:lookup-code entry:*global-environment*
                                    (intern "READ-DEV-CONST")))))
         (is (ast:node-global-variable-p body))))
-    ;; In release mode, top-level scalar constants propagate into callers and
+    ;; In Release mode, top-level scalar constants propagate into callers and
     ;; `lisp` variable bindings.
     (let ((*features* (cons ':coalton-release *features*)))
       (codegen-test-compile
@@ -2038,7 +2038,7 @@
           (is (= 7 (ast:node-literal-value binding-val)))))
       (is (= 17 (codegen-test-eval "(lisp-rel-const 10)")))
       ;; Fixed-width integer constants (U64, U32, I64, etc.) fold to literals
-      ;; and propagate into inline callees in release mode.
+      ;; and propagate into inline callees in Release mode.
       (codegen-test-compile
        "(declare rel-u64 U64)
         (define rel-u64 #x123456789abcdef0)

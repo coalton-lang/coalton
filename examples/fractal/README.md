@@ -14,7 +14,7 @@ for ordinary views and switches to `Big-Float` for deep zooms.
 
 ## Try a live edit
 
-In **Development** mode, open [`src/main.ct`](src/main.ct). Change
+In **Dev mode**, open [`src/main.ct`](src/main.ct). Change
 `gfx:Black` to `gfx:Yellow` in `color` and press **Alt+c** inside the definition.
 The viewer repaints the interior in yellow without losing your zoom.
 If you edit the calculation instead, beam it and press **Space** in the

@@ -402,7 +402,7 @@ The replacement must preserve its position in the tree, as for `update`."
                                 ;; TODO: Should we check the conditon of
                                 ;; returned element of `f`?  It will be
                                 ;; expensive.  One idea is to check it in
-                                ;; development mode, but not in release mode.
+                                ;; Dev mode, but not in Release mode.
                                 (if (unchanged? b b2)
                                     (values n aux)
                                     (values (%N2 l b2 r size) aux)))))

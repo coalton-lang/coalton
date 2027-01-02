@@ -732,7 +732,7 @@
           (miser-concurrency:receive-message-no-hang (term::%terminal-input-runtime-mailbox runtime))
           (term:terminal-set-size! terminal 80 24)
           (mine/term/screen:screen-resize (%test-screen terminal) 80 24)
-          ;; Tab completes each path in place but advances from Entry point to Coalton mode.
+          ;; Tab completes each path in place but advances from Entry point to Compiler.
           (ensure-directories-exist "app/")
           (dolist (name '("app/demo.asd" "app/demo.txt" "app/out.bin" "app/build.log"))
             (%write-utf8-file name ""))

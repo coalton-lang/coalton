@@ -13,11 +13,11 @@ Note also that while Coalton's own AST rewrites (such as inlining, specializatio
 
 {{<toc>}}
 
-## Development vs. release mode
+## Dev mode vs. Release mode
 
-By default, Coalton compiles in **development mode**, which prioritizes interactive redefinition at the REPL (for example, compiling algebraic data types as CLOS classes so types and methods can be redefined).
+By default, Coalton compiles in **Dev mode**, which prioritizes interactive redefinition at the REPL (for example, compiling algebraic data types as CLOS classes so types and methods can be redefined).
 
-Setting the environment variable `COALTON_ENV=release` before loading the compiler (or configuring `(:compiler-mode "release")` via [`:coalton-config`](/manual/topics/configuring-coalton/)) enables **release mode**, which:
+Setting the environment variable `COALTON_ENV=release` before loading the compiler (or configuring `(:compiler-mode "release")` via [`:coalton-config`](/manual/topics/configuring-coalton/)) enables **Release mode**, which:
 
 - Compiles algebraic data types and structs as `cl:defstruct` definitions with `sb-ext:freeze-type` on SBCL.
 - Emits concrete Common Lisp `(declare (type ...))` annotations on function parameters, [`let`](/manual/operators/let/)/[`let*`](/manual/operators/let-star/) bindings, [`for`](/manual/operators/for/)/[`for*`](/manual/operators/for-star/) bindings, and [`match`](/manual/operators/match/) pattern variables.
@@ -36,7 +36,7 @@ This rule does not discard explicit errors, checked integer overflow, or a call 
 
 Imperative accumulation inside [`for`](/manual/operators/for/) loops and local algorithms often uses `coalton/cell:Cell`. At runtime, an escaping `Cell :a` is a heap-allocated struct whose slot has Lisp type `t` (which requires boxing machine words such as `U64` or `F64`).
 
-In release mode, after inlining, the compiler detects local bindings of `(cell:new init)` that **do not escape** their lexical scope and rewrites them into typed mutable Common Lisp lexical variables (`let` + `(declare (type ...))` + `setq`):
+In Release mode, after inlining, the compiler detects local bindings of `(cell:new init)` that **do not escape** their lexical scope and rewrites them into typed mutable Common Lisp lexical variables (`let` + `(declare (type ...))` + `setq`):
 
 - `cell:read` lowers to a direct variable read.
 - `cell:write!` lowers to `(setq var value)`.
@@ -60,7 +60,7 @@ For example:
   (values (cell:read count) (cell:read total)))
 ```
 
-In release mode, neither `count` nor `total` allocates a `cell-internal` struct. Instead, they are bound as local lexical variables declared `(type (unsigned-byte 64) ...)` and `(type double-float ...)`, allowing SBCL to keep both accumulators in CPU registers with zero heap allocation.
+In Release mode, neither `count` nor `total` allocates a `cell-internal` struct. Instead, they are bound as local lexical variables declared `(type (unsigned-byte 64) ...)` and `(type double-float ...)`, allowing SBCL to keep both accumulators in CPU registers with zero heap allocation.
 
 A `Cell` is considered non-escaping when it is only accessed through the operations above—including inside `for`/`for*` loops, `match`/`if`/`cond` branches, immediate anonymous lambda applications `((fn (...) ...) ...)`, and non-escaping local helper functions (`let`/`let*`). Non-returning control transfers in initializer branches (`return`, `break`, `continue`, `throw`, or `error`) are also permitted. If a `Cell` is returned, stored in an escaping data structure, passed to an uninlined function, or captured by an escaping closure, it retains its heap-allocated `cell-internal` representation.
 
@@ -68,7 +68,7 @@ A `Cell` is considered non-escaping when it is only accessed through the operati
 
 ### Structs and single-constructor data types
 
-In release mode, locally constructed immutable structs ([`define-struct`](/manual/operators/define-struct/)) and single-constructor algebraic data types ([`define-type`](/manual/operators/define-type/), such as `Tuple`) that are consumed only through generated field readers (`.field`), irrefutable [`match`](/manual/operators/match/) destructuring (including nested patterns), or inlined helpers (such as `fst`, `snd`, `swap`, and `bimap`) are replaced by typed scalar local bindings for their fields:
+In Release mode, locally constructed immutable structs ([`define-struct`](/manual/operators/define-struct/)) and single-constructor algebraic data types ([`define-type`](/manual/operators/define-type/), such as `Tuple`) that are consumed only through generated field readers (`.field`), irrefutable [`match`](/manual/operators/match/) destructuring (including nested patterns), or inlined helpers (such as `fst`, `snd`, `swap`, and `bimap`) are replaced by typed scalar local bindings for their fields:
 
 ```lisp
 (define-struct Pair
@@ -85,7 +85,7 @@ All field initializers still evaluate once, in left-to-right order, before the b
 
 ### Branching sum types (`Optional`, `Result`, and custom ADTs)
 
-In release mode, when a local binding is initialized across [`if`](/manual/operators/if/), [`cond`](/manual/operators/cond/), or [`match`](/manual/operators/match/) branches by known constructors of a sum type (such as `Optional`, `Result`, `List`, or a user-defined `define-type`) and is only consumed by local `match` expressions, scalar replacement unboxes both the variant tag and the payload fields across multiple passes:
+In Release mode, when a local binding is initialized across [`if`](/manual/operators/if/), [`cond`](/manual/operators/cond/), or [`match`](/manual/operators/match/) branches by known constructors of a sum type (such as `Optional`, `Result`, `List`, or a user-defined `define-type`) and is only consumed by local `match` expressions, scalar replacement unboxes both the variant tag and the payload fields across multiple passes:
 
 - A two-variant sum (such as `Some`/`None` or `Ok`/`Err`) uses an unboxed `Boolean` tag that compiles to `cl:if`, while sums with three or more variants use an unboxed `UFix` tag.
 - Each distinct payload type is bound to a typed scalar local (e.g., `(type (unsigned-byte 64) ...)` or `(type double-float ...)`), eliminating both heap wrapper allocation (`Result`, `cl-optional`) and number boxing (`U64`, `F64`).
@@ -109,11 +109,11 @@ In release mode, when a local binding is initialized across [`if`](/manual/opera
       ((Err bad) (+ bad 11)))))
 ```
 
-In release mode, `opt`, `tup`, and `res` are all scalar-replaced into unboxed `Boolean` tags and `(unsigned-byte 64)` locals with zero heap allocation.
+In Release mode, `opt`, `tup`, and `res` are all scalar-replaced into unboxed `Boolean` tags and `(unsigned-byte 64)` locals with zero heap allocation.
 
 ## Calling conventions and multi-entrypoint functions
 
-Scalar replacement eliminates allocations *within* a single function body, but recursive functions, large functions, and cross-file calls cannot always be inlined. In release mode (or when explicitly annotated with [`(abi ...)`](/manual/operators/abi/)), Coalton compiles eligible top-level functions and instance methods into multiple entrypoints:
+Scalar replacement eliminates allocations *within* a single function body, but recursive functions, large functions, and cross-file calls cannot always be inlined. In Release mode (or when explicitly annotated with [`(abi ...)`](/manual/operators/abi/)), Coalton compiles eligible top-level functions and instance methods into multiple entrypoints:
 
 1. **`:lisp` (Boxed Common Lisp Entrypoint, `f`)**:
    - Bound to `(cl:fdefinition 'f)` and the global lexical value `f`.
@@ -126,7 +126,7 @@ Scalar replacement eliminates allocations *within* a single function body, but r
    - Available on SBCL (`:x86-64` and `:arm64`) when type annotations are enabled.
    - Combines the flattened `:unpacked` signature with unboxed register passing so `U64`, `I64`, `F32`, and `F64` arguments and return values remain in CPU general-purpose and floating-point registers across non-inlined and cross-file call boundaries without heap boxing.
 
-In release mode, the compiler can pass [keyword arguments](/manual/operators/keyword-tail/) by position when it knows the callee. The call is then eligible for the same unpacking and unboxing as an ordinary positional call, even when the caller and callee are compiled separately.
+In Release mode, the compiler can pass [keyword arguments](/manual/operators/keyword-tail/) by position when it knows the callee. The call is then eligible for the same unpacking and unboxing as an ordinary positional call, even when the caller and callee are compiled separately.
 
 When a direct call targets a specialized worker, the compiler can also eliminate intermediate packing and unpacking across chained calls and `match` expressions:
 
@@ -186,11 +186,11 @@ When a local function ([`fn`](/manual/operators/fn/)) is bound in [`let`](/manua
 
 Because `step!` is only called directly and never returned or stored, Coalton declares it `dynamic-extent`. Local functions passed as the callback to `cell:update!` or `cell:update-swap!`, or called only by other non-escaping local functions, also receive `dynamic-extent`.
 
-`dynamic-extent` lets the Lisp compiler stack-allocate the closure, but it does not prevent boxing the values the closure updates. In release mode, Coalton also asks the Lisp compiler to inline small, directly called helpers that write to unboxed `Cell`s and make no further Coalton calls. Here, inlining `step!` lets SBCL keep the `U64` accumulator unboxed across both calls. Marking a call [`noinline`](/manual/operators/noinline/) suppresses this hint for that local function.
+`dynamic-extent` lets the Lisp compiler stack-allocate the closure, but it does not prevent boxing the values the closure updates. In Release mode, Coalton also asks the Lisp compiler to inline small, directly called helpers that write to unboxed `Cell`s and make no further Coalton calls. Here, inlining `step!` lets SBCL keep the `U64` accumulator unboxed across both calls. Marking a call [`noinline`](/manual/operators/noinline/) suppresses this hint for that local function.
 
 ### `match` scrutinees and [`rec`](/manual/operators/rec/) loops
 
-- **Immediate `match` on constructors**: In release mode, when a `match` expression scrutinizes a freshly constructed algebraic data value and none of the pattern-bound variables escape the branch bodies, the scrutinee is bound with `(declare (dynamic-extent ...))`.
+- **Immediate `match` on constructors**: In Release mode, when a `match` expression scrutinizes a freshly constructed algebraic data value and none of the pattern-bound variables escape the branch bodies, the scrutinee is bound with `(declare (dynamic-extent ...))`.
 - **Tail-recursive `rec` loops**: [`rec`](/manual/operators/rec/) compiles to a local `labels` loop and automatically eliminates typeclass dictionary parameters that resolve to context-free global instances once the loop's types are concrete.
 - **Multiple return values**: Returning multiple values with [`values`](/manual/operators/values/) and destructuring them with `(let (values a b) = ...)` uses Common Lisp multiple values (`cl:values` / `cl:multiple-value-bind`) rather than allocating a `Tuple`.
 

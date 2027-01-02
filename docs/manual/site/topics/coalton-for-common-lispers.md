@@ -230,7 +230,7 @@ Experienced Common Lisp programmers know the techniques for making an inner loop
 
 The difficulty is keeping those optimizations in reusable code. You may have a perfectly good generic algorithm, yet still maintain separate numerical versions to get the performance you need. Macro generators can help, but they leave you responsible for specializing the algorithm and its helpers.
 
-Coalton can do that specialization for you because it knows the static types across function boundaries before generating Common Lisp. Its **development mode** preserves interactive redefinition, for example by compiling data types as CLOS classes. **Release mode** uses representations and calling conventions suited to optimization, including structs and unboxed entry points for eligible functions.
+Coalton can do that specialization for you because it knows the static types across function boundaries before generating Common Lisp. Its **Dev mode** preserves interactive redefinition, for example by compiling data types as CLOS classes. **Release mode** uses representations and calling conventions suited to optimization, including structs and unboxed entry points for eligible functions.
 
 The examples below show what this buys you. Coalton performs its own specialization and allocation-elimination passes, but low-level results such as keeping floats unboxed in registers also depend on the host Lisp compiler.
 
@@ -355,7 +355,7 @@ This avoids constructing the intermediate point, but the caller must know that `
     (inline (distance-squared middle))))
 ```
 
-Here, `midpoint` returns a `Point`, so its result works with other functions that accept points. In release mode, the inline hints expose the construction and field accesses of `middle` to Coalton's scalar-replacement pass. It replaces that intermediate point with two typed numeric bindings, so `midpoint-distance-squared` does not allocate a new `Point`. You keep the record-based interface and reuse `distance-squared` without manually unpacking and repacking coordinates.
+Here, `midpoint` returns a `Point`, so its result works with other functions that accept points. In Release mode, the inline hints expose the construction and field accesses of `middle` to Coalton's scalar-replacement pass. It replaces that intermediate point with two typed numeric bindings, so `midpoint-distance-squared` does not allocate a new `Point`. You keep the record-based interface and reuse `distance-squared` without manually unpacking and repacking coordinates.
 
 The same pass handles eligible locally constructed `Tuple`s, `Optional`, `Result`, and mutable `Cell`s. The compiler must recognize their construction and use, and the values must not escape. Lisp compilers can eliminate some allocations too, but Coalton explicitly performs these transformations on its typed representations before generating Common Lisp.
 
@@ -363,7 +363,7 @@ The same pass handles eligible locally constructed `Tuple`s, `Optional`, `Result
 
 Hand-written declarations need maintenance too. A missing declaration can leave the compiler without enough information to optimize a binding; a stale declaration can be dangerous under low-safety compilation.
 
-In release mode, Coalton generates Common Lisp `(declare (type ...))` annotations on function parameters, `let` bindings, loop variables, and `match` variables from the types it has checked. When you change the Coalton code, those declarations change with it.
+In Release mode, Coalton generates Common Lisp `(declare (type ...))` annotations on function parameters, `let` bindings, loop variables, and `match` variables from the types it has checked. When you change the Coalton code, those declarations change with it.
 
 See [Performance and Optimization](/manual/topics/performance-and-optimization/) for examples of the generated Common Lisp code.
 
@@ -400,7 +400,7 @@ Coalton type-checks each `coalton-toplevel` form before emitting code. It reject
 
 You can still work incrementally at the REPL. Common Lisp restarts let you choose `Continue anyway` or `Abort redefinition`, and `:auto-continue-redefinition` controls whether Coalton continues automatically with a warning. You can install the new definition and work through the callers one by one, with the diagnostics as your checklist.
 
-Redefining a GADT in development mode is checked the same way: Coalton reports incompatible changes to its constructors or representation, even when it knows of no callers. Continuing anyway does not migrate existing values or recompile old matches, so recompile dependent code in a fresh image before relying on the new definition.
+Redefining a GADT in Dev mode is checked the same way: Coalton reports incompatible changes to its constructors or representation, even when it knows of no callers. Continuing anyway does not migrate existing values or recompile old matches, so recompile dependent code in a fresh image before relying on the new definition.
 
 ## Familiar syntax, different rules
 
@@ -437,5 +437,5 @@ You need not move a whole system into Coalton. A useful starting point is a comp
 - **[Coalton Language Guide](/manual/topics/language-guide/)**: The main tour of Coalton's syntax, types, collections, loops, and type classes.
 - **[Advanced Coalton Programming](/manual/topics/advanced-coalton-programming/)**: Functional dependencies, custom collection builders, overlapping instances, `forall` and `Values` polymorphism, the value restriction, resumptions, and function specialization.
 - **[Lisp Interop](/manual/topics/lisp-interop/)**: Calling Coalton from Common Lisp, calling Common Lisp from Coalton, and controlling data representations with `(repr ...)`.
-- **[Performance and Optimization](/manual/topics/performance-and-optimization/)**: Development vs. release mode, `Cell` and ADT unboxing, stack allocation, `inline`, and `monomorphize`.
+- **[Performance and Optimization](/manual/topics/performance-and-optimization/)**: Dev mode vs. Release mode, `Cell` and ADT unboxing, stack allocation, `inline`, and `monomorphize`.
 - **[Glossary of Terms](https://github.com/coalton-lang/coalton/blob/main/docs/glossary.md)**: A side-by-side lookup table of Common Lisp and Coalton terminology.

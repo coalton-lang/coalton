@@ -27,8 +27,8 @@
   (declare compiler-mode-name (CompilerMode -> String))
   (define (compiler-mode-name mode)
     (match mode
-      ((Development) "Development")
-      ((Release) "Release")))
+      ((Development) "Dev mode")
+      ((Release) "Release mode")))
 
   (declare other-compiler-mode (CompilerMode -> CompilerMode))
   (define (other-compiler-mode mode)

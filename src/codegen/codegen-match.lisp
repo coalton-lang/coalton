@@ -903,7 +903,7 @@ compiling self-calls in the other branches as tail calls."
                 (default (dtree-constructor-switch-default tree))
                 (omit-default-p (dtree-omit-default-p tree)))
            (cond
-             ;; Exhaustive single-constructor type in release mode: branchless!
+             ;; Exhaustive single-constructor type in Release mode: branchless!
              ((and omit-default-p (= 1 (length cases)))
               (emit-constructor-case-body (first cases)))
 

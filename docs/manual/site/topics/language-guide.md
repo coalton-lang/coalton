@@ -888,7 +888,7 @@ While Coalton defaults to immutable bindings, local imperative state is often co
 - `coalton/vector:Vector` (usually nicknamed `vector`) is a resizable mutable array created with `(vector:new)` or `(the (Vector :a) [...])`, mutated with `(vector:push! item v)` and `(vector:pop! v)`.
 
 > [!TIP]
-> In release mode, a `Cell` allocated with `cell:new` that does not escape its defining function is unboxed into a typed mutable lexical variable with zero heap allocation. See [Performance and Optimization](/manual/topics/performance-and-optimization/).
+> In Release mode, a `Cell` allocated with `cell:new` that does not escape its defining function is unboxed into a typed mutable lexical variable with zero heap allocation. See [Performance and Optimization](/manual/topics/performance-and-optimization/).
 
 To keep the type system sound in the presence of mutation, Coalton applies a relaxed value restriction: a top-level `define` that allocates a mutable container (such as `Vector` or `Cell`) cannot remain polymorphic in its element type. Either make the definition a function so each call allocates fresh state, or declare a concrete type:
 

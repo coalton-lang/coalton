@@ -46,7 +46,7 @@
           (and type (tc:type-entry-enum-repr type))))))
 
 (defun global-constant-node (env name)
-  "In release mode, if NAME is a monomorphic top-level binding whose optimized
+  "In Release mode, if NAME is a monomorphic top-level binding whose optimized
 code is a scalar constant, return that constant node."
   (declare (type tc:environment env)
            (type symbol name)

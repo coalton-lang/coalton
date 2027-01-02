@@ -39,7 +39,7 @@ weight: 75
   - When its argument is syntactically a function application `(f a1 ...)`, it marks that specific call site for inlining even if `f` was not declared with `(inline)`.
   - If its argument is not a syntactic function application, `(inline expr)` evaluates directly to `expr`.
 - **Inlining rules**:
-  - For a positional call, the inliner needs a known function body and all positional arguments. In release mode, it can also inline a direct [`&key`](/manual/operators/keyword-tail/) call compiled this way, even when the caller omits keywords.
+  - For a positional call, the inliner needs a known function body and all positional arguments. In Release mode, it can also inline a direct [`&key`](/manual/operators/keyword-tail/) call compiled this way, even when the caller omits keywords.
   - Arguments are bound sequentially left-to-right before the inlined body executes, preserving call-by-value evaluation order.
   - If a call fixes a GADT index, the compiler can omit impossible match bodies in that copy. A pattern comparison that would run before the mismatching constructor still runs.
   - Recursive functions are unrolled up to `*inliner-max-unroll*` (default `3`) and total inlining depth is bounded by `*inliner-max-depth*` (default `16`).
@@ -66,6 +66,6 @@ weight: 75
 
 ## Other notes
 
-- Inlining small higher-order helpers and constructors often exposes local `Cell`s, structs, and `Optional`/`Result` values to unboxing and scalar replacement in release mode. See [Performance and Optimization](/manual/topics/performance-and-optimization/).
+- Inlining small higher-order helpers and constructors often exposes local `Cell`s, structs, and `Optional`/`Result` values to unboxing and scalar replacement in Release mode. See [Performance and Optimization](/manual/topics/performance-and-optimization/).
 - Use [`noinline`](/manual/operators/noinline/) at a call site to prevent inlining of a specific call.
 

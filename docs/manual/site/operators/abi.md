@@ -29,11 +29,11 @@ weight: 72
 
 - `(abi ⟨convention⟩)` must appear immediately before a top-level [`declare`](/manual/operators/declare/), a top-level [`define`](/manual/operators/define/), or a method definition inside [`define-instance`](/manual/operators/define-instance/). At most one `abi` attribute may be attached to a declaration or definition, and dynamic variables (`*name*`), types, and classes cannot carry an `abi` attribute.
 - Every top-level function `f` has a public **`:lisp`** entry point, available as `(cl:fdefinition 'f)` and as the function value `f`. Lisp callers and calls through a function value whose target is unknown use this boxed interface.
-- If `f` declares [`&key`](/manual/operators/keyword-tail/), its public entry point accepts ordinary Lisp keywords. In release mode, when the compiler knows the callee, it can pass the values by position to a private worker. That worker can use `:unpacked` or `:unboxed` when eligible. `(abi :lisp)` keeps only the public entry point.
+- If `f` declares [`&key`](/manual/operators/keyword-tail/), its public entry point accepts ordinary Lisp keywords. In Release mode, when the compiler knows the callee, it can pass the values by position to a private worker. That worker can use `:unpacked` or `:unboxed` when eligible. `(abi :lisp)` keeps only the public entry point.
 - When a specialized convention is active and eligible, the compiler generates one or more worker entrypoints alongside `f` and rewrites saturated direct calls `(f a1 ... an)` to invoke the specialized entrypoint directly:
   - **`:lisp`**:
     - Emits only the canonical boxed Common Lisp entrypoint `f`.
-    - This is the default in development mode when no `abi` attribute is present.
+    - This is the default in Dev mode when no `abi` attribute is present.
   - **`:unpacked`**:
     - Generates a portable worker entrypoint `f%UNPACKED` over standard Common Lisp `cl:defun` and `cl:values`:
       - Single-constructor product arguments ([`define-struct`](/manual/operators/define-struct/) and single-constructor [`define-type`](/manual/operators/define-type/) ADTs such as `Tuple`) that are only destructured inside the function are flattened into separate positional parameters (up to 16 flattened inputs).
@@ -46,7 +46,7 @@ weight: 72
     - On Common Lisp implementations or architectures without `:unboxed` support, `(abi :unboxed)` automatically falls back to `:unpacked` (for composite types) or `:lisp`.
   - **`:auto`**:
     - Automatically selects the most specialized eligible convention (`:unboxed` > `:unpacked` > `:lisp`).
-    - This is the default for all eligible top-level functions and instance methods in release mode (`COALTON_ENV=release`).
+    - This is the default for all eligible top-level functions and instance methods in Release mode (`COALTON_ENV=release`).
 - **Whole-value parameters**:
   - A struct or tuple parameter is flattened in `f%UNPACKED` / `f%UNBOXED` only when all uses of that parameter inside the function are field reads or pattern matches. If the parameter is also used as a whole value (for example, stored into a data structure, passed to a higher-order function, or captured in the variable list of a [`lisp`](/manual/operators/lisp/) form), it remains a single boxed parameter so the callee never re-allocates a duplicate copy.
 
@@ -84,5 +84,5 @@ weight: 72
 
 ## Other notes
 
-- In development mode, redefining a function updates its named `:unpacked` and `:unboxed` entry points when their layouts are compatible. If one of those entry points is retired, Coalton leaves a forwarding stub. Neither change updates code already copied into a caller.
+- In Dev mode, redefining a function updates its named `:unpacked` and `:unboxed` entry points when their layouts are compatible. If one of those entry points is retired, Coalton leaves a forwarding stub. Neither change updates code already copied into a caller.
 - See [Performance and Optimization](/manual/topics/performance-and-optimization/) and [`repr`](/manual/operators/repr/).

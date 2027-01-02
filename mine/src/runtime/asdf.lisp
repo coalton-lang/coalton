@@ -82,7 +82,7 @@
                                 :for name = (package-name package)
                                 :when (or (string= name "MINE") (uiop:string-prefix-p "MINE/" name))
                                   :collect name))))
-    (format t "~&;; Build worker starting~%;; Coalton mode: ~:[Development~;Release~]~%"
+    (format t "~&;; Build worker starting~%;; Compiler: ~:[Dev~;Release~] mode~%"
             (coalton-impl/settings:coalton-release-p))
     (format t ";; Strip level: ~D~%" level)
     (format t ";; Project: ~A~%;; System:  ~A~%;; Output:  ~A~%;; Entry:   ~A~%"

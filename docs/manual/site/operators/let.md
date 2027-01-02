@@ -83,5 +83,5 @@ weight: 160
 ## Other notes
 
 - Non-escaping local functions bound by `let` (whose names are only called directly within their lexical scope and never returned, stored, or captured by an escaping closure) are declared `dynamic-extent`, allowing the Lisp compiler to stack-allocate their closures.
-- In release mode, a locally bound `coalton/cell:Cell` created with `cell:new` that does not escape its lexical scope is unboxed into a typed mutable lexical variable with no heap allocation. See [Performance and Optimization](/manual/topics/performance-and-optimization/).
+- In Release mode, a locally bound `coalton/cell:Cell` created with `cell:new` that does not escape its lexical scope is unboxed into a typed mutable lexical variable with no heap allocation. See [Performance and Optimization](/manual/topics/performance-and-optimization/).
 

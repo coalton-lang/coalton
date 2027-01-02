@@ -159,7 +159,7 @@ To run the benchmark after making this checkout available to ASDF:
 (realalgebraic-benchmark:run :iterations 1000 :warmup 3)
 ```
 
-Development and release builds must use separate ASDF output caches. For an old
+Builds in Dev mode and Release mode must use separate ASDF output caches. For an old
 implementation comparison, use `:iterations 3 :warmup 1 :extended nil`;
 extended cases include previously nonterminating or prohibitively slow inputs.
 
@@ -170,7 +170,7 @@ retained memory. Results are workload- and machine-dependent.
 
 ### Reference measurements
 
-Measured on Windows with SBCL `2.6.7.202-5a569e62e` in development mode,
+Measured on Windows with SBCL `2.6.7.202-5a569e62e` in Dev mode,
 comparing the module at `553978a` with the algorithms at `f6e755c`. Both ran
 through the same harness with the same core library and compiler. The old
 module used 3 measured repetitions after 1 warmup; the new module used 1,000
