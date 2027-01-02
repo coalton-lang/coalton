@@ -427,8 +427,17 @@
                 (let ((context (app::%coalton-optional-value-or-nil (requests:request-hint-context cache))))
                   (when context (coalton-prelude:fst context)))))
          (%check (equal "+" (hint "(+ 1 ")) "Expected REPL hint extraction to find +")
+         (%check (null (hint "plain-symbol")) "Expected no enclosing function outside a form")
          (%check (equal "map" (hint "(map")) "Expected a hint in an incomplete form")
-         (%check (null (hint "plain-symbol")) "Expected no enclosing function outside a form"))))))
+         (requests:request-set-hint! cache (coalton:Some (mine/pane/status:SignatureHint
+                                                         "map ::" (make-string 80 :initial-element #\x))))
+         (app::render-app state terminal)
+         (%check (coalton/optional:some? (app::%timed-redraw-delay-ms state))
+                 "An overflowing REPL signature should wake the idle editor")
+         (app::focus-editor! state)
+         (app::render-app state terminal)
+         (%check (coalton/optional:none? (app::%timed-redraw-delay-ms state))
+                 "Switching to an empty editor left the REPL signature scrolling"))))))
 
 (defun check-editor-completion-prefix-extraction ()
   (let* ((text "(alpha beta)")

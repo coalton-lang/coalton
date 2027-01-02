@@ -61,6 +61,8 @@ Open **F1:mine > About** to see the Mine and Miser versions.
 - The **REPL** pane: where you interact with your program. Switch to it with Ctrl+r.
 - The **Status Line**: shows recent actions, as well as context-sensitive information about your program.
 
+With the runtime connected, place the cursor inside a call in the editor or REPL to see its Coalton type or Common Lisp parameter list. Long signatures scroll back and forth while the operator name stays put. Common Lisp hints omit defaults and supplied-p variables and show the keyword you pass, without the colon: `((:size n) 10 size-p)` appears as `size` after `&key`.
+
 Everything is clickable with your mouse, or accessible with keyboard shortcuts.
 
 On macOS, **Command+X/C/V** work like **Ctrl+X/C/V** in `mine-app`. In another terminal, Command shortcuts work if the terminal forwards them via the Kitty keyboard protocol; otherwise, use Ctrl.

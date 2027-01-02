@@ -7,6 +7,7 @@
    (#:list #:coalton/list)
    (#:str #:coalton/string)
    (#:complete #:mine/app/completion)
+   (#:status #:mine/pane/status)
    (#:wire #:mine/protocol/wire))
   (:export
    #:SourceLocation
@@ -16,7 +17,8 @@
    #:decode-hint #:decode-heap-usage #:decode-definition #:decode-completions
    #:RequestState #:request-state-new #:request-state-clear!
    #:request-register! #:request-take!
-   #:request-hint-text #:request-set-hint-text! #:request-hint-context #:request-set-hint-context!
+   #:request-hint #:request-set-hint! #:request-clear-hint!
+   #:request-hint-context #:request-set-hint-context!
    #:request-hint-id #:request-set-hint-id! #:request-heap-text #:request-set-heap-text!
    #:request-heap-time #:request-set-heap-time!
    #:request-hint-current? #:request-hint-changed?))
@@ -68,10 +70,11 @@
          (True (wire:SList items))))
       ((Cons _ more) (%field key more))))
 
-  (declare decode-hint (String * Result String wire:SExpr -> String))
+  (declare decode-hint (String * Result String wire:SExpr -> Optional status:SignatureHint))
   (define (decode-hint symbol result)
     "Prefer a Coalton type over an argument list in older symbol-info replies."
-    (let typed = ƒs.(<> symbol (<> " :: " s)))
+    (let typed = ƒs.(Some (status:SignatureHint (<> symbol " ::") s)))
+    (let legacy = ƒs.(Some (status:SignatureHint (<> "(" symbol) (<> s ")"))))
     (match result
       ((Ok (wire:SString text)) (typed text))
       ((Ok (wire:SList fields))
@@ -79,10 +82,10 @@
          ((wire:SString text) (typed text))
          (_
           (match (%field ":ARGLIST" fields)
-            ((wire:SString args) (fmt:format fmt:Str "(~A ~A)" symbol args))
-            ((= args (wire:SList _)) (fmt:format fmt:Str "(~A ~A)" symbol (wire:encode-sexpr args)))
-            (_ "")))))
-      (_ "")))
+            ((wire:SString args) (legacy args))
+            ((= args (wire:SList _)) (legacy (wire:encode-sexpr args)))
+            (_ None)))))
+      (_ None)))
 
   (declare decode-heap-usage (Result String wire:SExpr -> Optional String))
   (define (decode-heap-usage result)
@@ -150,7 +153,7 @@
   (define-struct RequestState
     "Session-owned request metadata; protocol responses never carry executable callbacks."
     (pending (Cell (hm:HashMap UFix PendingRequest)))
-    (hint-text (Cell String))
+    (hint (Cell (Optional status:SignatureHint)))
     (hint-context (Cell (Optional #[String String])))
     (hint-id (Cell (Optional UFix)))
     (heap-text (Cell String))
@@ -158,15 +161,20 @@
 
   (declare request-state-new (Void -> RequestState))
   (define (request-state-new)
-    (RequestState (cell:new hm:empty) (cell:new "") (cell:new None)
+    (RequestState (cell:new hm:empty) (cell:new None) (cell:new None)
                   (cell:new None) (cell:new "") (cell:new 0)))
+
+  (declare request-clear-hint! (RequestState -> Void))
+  (define (request-clear-hint! state)
+    (cell:write! (.hint state) None)
+    (cell:write! (.hint-context state) None)
+    (cell:write! (.hint-id state) None)
+    (values))
 
   (declare request-state-clear! (RequestState -> Void))
   (define (request-state-clear! state)
     (cell:write! (.pending state) hm:empty)
-    (cell:write! (.hint-text state) "")
-    (cell:write! (.hint-context state) None)
-    (cell:write! (.hint-id state) None)
+    (request-clear-hint! state)
     (cell:write! (.heap-text state) "")
     (cell:write! (.heap-time state) 0)
     (values))
@@ -183,10 +191,10 @@
     (cell:write! (.pending state) (hm:remove pending id))
     request)
 
-  (declare request-hint-text (RequestState -> String))
-  (define (request-hint-text state) (cell:read (.hint-text state)))
-  (declare request-set-hint-text! (RequestState * String -> Void))
-  (define (request-set-hint-text! state text) (cell:write! (.hint-text state) text) (values))
+  (declare request-hint (RequestState -> Optional status:SignatureHint))
+  (define (request-hint state) (cell:read (.hint state)))
+  (declare request-set-hint! (RequestState * Optional status:SignatureHint -> Void))
+  (define (request-set-hint! state hint) (cell:write! (.hint state) hint) (values))
   (declare request-hint-context (RequestState -> Optional #[String String]))
   (define (request-hint-context state) (cell:read (.hint-context state)))
   (declare request-set-hint-context! (RequestState * Optional #[String String] -> Void))

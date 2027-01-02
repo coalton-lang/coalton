@@ -191,6 +191,49 @@
       (mine/term/screen:screen-invalidate-all! scr)
       (%check (= 13 (count #\X (frame))) "Invalidation must repaint even shared tiles"))))
 
+(defun check-signature-marquee ()
+  (let ((bar (mine/pane/status:statusbar-new))
+        (scr (mine/term/screen:screen-new 20 1))
+        (ms 0))
+    (labels ((draw (&key (width 19) (label "f ::") (fixed ""))
+               (mine/pane/status:statusbar-render
+                bar scr (wt:Rect 0 0 width 1) "REPL" coalton:None
+                (coalton:Some (mine/pane/status:SignatureHint label "(界xy)"))
+                :now-ms ms :fixed-info fixed))
+             (delay ()
+               (app::%coalton-optional-value-or-nil
+                (mine/pane/status:statusbar-redraw-delay-ms bar :now-ms ms)))
+             (tick () (incf ms (delay)) (draw))
+             (at (x) (mine-tests/editor-layout::screen-cell-character scr x 0)))
+      ;; The signature starts at column 14. At width 19 it overflows by one cell.
+      (draw)
+      (incf ms 1000)
+      (draw)
+      (%check (and (char= #\( (at 14)) (char= #\› (at 18)) (eql 500 (delay)))
+              "Redrawing an unchanged hint restarted its initial pause")
+      (tick)
+      (%check (and (char= #\f (at 9)) (char= #\‹ (at 13)) (char= #\界 (at 14)))
+              "The signature should move without moving the operator")
+      (tick)
+      (%check (and (char= #\Space (at 14)) (char= #\) (at 17)) (eql 750 (delay)))
+              "The far end should pause without drawing half a wide glyph")
+      (tick)
+      (%check (char= #\界 (at 14)) "The signature did not reverse direction")
+      (tick)
+      (%check (and (char= #\( (at 14)) (eql 1500 (delay)))
+              "Returning to the start should restore the longer pause")
+      (tick)
+      (draw :label "g ::")
+      (%check (and (char= #\( (at 14)) (eql 1500 (delay)))
+              "Changing operators should restart even an identical signature")
+      (draw :width 20)
+      (%check (and (char= #\) (at 19)) (null (delay)))
+              "An exact fit should draw the entire hint and stop the timer")
+      (draw)
+      (draw :fixed "Notice")
+      (%check (and (char= #\N (at 9)) (null (delay)))
+              "A higher-priority notice should suspend the marquee"))))
+
 (defun check-quick-result-popup-rows ()
   (let* ((state (%test-state))
          (result (get-quick-result-state state))
@@ -327,6 +370,7 @@
   (dolist (test '(check-editor-center-layout-table
                   check-editor-input-viewport-matches-rendering
                   check-screen-bulk-drawing
+                  check-signature-marquee
                   check-quick-result-popup-rows
                   check-debugger-viewport
                   check-completion-popup-placement

@@ -872,6 +872,17 @@
     (%runtime-check (eq ':ok (first result)) "Completion failed: ~S" result)
     (mapcar #'first (second result))))
 
+(defmacro %hint-example (&whole form
+                         (target &key ((:size n) 10 n-p) (mode ':plain) &allow-other-keys)
+                         &environment env &optional (initial 0 supplied) &body body &aux hidden)
+  (declare (ignore form target n n-p mode env initial supplied body hidden))
+  nil)
+
+(defun check-runtime-caller-parameters ()
+  (let ((args (mine/runtime/introspect:function-arglist "%hint-example" "MINE-TESTS")))
+    (%runtime-check (string= "((target &key size mode &allow-other-keys) &optional initial &body body)" args)
+                    "Expected caller-visible parameters and the external key name, got ~S" args)))
+
 (defun check-runtime-symbol-spelling-and-completion ()
   (let* ((suffix (string-downcase (symbol-name (gensym))))
          (context-name (concatenate 'string "mine-context-" suffix))
@@ -1296,6 +1307,7 @@
                   check-runtime-typed-control-requests-and-send-status
                   check-runtime-typed-response-payloads-and-snapshots
                   check-runtime-typed-response-rejects-malformed-data
+                  check-runtime-caller-parameters
                   check-runtime-symbol-spelling-and-completion
                   check-runtime-process-survives-scoped-interruption
                   check-runtime-process-reports-background-threads

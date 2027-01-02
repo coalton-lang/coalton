@@ -33,28 +33,25 @@
         (t ':symbol)))
 
 (defun %clean-lambda-list (lambda-list &optional macro-p)
-  "Strip macro-expander meta-parameters (&WHOLE var, &ENVIRONMENT var) and &AUX
-bindings before presenting LAMBDA-LIST as a caller-facing arglist."
-  (labels ((clean-destructuring (ll)
+  "Keep caller-facing names and patterns, not defaults or private bindings."
+  (labels ((parameter (spec section)
              (cond
-               ((atom ll) ll)
-               ((and (eq (car ll) '&whole) (consp (cdr ll)))
-                (clean-destructuring (cddr ll)))
-               (t
-                (clean-tail ll nil))))
-           (clean-tail (ll in-keyword-section)
+               ((atom spec) spec)
+               ;; ((:external variable) init supplied-p) names the external key.
+               ((eq section '&key) (if (consp (car spec)) (caar spec) (car spec)))
+               ((eq section '&optional) (clean-tail (car spec) nil))
+               (macro-p (clean-tail spec nil))
+               (t spec)))
+           (clean-tail (ll section)
              (cond
                ((atom ll) ll)
                ((eq (car ll) '&aux) nil)
                ((and macro-p (member (car ll) '(&whole &environment)) (consp (cdr ll)))
-                (clean-tail (cddr ll) in-keyword-section))
-               ((and (symbolp (car ll))
-                     (member (car ll) '(&optional &rest &body &key &allow-other-keys)))
-                (cons (car ll) (clean-tail (cdr ll) t)))
-               ((and macro-p (not in-keyword-section) (consp (car ll)))
-                (cons (clean-destructuring (car ll)) (clean-tail (cdr ll) nil)))
+                (clean-tail (cddr ll) section))
+               ((member (car ll) '(&optional &rest &body &key &allow-other-keys))
+                (cons (car ll) (clean-tail (cdr ll) (car ll))))
                (t
-                (cons (car ll) (clean-tail (cdr ll) in-keyword-section))))))
+                (cons (parameter (car ll) section) (clean-tail (cdr ll) section))))))
     (clean-tail lambda-list nil)))
 
 (defun %get-arglist (sym)
@@ -64,11 +61,12 @@ bindings before presenting LAMBDA-LIST as a caller-facing arglist."
         (multiple-value-bind (arglist known)
             (miser-ext:function-lambda-list sym)
           (when known
-            (let ((display-arglist (%clean-lambda-list arglist (not (null (macro-function sym)))))
-                  (*package* (symbol-package sym)))
-              (if display-arglist
-                  (princ-to-string display-arglist)
-                  "()"))))
+            (let ((display-arglist (%clean-lambda-list arglist (macro-function sym))))
+              (with-standard-io-syntax
+                (let ((*print-case* ':downcase))
+                  (if display-arglist
+                      (princ-to-string display-arglist)
+                      "()"))))))
       (error () nil))))
 
 (defun %get-documentation (sym)
