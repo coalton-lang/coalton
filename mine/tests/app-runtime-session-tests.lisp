@@ -429,7 +429,7 @@
                   (command "rs")
                   (app::dispatch-menu-action! state terminal mine/pane/menubar:ActionRestartRepl)
                   (answer #\y)
-                  (command "restart development")
+                  (command "restart dev")
                   (%check (equal starts (list lifecycle:Development lifecycle:Release
                                               lifecycle:Release lifecycle:Release lifecycle:Development))
                           "Compiler choices did not survive restart: ~S" starts)

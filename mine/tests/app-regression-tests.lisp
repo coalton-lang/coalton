@@ -663,7 +663,8 @@
                        "Beam Project asked to save a project without unsaved files")))))))))
 
 (defun check-compact-compiler-selectors ()
-  (let ((menu (mine/pane/menubar:menubar-new (lambda () "Development"))))
+  (let ((menu (mine/pane/menubar:menubar-new
+               (lambda () (lifecycle:compiler-mode-name lifecycle:Release)))))
     ;; The wider switch action shifts the dropdown away from the F4 title.
     (dolist (cols '(28 40))
       (mine/pane/menubar:menubar-open! menu 3)

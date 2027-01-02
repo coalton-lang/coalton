@@ -156,7 +156,7 @@ automatically based on each item's height."
      (Binding "↑ / ↓"     "History")
      (Binding "Ctrl+c"    "Copy text selected with the mouse")
      (Binding ",restart or ,rs"       "Restart in the current compiler mode")
-     (Binding ",restart development"  "Dev mode: allow interactive redefinition (default)")
+     (Binding ",restart dev"          "Dev mode: allow interactive redefinition (default)")
      (Binding ",restart release"      "Release mode: enable optimizations")
      (Tip "F4:REPL also lets you restart in the other mode. A restart discards REPL state but keeps your files and edits. In Release, compiled callers may not see redefinitions.")
      (Binding ",clear"    "Clear REPL output")
