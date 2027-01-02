@@ -639,11 +639,13 @@
     (screen:screen-set-string scr y col1 "Lang: " label-style)
     (screen:screen-set-string scr y (+ col1 6) lang val-style)
     (let mode-col = (+ col1 (+ 6 (+ (cellw:string-cell-width lang) 2))))
-    (let mode = (lifecycle:compiler-mode-name
-                 (coalton/optional:from-some-or (lifecycle:runtime-mode (.ms-runtime st)) starting-mode)))
+    (let mode = (coalton/optional:from-some-or (lifecycle:runtime-mode (.ms-runtime st)) starting-mode))
+    (let mode-label = (match mode
+                        ((lifecycle:Development) "Dev")
+                        ((lifecycle:Release) "Release")))
     (screen:screen-set-string scr y mode-col "Mode: " label-style)
-    (screen:screen-set-string scr y (+ mode-col 6) mode val-style)
-    (let col2 = (+ mode-col (+ 6 (+ (cellw:string-cell-width mode) 2))))
+    (screen:screen-set-string scr y (+ mode-col 6) mode-label val-style)
+    (let col2 = (+ mode-col (+ 6 (+ (cellw:string-cell-width mode-label) 2))))
     ;; Status
     (screen:screen-set-string scr y col2 "Status: " label-style)
     (when (some? starting-mode)
@@ -1359,10 +1361,11 @@ Return False on cancellation or a failed save."
          (return
            (match args
              ((Nil) (restart-runtime! st term (lifecycle:runtime-mode (.ms-runtime st))))
+             ((Cons "dev" (Nil)) (restart-runtime! st term lifecycle:Development))
              ((Cons "development" (Nil)) (restart-runtime! st term lifecycle:Development))
              ((Cons "release" (Nil)) (restart-runtime! st term lifecycle:Release))
              (_ (repl:repl-pane-append-system! (.ms-repl st)
-                                               ";; Usage: ,restart [development|release]"))))))
+                                               ";; Usage: ,restart [dev|release]"))))))
       ((Nil) (values)))
     (cond
       ((or (== trimmed "clear") (== trimmed "cl"))
@@ -1382,8 +1385,8 @@ Return False on cancellation or a failed save."
       ((list:member trimmed ["help" "h" "?"])
        (repl:repl-pane-append-system! (.ms-repl st) ";; REPL commands:")
        (repl:repl-pane-append-system! (.ms-repl st) ";;   ,restart or ,rs — restart in the current compiler mode")
-       (repl:repl-pane-append-system! (.ms-repl st) ";;   ,restart development — restart for interactive redefinition")
-       (repl:repl-pane-append-system! (.ms-repl st) ";;   ,restart release — restart with release optimizations")
+       (repl:repl-pane-append-system! (.ms-repl st) ";;   ,restart dev — restart in Dev mode")
+       (repl:repl-pane-append-system! (.ms-repl st) ";;   ,restart release — restart in Release mode")
        (repl:repl-pane-append-system! (.ms-repl st) ";;   ,clear    — clear REPL output")
        (repl:repl-pane-append-system! (.ms-repl st) ";;   ,coalton  — read Coalton input")
        (repl:repl-pane-append-system! (.ms-repl st) ";;   ,lisp     — read Common Lisp input")

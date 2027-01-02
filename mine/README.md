@@ -97,7 +97,7 @@ Unless a name is highlighted, Enter uses exactly what you typed, so New/Open Fil
 
 The REPL starts in **Dev mode** so you can redefine code as you work. **Release mode** enables optimizations that assume definitions won't change. Previously compiled callers may not see a new definition. When you open or restart the REPL, its status line shows the selected mode and **Starting** while the runtime connects. Beam, Quick Result, and editor services use that same mode. `,lisp` and `,coalton` change the input language, not the compiler mode.
 
-**F4:REPL > Restart**, `,restart`, and `,rs` keep the current mode. Use **Restart in Release mode...** or **Restart in Dev mode...** on the same menu, or type `,restart release` or `,restart development`, to choose a mode. Switching a live REPL asks for confirmation. Restarting discards the REPL's definitions and running work, keeps open buffers and unsaved edits, then registers `:project-roots` and runs `:repl-init` again.
+**F4:REPL > Restart**, `,restart`, and `,rs` keep the current mode. Use **Restart in Release mode...** or **Restart in Dev mode...** on the same menu, or type `,restart release` or `,restart dev`, to choose a mode. Switching a live REPL asks for confirmation. Restarting discards the REPL's definitions and running work, keeps open buffers and unsaved edits, then registers `:project-roots` and runs `:repl-init` again.
 
 **F5:Project > Build Executable** starts in **Release mode** at **Strip level 3** each time. Click either selector or use ←, →, or Space to change it for this build. Both compiler modes build from saved project files in a fresh process without restarting the REPL or using its definitions.
 
