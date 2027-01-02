@@ -77,7 +77,7 @@
     (cond
       ((== offset 0) (Marquee hint limit 0 False (+ now-ms 1500)))
       ((== offset limit) (Marquee hint limit offset True (+ now-ms 750)))
-      (True (Marquee hint limit offset returning? (+ now-ms 100)))))
+      (True (Marquee hint limit offset returning? (+ now-ms 110)))))
 
   ;;; Rendering
 
