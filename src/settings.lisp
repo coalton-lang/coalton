@@ -28,7 +28,7 @@
 ;;;
 ;;;    1. When the compiler is loaded, it reads these environment variables:
 ;;;
-;;;        - COALTON_ENV: Whether to be in development or release mode.
+;;;        - COALTON_ENV: Whether to be in Dev mode or Release mode.
 ;;;
 ;;;        - COALTON_DISABLE_SPECIALIZATION: Whether to disable
 ;;;          function specialization.
@@ -80,11 +80,11 @@ Must be one of (:TYPES :ALIASES :TYPES-AND-ALIASES).")
 (defun coalton-release-p ()
   "Return true if `:coalton-release' is present in `*features*'.
 
-Development mode, the default, favors interactive redefinition. Release
-mode permits optimizations that assume definitions will not change.
+Dev mode, the default, favors interactive redefinition. Release mode
+permits optimizations that assume definitions will not change.
 The same compiler FASLs support both modes.
 
-To select release mode, add the feature before compiling or loading any
+To select Release mode, add the feature before compiling or loading any
 Coalton code, including the standard library:
 
     (pushnew ':coalton-release *features*)
@@ -150,6 +150,6 @@ A warning will still be issued showing the affected functions.")
 
 ;;; Print (some of) the configuration
 
-(format t "~&;; COALTON starting in ~:[development~;release~] mode~%" (coalton-release-p))
+(format t "~&;; COALTON starting in ~:[Dev~;Release~] mode~%" (coalton-release-p))
 (format t "~&;; COALTON starting with specializations ~:[enabled~;disabled~]~%" *coalton-disable-specialization*)
 (format t "~&;; COALTON will~:[ not~;~] emit type annotations~%" *emit-type-annotations*)

@@ -12,7 +12,7 @@ run `(asdf:load-system "lorenz")` first.
 | R | Restore the initial view and automatic camera movement |
 | H | Hide or show the controls and axes |
 
-In **Development** mode, edit `draw` in [`src/main.ct`](src/main.ct)
+In **Dev mode**, edit `draw` in [`src/main.ct`](src/main.ct)
 and press **Alt+c** to update the display without resetting the trajectory.
 
 The twelve lights follow one trajectory at different delays. The two

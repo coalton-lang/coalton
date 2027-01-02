@@ -23,9 +23,9 @@ forwards its arguments unchanged. Generated indirect calls use `funcall` or `app
 
 ## Keyword calls
 
-A keyword function has a public `cl:&key` entry point. Development builds,
+A keyword function has a public `cl:&key` entry point. Builds in Dev mode,
 definitions marked `(abi :lisp)`, and calls through a function value whose
-target is unknown use this interface. In a release build, a call to a known
+target is unknown use this interface. In Release mode, a call to a known
 callee can instead go straight to a private positional worker. The worker
 contains the function body and is eligible for the same inlining,
 monomorphization, and specialized calling conventions as other positional functions.

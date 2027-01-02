@@ -124,7 +124,7 @@ automatically based on each item's height."
      (Paragraph "For projects that depend on coalton/graphics, distribute the raylib library that mine copies beside the executable.")
      Blank
      (Section "Graphics")
-     (Tip "In F5:Project > New Project, set Graphics to Yes. For a project named paint, run (paint::main) in the REPL. In Development mode, edit draw and press Alt+c to update the animation.")
+     (Tip "In F5:Project > New Project, set Graphics to Yes. For a project named paint, run (paint::main) in the REPL. In Dev mode, edit draw and press Alt+c to update the animation.")
      (Paragraph "If a frame gets stuck while the REPL is idle, choose F4:REPL > Interrupt. Beam your fix and run (coalton/graphics:resume!).")
      Blank
      (Section "Editor - Structural Editing")
@@ -156,8 +156,8 @@ automatically based on each item's height."
      (Binding "↑ / ↓"     "History")
      (Binding "Ctrl+c"    "Copy text selected with the mouse")
      (Binding ",restart or ,rs"       "Restart in the current compiler mode")
-     (Binding ",restart development"  "Allow interactive redefinition (default)")
-     (Binding ",restart release"      "Enable release optimizations")
+     (Binding ",restart development"  "Dev mode: allow interactive redefinition (default)")
+     (Binding ",restart release"      "Release mode: enable optimizations")
      (Tip "F4:REPL also lets you restart in the other mode. A restart discards REPL state but keeps your files and edits. In Release, compiled callers may not see redefinitions.")
      (Binding ",clear"    "Clear REPL output")
      (Binding ",coalton"  "Read Coalton input")

@@ -28,7 +28,7 @@ weight: 70
   - Eliminates any runtime wrapper: the runtime representation of the type is identical to that of `τ`, the constructor `C` compiles to an inlined identity function, and struct field accessors compile to `id`.
 - **`:lisp`**:
   - Valid on `define-type`.
-  - Guarantees a distinct heap-allocated class or structure (`T` and constructor subtypes `T/C`) across both development and release modes so values can be specialized in CLOS `cl:defmethod` definitions and tested with `cl:typep`.
+  - Guarantees a distinct heap-allocated class or structure (`T` and constructor subtypes `T/C`) in both Dev and Release modes so values can be specialized in CLOS `cl:defmethod` definitions and tested with `cl:typep`.
 - **`:native ⟨lisp-type-specifier⟩`**:
   - Valid on `define-type` (typically with zero constructors) and `define-exception` (with zero constructors).
   - Maps the Coalton type directly to `⟨lisp-type-specifier⟩` in emitted Common Lisp type declarations and `RuntimeRepr` instances.
@@ -63,7 +63,7 @@ weight: 70
 
 ## Other notes
 
-- Without an explicit `repr` attribute, Coalton compiles `define-type` and `define-struct` definitions as CLOS classes in development mode and frozen `cl:defstruct` types in release mode.
+- Without an explicit `repr` attribute, Coalton compiles `define-type` and `define-struct` definitions as CLOS classes in Dev mode and frozen `cl:defstruct` types in Release mode.
 - Parametric opaque native types (`(repr :native ...) (define-type (T :a))`) have their type parameters inferred as invariant because Coalton cannot inspect their internal mutability.
 - See [Lisp Interop](/manual/topics/lisp-interop/) for details on runtime representation guarantees.
 

@@ -8,7 +8,7 @@
 
 (defun prepare (&key release)
   (unless (eq release (coalton-impl/settings:coalton-release-p))
-    (error "Expected Coalton in ~:[development~;release~] mode." release))
+    (error "Expected Coalton in ~:[Dev~;Release~] mode." release))
   (mine/runtime/asdf-setup:prepare
    '("asdf" "miser-socket" "miser-thread" "miser-concurrency"
      "miser-gray" "miser-term" "miser-ffi" "miser-prof" "miser-deflate"

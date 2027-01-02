@@ -19,7 +19,7 @@ the last pulse falls past the paddle. You have three lives.
 
 ## Try a live edit
 
-In **Development** mode, open [`src/main.ct`](src/main.ct). Change a
+In **Dev mode**, open [`src/main.ct`](src/main.ct). Change a
 color in `brick-color` and press **Alt+c** inside the definition.
 The remaining bricks change color without resetting your score.
 To change the way the paddle steers, try editing `aim`.

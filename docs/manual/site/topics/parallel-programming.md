@@ -42,8 +42,8 @@ or add `"coalton/threads"` to the `:depends-on` list of your system. The
 library currently runs on SBCL only; loading it on another Lisp signals an
 error.
 
-Parallel programming is about speed, so compile your code in release
-mode, by setting the environment variable `COALTON_ENV` to `release`
+Parallel programming is about speed, so compile your code in Release mode
+by setting the environment variable `COALTON_ENV` to `release`
 before loading Coalton (see [Configuring
 Coalton](/manual/topics/configuring-coalton/)).
 
@@ -68,7 +68,7 @@ packages it uses:
 (in-package #:collatz)
 ```
 
-The timings below were measured in release mode with SBCL 2.6.9 and a 4 GB
+The timings below were measured in Release mode with SBCL 2.6.9 and a 4 GB
 heap, on an AMD Ryzen AI Max+ PRO 395, which has 16 cores and 32 hardware
 threads. Your
 numbers will differ, depending above all on the number of processors of

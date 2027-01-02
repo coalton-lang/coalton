@@ -25,7 +25,7 @@ for future escape analysis. Only the output framebuffer is a packed F64 array.
 Make this checkout discoverable through ASDF (for example, symlink it into
 Quicklisp's `local-projects`, or add its root recursively to `CL_SOURCE_REGISTRY`).
 Start a **fresh Lisp with `COALTON_ENV=release`**. Use a clean or separate ASDF
-cache when changing compiler settings or switching development/release modes.
+cache when changing compiler settings or switching between Dev mode and Release mode.
 
 ```lisp
 (asdf:load-system "coalton-raytrace")

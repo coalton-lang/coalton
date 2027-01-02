@@ -12,7 +12,7 @@ Coalton allows a bit of configuration. **For ordinary development, it is not nec
 The compiler reads the property list of `:coalton-config` when it loads. Set these properties before loading Coalton, for example in your Lisp system's init file (such as SBCL's `.sbclrc`). Here is an example configuration for day-to-day development:
 
 ```
-(let ((config '((:compiler-mode                   "development")
+(let ((config '((:compiler-mode                   "dev")
                 (:print-unicode                   t)
                 (:perform-specialization          nil)
                 (:emit-type-annotations           nil)
@@ -25,7 +25,7 @@ The compiler reads the property list of `:coalton-config` when it loads. Set the
         :do (setf (get ':coalton-config key) value)))
 ```
 
-This ensures Coalton is in development mode, turns off various optimizations, but enables printing of Coalton types when your code is being compiled. Here is another example configuration that one might use for working on high-performance code:
+This selects Dev mode, turns off various optimizations, and enables printing of Coalton types when your code is compiled. Here is another example configuration that one might use for working on high-performance code:
 
 ```
 (let ((config '((:compiler-mode                 "release")
@@ -39,7 +39,7 @@ This ensures Coalton is in development mode, turns off various optimizations, bu
         :do (setf (get ':coalton-config key) value)))
 ```
 
-This puts Coalton in release mode, tells Coalton to perform specialization, tells Coalton to type-annotate all generated Lisp code, and tells Coalton to print information about what rewriting it's doing. This code will be very inflexible, and may take longer to compile, but may help diagnose issues pertaining to optimization and high performance.
+This selects Release mode, tells Coalton to perform specialization, tells Coalton to type-annotate all generated Lisp code, and tells Coalton to print information about what rewriting it's doing. This code will be very inflexible, and may take longer to compile, but may help diagnose issues pertaining to optimization and high performance.
 
 ## Options for `:coalton-config`
 
@@ -51,10 +51,10 @@ start a fresh Lisp and use a separate ASDF cache for the standard library and
 your Coalton code, or recompile them.
 
 Allowed options:
-- `"development"`: Makes most things redefinable. Disables certain optimizations that impede interactive development. Functions default to the `:lisp` calling convention unless an explicit `(abi ...)` attribute is provided.
-- `"release"`: Assumes most data structures are frozen. Enables certain optimizations, including automatic multi-entrypoint calling conventions (`:unpacked` and `:unboxed`) for composite and machine-typed functions.
+- `"dev"` (Dev mode, the default): Makes most things redefinable. Disables certain optimizations that impede interactive development. Functions default to the `:lisp` calling convention unless an explicit `(abi ...)` attribute is provided.
+- `"release"` (Release mode): Assumes most data structures are frozen. Enables certain optimizations, including automatic multi-entrypoint calling conventions (`:unpacked` and `:unboxed`) for composite and machine-typed functions.
 
-Release mode assumes functions are not redefined. Use development mode for interactive redefinition.
+Release mode assumes functions are not redefined. Use Dev mode for interactive redefinition.
 
 ### `:print-unicode`
 

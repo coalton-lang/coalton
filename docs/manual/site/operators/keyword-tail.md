@@ -75,6 +75,6 @@ In `(make-range n :step 2)`, the compiler knows that `:stop` was omitted. Its de
 
 ## Other notes
 
-- In release mode, if the compiler knows which function is being called, it can pass the arguments by position. The public Lisp function still accepts `&key`. See [calling conventions](/manual/operators/abi/).
+- In Release mode, if the compiler knows which function is being called, it can pass the arguments by position. The public Lisp function still accepts `&key`. See [calling conventions](/manual/operators/abi/).
 - See [`->`](/manual/operators/arrow/), [`define`](/manual/operators/define/), and [`fn`](/manual/operators/fn/).
 

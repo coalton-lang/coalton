@@ -127,7 +127,7 @@ A constructor signature can also package typeclass evidence with a value or witn
 
 ## Other notes
 
-- By default, `define-type` compiles to CLOS classes in development mode (supporting interactive redefinition) and frozen `cl:defstruct` definitions in release mode. Use [`repr`](/manual/operators/repr/) to select `:enum`, `:transparent`, `:lisp`, or `:native` representations explicitly.
-- In release mode, the compiler can eliminate locally constructed data type values—including single-constructor types such as `Tuple` and sum types such as `Optional` and `Result` produced across local `if`, `cond`, and `match` branches—when they are consumed only by local pattern matching. Constructor arguments still evaluate once, in left-to-right order. See [Performance and Optimization](/manual/topics/performance-and-optimization/).
+- By default, `define-type` compiles to CLOS classes in Dev mode (supporting interactive redefinition) and frozen `cl:defstruct` definitions in Release mode. Use [`repr`](/manual/operators/repr/) to select `:enum`, `:transparent`, `:lisp`, or `:native` representations explicitly.
+- In Release mode, the compiler can eliminate locally constructed data type values—including single-constructor types such as `Tuple` and sum types such as `Optional` and `Result` produced across local `if`, `cond`, and `match` branches—when they are consumed only by local pattern matching. Constructor arguments still evaluate once, in left-to-right order. See [Performance and Optimization](/manual/topics/performance-and-optimization/).
 - Type and constructor names are conventionally written in `CamelCase`.
 

@@ -858,7 +858,7 @@ when possible."
            (type tc:environment env)
            (values node &optional))
 
-  ;; CLOS classes generated in development mode cannot be stack
+  ;; CLOS classes generated in Dev mode cannot be stack
   ;; allocated
   (unless (settings:coalton-release-p)
     (return-from match-dynamic-extent-lift node))

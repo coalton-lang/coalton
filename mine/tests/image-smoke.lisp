@@ -201,7 +201,7 @@
              (cl:in-package #:mine-mode-smoke)
              (cl:assert (cl:notany #'cl:find-package
                           '(#:mine/app/mine #:mine/protocol/client #:mine/runtime/project)))
-             (cl:defconstant +mode+ #+coalton-release \"Release\" #-coalton-release \"Development\")
+             (cl:defconstant +mode+ #+coalton-release \"Release mode\" #-coalton-release \"Dev mode\")
              (coalton-toplevel
                (declare main (Void -> Void))
                (define (main)
@@ -312,7 +312,7 @@
                                               "(mine-caller 41)" "COALTON-USER" coalton:True))))
              (assert (eq ':quick-result (first reply)))
              (getf (rest reply) ':values))))
-    ;; Release can fold a scalar binding into its caller. Development must
+    ;; Release mode can fold a scalar binding into its caller. Dev mode must
     ;; read the current binding even when only the binding is beamed again.
     (beam 5 "(coalton-toplevel
                (declare mine-offset Integer)

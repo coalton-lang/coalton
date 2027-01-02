@@ -55,7 +55,7 @@ the examples and checks that their sequential and parallel runs agree.
 ## Results
 
 On a 16-core, 32-thread AMD Ryzen AI Max+ PRO 395 with SBCL 2.6.9, in
-release mode, with a 4 GB heap (`--dynamic-space-size 4096`) and 32
+Release mode, with a 4 GB heap (`--dynamic-space-size 4096`) and 32
 workers:
 
 | Example | Sequential | Parallel | Speedup |

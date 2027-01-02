@@ -9,7 +9,7 @@ typed scalar locals and replaces reader calls, matches, and cell accesses with
 those locals, exposing the concrete field types to the Lisp compiler without
 allocating or boxing the enclosing object.
 
-The optimizer runs this pass in release mode after inlining and direct-call
+The optimizer runs this pass in Release mode after inlining and direct-call
 conversion. Constructor arguments still evaluate exactly once, in order,
 including unused fields. Non-escaping local functions (`flet`/`labels`) may
 read and mutate unboxed cells. Recursive bindings and objects passed to
@@ -1787,7 +1787,7 @@ do not escape the loop."
   "Eliminate local structs and ADTs used only through field readers or pattern
 matching, and unbox local cells used only through `read`, `write!`, and `swap!`.
 
-Run after inlining and direct-call conversion, in release mode only. Return the
+Run after inlining and direct-call conversion, in Release mode only. Return the
 rewritten node and the number of constructor sites removed. This pass neither
 changes function calling conventions nor moves allocations across branches."
   (declare (type node node)

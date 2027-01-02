@@ -15,7 +15,7 @@
   )
 
 ;;; A `rec' self-call inside an exhaustive `match' whose last branch is
-;;; a constructor pattern must still be a tail call. In release mode,
+;;; a constructor pattern must still be a tail call. In Release mode,
 ;;; such matches used to be emitted without a fallback branch, leaving
 ;;; an implicit NIL return path that prevented tail-call optimization.
 
